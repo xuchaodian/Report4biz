@@ -170,7 +170,9 @@
             <div v-if="predictRefMode">参照店：{{ predictRefMode === 'custom' ? '自定义（已圈定 ' + predictRefCount + ' 家）' : '系统自动' }}</div>
             <div v-if="result.candDistrict">商圈归属：{{ result.candDistrict.city }} · {{ result.candDistrict.name }}</div>
             <div v-if="result.radiusPopulation">常住人口：{{ fmtPop(result.radiusPopulation) }}</div>
-            <div v-if="result.radiusPoints">点位环境：{{ fmtPoints(result.radiusPoints) }}</div>
+            <div v-if="result.radiusPoints">
+              点位环境：{{ fmtPoints(result.radiusPoints) }}<template v-if="result.radiusPoints.compScope === 'mapped'">（竞品已按「{{ result.radiusPoints.scopeBrand }}」品牌映射收窄）</template>
+            </div>
             <div>参考门店 {{ result.refCount }} 家</div>
           </div>
         </div>

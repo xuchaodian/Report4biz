@@ -61,7 +61,18 @@ export function forecastProvenance({ stats, result } = {}) {
       label: '当前引擎',
       value: engine ? ({ L1: 'L1 经验类比', L2: 'L2 Ridge 回归', L3: 'L3 机器学习' }[engine] || engine) : '尚未运行',
       tone: engine === 'L1' || !engine ? 'warn' : 'ok'
-    }
+    },
+    // v1.13.436：竞品数（特征 comp500）自本版起按**本店品牌的竞品映射**收窄，
+    // 训练与推理同口径。⛔ 只在有结果时展示 —— 没跑预测就谈「口径」会让人以为已经算过。
+    ...(result?.radiusPoints
+      ? [{
+          label: '竞品口径',
+          value: result.radiusPoints.compScope === 'mapped'
+            ? `按「${result.radiusPoints.scopeBrand}」的竞品映射收窄（训练与推理同口径）`
+            : '全量竞品（该门店品牌未配置竞品映射）',
+          tone: result.radiusPoints.compScope === 'mapped' ? 'ok' : 'warn'
+        }]
+      : [])
   ]
 
   let note

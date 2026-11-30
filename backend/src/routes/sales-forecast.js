@@ -9,6 +9,8 @@ import { getGeoObject } from '../models/geoStore.js'
 import { normalizeDistrictProps } from '../utils/districtProps.js'
 import { readableUserIds, placeholders } from '../utils/visibleScope.js'
 import { isVipActive, loadAiUser } from '../utils/aiQuota.js'
+// v1.13.436：半径竞品计数 = 竞品映射口径的唯一实现（训练与推理同口径）
+import { countNearby, fingerprintBrandScopes } from '../utils/forecastNearby.js'
 
 const router = express.Router()
 
@@ -338,30 +340,16 @@ async function amapCount(lng, lat, radius, kw) {
   }
 }
 // 半径点位信息：竞品/我的门店（DB 快算）+ 写字楼/大学/医院/地铁/购物中心（高德）
-async function calcRadiusPoints(db, lat, lng, userId, isAdmin) {
-  const out = { competitors500: 0, myStores500: 0, offices: {}, universities: {}, hospitals: {}, metro500: null, malls500: null }
+// 🔴 v1.13.436：竞品数**必须**按本店品牌的竞品映射收窄（训练与推理同口径），
+//    DB 侧计数统一走 utils/forecastNearby.js::countNearby —— ⛔ 这里不许再写一份 SELECT。
+async function calcRadiusPoints(db, lat, lng, userId, isAdmin, myBrand) {
+  const out = { competitors500: 0, myStores500: 0, compScope: 'all', scopeBrand: null, offices: {}, universities: {}, hospitals: {}, metro500: null, malls500: null }
   if (!lat || !lng) return out
-  const R = 6371000
-  const dist = (la, lo) => {
-    const dLat = (la - lat) * Math.PI / 180
-    const dLng = (lo - lng) * Math.PI / 180
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat * Math.PI / 180) * Math.cos(la * Math.PI / 180) * Math.sin(dLng / 2) ** 2
-    return 2 * R * Math.asin(Math.sqrt(a))
-  }
-  try {
-    const comps = db.prepare(
-      isAdmin ? `SELECT latitude, longitude FROM competitors WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND (status IS NULL OR status NOT IN ('店铺已关','尚未营业'))`
-              : `SELECT latitude, longitude FROM competitors WHERE user_id = ? AND latitude IS NOT NULL AND longitude IS NOT NULL AND (status IS NULL OR status NOT IN ('店铺已关','尚未营业'))`
-    ).all(...(isAdmin ? [] : [userId]))
-    const myStores = db.prepare(
-      isAdmin ? `SELECT latitude, longitude FROM markers WHERE merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
-              : `SELECT latitude, longitude FROM markers WHERE user_id = ? AND merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
-    ).all(...(isAdmin ? [] : [userId]))
-    out.competitors500 = comps.filter(c => dist(c.latitude, c.longitude) <= 500).length
-    out.myStores500 = myStores.filter(s => dist(s.latitude, s.longitude) <= 500).length
-  } catch (e) {
-    console.error('[sales-forecast] DB 点位统计失败:', e.message)
-  }
+  const nb = countNearby(db, lat, lng, 500, userId, isAdmin, myBrand)
+  out.competitors500 = nb.comp
+  out.myStores500 = nb.my
+  out.compScope = nb.scoped ? 'mapped' : 'all'
+  out.scopeBrand = nb.scoped ? String(myBrand || '').trim() : null
   // 高德 POI（串行 + 300ms 间隔防 QPS 超限）
   try {
     for (const r of [500, 1000, 3000]) {
@@ -493,27 +481,11 @@ router.get('/candidates', authenticate, requireVip, (req, res) => {
 // 品牌 → 默认外卖占比：唯一来源在 utils/deliveryRatio.js（v1.13.357 抽出）
 // 🔴 原先这里内嵌了一份字面量，与前端 storeBrand.js 构成两份副本 ⇒ 已删。
 //    ⛔ 不要在本文件重新写表；tests/storeSimGuard.test.js 断言两侧逐字一致。
-// 半径内竞品/我的门店数（DB 快算，按用户隔离：admin=名下全量运营数据，普通用户=仅自己上传）
-function countNearby(db, lat, lng, radius, userId, isAdmin) {
-  const R = 6371000
-  const dist = (la, lo) => {
-    const dLat = (la - lat) * Math.PI / 180
-    const dLng = (lo - lng) * Math.PI / 180
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat * Math.PI / 180) * Math.cos(la * Math.PI / 180) * Math.sin(dLng / 2) ** 2
-    return 2 * R * Math.asin(Math.sqrt(a))
-  }
-  try {
-    const comps = db.prepare(
-      isAdmin ? `SELECT latitude, longitude FROM competitors WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND (status IS NULL OR status NOT IN ('店铺已关','尚未营业'))`
-              : `SELECT latitude, longitude FROM competitors WHERE user_id = ? AND latitude IS NOT NULL AND longitude IS NOT NULL AND (status IS NULL OR status NOT IN ('店铺已关','尚未营业'))`
-    ).all(...(isAdmin ? [] : [userId]))
-    const my = db.prepare(
-      isAdmin ? `SELECT latitude, longitude FROM markers WHERE merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
-              : `SELECT latitude, longitude FROM markers WHERE user_id = ? AND merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
-    ).all(...(isAdmin ? [] : [userId]))
-    return { comp: comps.filter(x => dist(x.latitude, x.longitude) <= radius).length, my: my.filter(x => dist(x.latitude, x.longitude) <= radius).length }
-  } catch (e) { return { comp: 0, my: 0 } }
-}
+// 半径内竞品/我的门店数：**已抽到 utils/forecastNearby.js**（v1.13.436）
+// 🔴 原先这里有一份内嵌实现（按 user_id 全量取竞品，绕过了品牌竞品映射）。
+//    440 批次把映射口径全面收窄后，只剩销售预测这一处还是全量 ⇒ 训练与推理都掺了
+//    别家品牌的竞品。现在统一走 countNearby(db, lat, lng, radius, userId, isAdmin, myBrand)，
+//    ⛔ 不要在本文件重新写 IN (brand) 或第二个 SELECT competitors。
 // 特征行（训练样本与候选店同构）：[log面积, 外卖占比, 商圈4维, 半径人口3档, 竞品500, 我的门店500, 年份码, 商场类型码, 商圈类型码, 联通画像6维, 有无联通]
 function buildX(store, area, dr, dv, pop, nearby, year, mallCode, tradeCode, unicom) {
   const uni = unicom && unicom.length === 6 ? [...unicom, 1] : [0, 0, 0, 0, 0, 0, 0]
@@ -565,7 +537,10 @@ function buildTrainingSet(db, userId, isAdmin) {
     const d = findDistrict(m.latitude, m.longitude)
     const dv = d ? districtProfileVector(d) : [0, 0, 0, 0]
     const pop = calcRadiusPopulation(db, m.latitude, m.longitude, m.city)
-    const nearby = countNearby(db, m.latitude, m.longitude, 500, userId, isAdmin)
+    // 🔴 v1.13.436：**训练口径 = 这家样本店自己的品牌**。
+    //    ⛔ 不能传账号级并集：一家滨寿司店的 comp500 里混进食其家的竞品，
+    //    等于给「竞争密度 → 坪效」这条关系灌噪声（训练与推理必须同口径）。
+    const nearby = countNearby(db, m.latitude, m.longitude, 500, userId, isAdmin, m.brand)
     const dr = rec.dr != null && rec.dr !== '' ? Number(rec.dr) : (DELIVERY_RATIO_MAP[m.brand] ?? DELIVERY_RATIO_FALLBACK)
     rows.push({
       store: m, year: rec.year, area: rec.area, salesAmount: rec.amount, deliveryRatio: dr,
@@ -621,7 +596,8 @@ function haversineDist(lat1, lng1, lat2, lng2) {
 function buildXForRef(db, ref, userId, isAdmin, profileIds = null) {
   const dv = ref.district ? districtProfileVector(ref.district) : [0, 0, 0, 0]
   const pop = calcRadiusPopulation(db, ref.lat, ref.lng, ref.city)
-  const nearby = countNearby(db, ref.lat, ref.lng, 500, userId, isAdmin)
+  // 🔴 v1.13.436：与 buildTrainingSet 同一口径 —— 用**该参照店自己的品牌**
+  const nearby = countNearby(db, ref.lat, ref.lng, 500, userId, isAdmin, ref.brand)
   const dr = ref.deliveryRatio != null ? ref.deliveryRatio : (DELIVERY_RATIO_MAP[ref.brand] ?? DELIVERY_RATIO_FALLBACK)
   return buildX(ref, ref.area, dr, dv, pop, nearby, ref.year, 0, 0, unicomVector(db, ref.name, profileIds))
 }
@@ -771,7 +747,8 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
     // 候选店半径常住人口（免费网格 1/3/5km，结果卡片展示 + 降级链第 2 级画像匹配）
     const candPop = calcRadiusPopulation(db, cand.latitude, cand.longitude, cand.city)
     // 候选店半径点位信息（竞品/我的门店 DB + 写字楼/大学/医院/地铁/购物中心 高德 POI）
-    const candPoints = await calcRadiusPoints(db, cand.latitude, cand.longitude, req.user.id, isAdmin)
+    // 🔴 竞品数按**候选店自己的品牌**收窄（推理口径），与训练集同口径
+    const candPoints = await calcRadiusPoints(db, cand.latitude, cand.longitude, req.user.id, isAdmin, cand.brand)
 
     const candRef = {
       brand: cand.brand,
@@ -798,7 +775,10 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         //   同一份样本会给出两个都不诚实的 MAPE。
         const storeIds = trainSet.map(r => (r.store && r.store.id) || 0)
         const cvL2 = loocvL2(trainSet, 1)
-        const cacheKey = 'u' + req.user.id + '_n' + trainSet.length + '_g' + nStores + '_d' + FEATURE_NAMES.length
+        // 🔴 v1.13.436：key 必须含**品牌竞品口径指纹** —— 用户改了映射后样本数与特征数都不变，
+        //    原来的 key 会命中旧模型：训练集按新口径重建、推理却用旧权重，口径悄悄分叉且无报错。
+        const scopeFp = fingerprintBrandScopes(db, req.user.id, trainSet.map(r => (r.store && r.store.brand) || ''))
+        const cacheKey = 'u' + req.user.id + '_n' + trainSet.length + '_g' + nStores + '_d' + FEATURE_NAMES.length + '_s' + scopeFp
         let l3m = L3_CACHE.get(cacheKey)
         if (!l3m) {
           const tr = await postJson(L3_URL + '/train', { X: trainSet.map(r => r.X), y: trainSet.map(r => r.y), features: FEATURE_NAMES, groups: storeIds })
@@ -818,7 +798,8 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         console.log('[sales-forecast] L3 cond:', l3m ? 'model mape=' + l3m.mape.toFixed(3) + ' cvMode=' + l3m.cvMode : 'NO-MODEL', 'cvL2=' + cvL2.mape.toFixed(3), 'groups=' + cvL2.groups, '=>', l3Use)
         if (l3Use) {
           const dv = candDistrict ? districtProfileVector(candDistrict) : [0, 0, 0, 0]
-          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin)
+          // 🔴 推理口径：候选店品牌（与训练集的「样本店品牌」同源）
+          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin, cand.brand)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
           const candX = buildX(cand, candArea, dr, dv, candPop, nearby, new Date().getFullYear(), 0, 0, unicomVector(db, cand.name, profileIds))
           const nearRefs = refs.filter(r => haversineDist(cand.latitude, cand.longitude, r.lat, r.lng) <= 3000)
@@ -872,7 +853,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         if (cv.mape < 0.35) {
           const model = ridgeFitStd(trainSet.map(r => r.X), trainSet.map(r => r.y), 1)
           const dv = candDistrict ? districtProfileVector(candDistrict) : [0, 0, 0, 0]
-          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin)
+          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin, cand.brand)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
           const candX = buildX(cand, candArea, dr, dv, candPop, nearby, new Date().getFullYear(), 0, 0, unicomVector(db, cand.name, profileIds))
           const predLog = model.predictRaw(candX)
