@@ -44,6 +44,69 @@ export const REPORT_SOURCE_NOTE =
   '立项报告人口取数（候选点位）· 仅含联通 1001 人口服务，不含门店商圈全套指标；报表导出与对比看板的其余指标为空属正常。'
 
 /**
+ * 「从 Excel 报表导入」的行识别 —— v1.13.430
+ *
+ * 背景：`POST /api/purchase/import/commit` 落库时在 `result_data` 里写了 `importMeta`
+ * （文件名 / 解析出的原名 / 确认后的门店名 / 是否人工确认）。这批行与「真调联通购买」
+ * 在表结构上**完全同形**（同 radius、同 city_month、同 store_type），只有这个键能区分。
+ *
+ * 为什么必须区分：门店对比 / 相似店 / 排名 会把命中的那条记录的人口数直接摆到表里，
+ * 但导入的是**报表导出时点**的月份（如 202609），新购是当前月份 ⇒ 不标来源与月份，
+ * 用户会把两个期次的数字并排当同期比较。这不是数据错误，是**没有告知**。
+ *
+ * 判据为什么不用别的列：
+ *   · `quota_used === 0` —— 站不住：退款中/试用/补偿的行同样可能是 0，会误伤真购买；
+ *   · `store_type`      —— 导入写的是门店自身类型（如「重点候选」），与购买无法区分；
+ *   · `reportRows`      —— 目前只有导入会写，但它本质是**渲染快照**，语义不该兼作来源判据。
+ *
+ * ⚠️ 判据只在本文件，⛔ 别处写 `'"importMeta"'` 字面量（改键名会漏改）。
+ * ⚠️ SQL 片段带 `p.` 前缀，与 `STORE_ONLY_SQL` 同理（`/by-store` 有 JOIN）。
+ */
+export const IMPORT_META_KEY = 'importMeta'
+
+/**
+ * 🔴 匹配的是 **`"importMeta":`（带冒号）**，不是 `"importMeta"`。
+ * 只匹配键名会让「某个字段的**值**刚好是字符串 importMeta」的记录被误判成导入行
+ * （如备注/文件名里出现该串）。冒号是 JSON 键的**结构性**标记，不会出现在值里。
+ */
+export const IMPORT_FLAG_SQL =
+  `(p.result_data IS NOT NULL AND p.result_data LIKE '%"${IMPORT_META_KEY}":%')`
+
+/**
+ * 前端展示用的来源标记。`isImport === null/undefined` ⇒ 调用方没判（老接口），
+ * 此时不要瞎猜成「购买」，由调用方自行决定是否展示。
+ * ⚠️ 名字带 `import` 前缀：与 `visibleScope.js::sourceLabels`（集团来源账号）不是一回事。
+ * @param {boolean|null|undefined} isImport
+ * @returns {'导入'|'购买'|''}
+ */
+export function importSourceLabel(isImport) {
+  if (isImport === true) return '导入'
+  if (isImport === false) return '购买'
+  return ''
+}
+
+/**
+ * JS 侧同一判据（给只有已解析 result_data 的读点用，如详情 / 分享）。
+ * 兼容字符串与对象两种形态。
+ * 🔴 字符串走 `JSON.parse` 精确判键 —— 不能只 `includes('"importMeta"')`：
+ *    值里出现该串（备注、文件名）会被误判成导入行，而这两处的后果是「来源标错」。
+ *    43KB 解析一次约 0.5ms，只在详情/分享这种单行场景调用，不值得为省这点而牺牲正确性。
+ */
+export function isImportPurchase(resultData) {
+  if (typeof resultData === 'string') {
+    if (!resultData.includes(`"${IMPORT_META_KEY}"`)) return false   // 快速失败
+    try {
+      resultData = JSON.parse(resultData)
+    } catch {
+      // 非 JSON 串（result_data 理论上不会出现）⇒ 退化为键形态匹配，宁可多判也不漏判导入
+      return new RegExp(`"${IMPORT_META_KEY}"\\s*:`).test(resultData)
+    }
+  }
+  if (!resultData || typeof resultData !== 'object') return false
+  return resultData[IMPORT_META_KEY] != null
+}
+
+/**
  * 从 `purchases.result_data` 里取出实际包含的服务码。
  * 兼容三种存量外壳：{ apiResult: {...} } / 裸 { '1001': ... } / 数组。
  * 用途：详情里说明「为什么这张表没有客流 / 消费指标」—— 不是坏了，是只买了人口服务。

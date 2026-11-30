@@ -653,6 +653,21 @@
               </template>
             </el-table-column>
             <el-table-column v-for="(r, idx) in storeCompareResults" :key="r.id" :label="r.name" align="right">
+              <!-- v1.13.430：表头第二行 = 数据年月 + 来源（导入 / 购买）。
+                   导入行来自 Excel 报表，月份是报表导出时点，不是当期；不标会被误读成同期数据。 -->
+              <template #header>
+                <div class="cmp-head">
+                  <div class="cmp-head__name">{{ r.name }}</div>
+                  <div class="cmp-head__meta">
+                    <template v-if="r.hasData">
+                      <span>{{ r.dataMonth || '月份未标' }}</span>
+                      <span class="cmp-head__dot">·</span>
+                      <span :class="r.isImport ? 'cmp-src--import' : 'cmp-src--buy'">{{ r.isImport ? '导入' : '购买' }}</span>
+                    </template>
+                    <span v-else class="cmp-src--none">无购买记录</span>
+                  </div>
+                </div>
+              </template>
               <template #default="{ row }">
                 <span v-if="!r.exactRadiusMatch && row.field !== '圆内门店数' && row.field !== '圆内竞品数'" style="color: #f56c6c; font-size: 12px;">未购买</span>
                 <span v-else-if="row.values[idx] === '—'" style="color: #ccc;">—</span>
@@ -2295,7 +2310,20 @@ const startStoreCompare = async () => {
       }
       console.log(`[门店对比] ${store.name}: 半径匹配=${exactRadiusMatch}, 购买记录数=${purchases.length}, radiusM=${radiusM}`)
 
-      const result = { id: store.id, name: store.name, brand: store.brand || '-', exactRadiusMatch }
+      // v1.13.430：表头要标「数据年月 + 来源」。
+      //   · 导入的 Excel 是**报表导出时点**的月份（如 202609），新购是当期月份；
+      //     不标就会把两个期次并排当同期比较，看起来像"数据对不上"。
+      //   · 来源由后端 `is_import` 给（result_data 里有 importMeta），
+      //     ⛔ 前端不要自己解析 result_data 猜来源 —— 判据只有后端一处。
+      const result = {
+        id: store.id,
+        name: store.name,
+        brand: store.brand || '-',
+        exactRadiusMatch,
+        hasData: !!matched,
+        dataMonth: matched?.city_month || '',
+        isImport: matched ? !!matched.is_import : null
+      }
 
       // 不论是否有购买记录匹配，都先计算圆内门店/竞品数量（排除当前门店自身）
       const counts = countStoresInCircle(store.latitude, store.longitude, radiusM, store.id, store.brand)
@@ -3038,5 +3066,41 @@ const resetRanking = () => {
   line-height: 32px;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+/* v1.13.430 门店对比表头：门店名 + 数据年月·来源 两行
+   🔴 来源色必须走项目已达标的「语义文字色」（不是 el-color-warning/success 的填充色）：
+      #e6a23c 白底仅 2.2:1、#67c23a 仅 2.25:1，11px 正文级文字不达 WCAG 1.4.3 的 4.5:1。
+      #916012 / #14724f 是 el-tag 文字色同一套取值（5.04 / 5.48），与全站口径一致。 */
+.cmp-head {
+  line-height: 1.3;
+  .cmp-head__name {
+    font-size: 14px;
+    font-weight: bold;
+    color: #333;
+  }
+  .cmp-head__meta {
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: normal;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .cmp-head__dot {
+    margin: 0 3px;
+    color: var(--text-secondary);
+  }
+  .cmp-src--import {
+    color: #916012;
+    font-weight: 600;
+  }
+  .cmp-src--buy {
+    color: #14724f;
+    font-weight: 600;
+  }
+  .cmp-src--none {
+    color: var(--text-secondary);
+    font-style: italic;
+  }
 }
 </style>

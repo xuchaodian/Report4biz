@@ -11,7 +11,7 @@ import { UNICOM_SUMMARY_COLS } from '../utils/unicomSummaryCols.js'
 import { mapWithConcurrency } from '../utils/concurrency.js'
 import { PURCHASE_SHARE_SECRET } from '../config.js'
 import { visibleScope, readableUserIds, sourceLabels, placeholders, scopeSummary } from '../utils/visibleScope.js'
-import { STORE_ONLY_SQL, isReportPurchase, storeTypeLabel, REPORT_SOURCE_NOTE, storedServiceCodes } from '../utils/purchaseScope.js'
+import { STORE_ONLY_SQL, IMPORT_FLAG_SQL, isReportPurchase, storeTypeLabel, REPORT_SOURCE_NOTE, storedServiceCodes } from '../utils/purchaseScope.js'
 import { resolveCompBrands, competitorWhere } from '../utils/competitorScope.js'
 import NodeCache from 'node-cache'
 import * as XLSX from 'xlsx'
@@ -384,6 +384,7 @@ router.get('/by-store/:storeName', authenticate, (req, res) => {
         p.city_month,
         p.quota_used,
         p.created_at,
+        ${IMPORT_FLAG_SQL} AS is_import,
         m.city,
         m.district
       FROM purchases p
@@ -402,6 +403,9 @@ router.get('/by-store/:storeName', authenticate, (req, res) => {
           // 只能直接渲染 purchases.radius 原始值，把 '[2000]' 原样显示给用户。
           // 与 /history 共用 formatRadiusDisplay()，两处口径必须一致。
           radius_display: formatRadiusDisplay(p.radius),
+          // v1.13.430：来源标记（true＝Excel 报表导入 / false＝真调联通购买）。
+          // SQL 表达式回 0/1，这里统一成布尔，前端 ⛔ 不要自己再按 result_data 猜。
+          is_import: !!p.is_import,
           owner_user_id: Number(p.user_id),
           owner_name: label.name,
           is_self: !!label.isSelf
