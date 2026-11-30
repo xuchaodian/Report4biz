@@ -134,7 +134,7 @@
       <div style="padding: 10px 0;">
         <p style="margin-bottom:12px;font-size:14px;color:var(--text-regular);">
           {{ storeCircleMode === 'overlap'
-            ? '为地图上所有可见门店生成半径圆，按重叠率着色'
+            ? '为地图上可见的「我的门店」生成半径圆，按重叠率着色（竞品/品牌门店/购物中心不参与）'
             : storeCircleMode === 'track'
               ? '以指定竞争品牌的门店为中心，分析半径内的我的门店与其他竞品情况'
               : storeCircleMode === 'opportunity'
@@ -195,6 +195,11 @@
                   <el-option v-for="b in competitionBrandList" :key="b" :label="b" :value="b" />
                 </el-select>
                 <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">仅统计所选品牌的竞品门店，不选则统计全部</div>
+                <!-- v1.13.435：多品牌时每个圈按本店品牌取池，数字之间不可横向比较，必须写明 -->
+                <div v-if="competitionScopedBrands.length >= 2" style="font-size:12px;color:#916012;margin-top:4px;line-height:1.5;">
+                  本账号有 {{ competitionScopedBrands.length }} 个品牌配置了竞品映射：每个圈按「该门店自己的品牌」取竞品，
+                  不同品牌之间数字不可横向比较；无法按品牌取池的门店画灰虚线并标注「不适用」。
+                </div>
               </div>
             </el-form-item>
             <el-form-item v-if="competitionBrands.length > 0" label="数量筛选">
@@ -803,6 +808,9 @@
             <div v-if="potentialScopeEmpty" style="font-size:12px;color:#e6a23c;margin-top:4px;line-height:1.4;">
               该品牌配置的竞品集合为空 ⇒ 竞品数恒为 0，请先到「竞品门店」页检查映射配置
             </div>
+            <div v-if="potentialBrandRequired && !potentialBrand" style="font-size:12px;color:#916012;margin-top:4px;line-height:1.4;">
+              本账号有 {{ competitionScopedBrands.length }} 个品牌配置了竞品映射，口径不同（全量≈竞品库里占比最大的那个品牌），请先选择分析品牌
+            </div>
           </div>
         </el-form-item>
         <el-form-item label="竞品门店数">
@@ -891,7 +899,7 @@
       </el-alert>
       <template #footer>
         <el-button @click="potentialVisible = false">取消</el-button>
-        <el-button type="primary" :loading="potentialLoading" @click="calculatePotential">开始分析</el-button>
+        <el-button type="primary" :loading="potentialLoading" :disabled="potentialBrandRequired && !potentialBrand" @click="calculatePotential">开始分析</el-button>
       </template>
     </el-dialog>
     
@@ -2169,11 +2177,20 @@ const storeCircleModeDialogVisible = ref(false)
 const storeCircleLegendItems = ref([])   // 门店商圈图例
 const storeCircleLegendVisible = ref(false)  // 图例弹窗可见性
 // 门店商圈分类筛选（默认全选）
-const storeCircleFilters = ref({
+// 🔴 v1.13.435：默认值只写这一处。`selectStoreCircleMode` 每次开弹窗会重置筛选，
+//   原先在那边又手写了一份 4 键对象 ⇒ 新增的 `notApplicable` 被静默抹掉，
+//   灰圈既不画、图例也不列（实测：387 家滨寿司以外的门店凭空消失）。
+const CIRCLE_FILTER_DEFAULTS = {
   overlap: { overlapHigh: true, overlapMid: true, overlapLow: true, overlapNone: true },
-  competition: { noMyNoComp: true, hasMyNoComp: true, noMyHasComp: true, hasMyHasComp: true },
+  competition: { noMyNoComp: true, hasMyNoComp: true, noMyHasComp: true, hasMyHasComp: true, notApplicable: true },
   track: { noMyNoOther: true, hasMyNoOther: true, noMyHasOther: true, hasMyHasOther: true },
   opportunity: { lowDensity: true, mediumDensity: true, highDensity: true }
+}
+const storeCircleFilters = ref({
+  overlap: { ...CIRCLE_FILTER_DEFAULTS.overlap },
+  competition: { ...CIRCLE_FILTER_DEFAULTS.competition },
+  track: { ...CIRCLE_FILTER_DEFAULTS.track },
+  opportunity: { ...CIRCLE_FILTER_DEFAULTS.opportunity }
 })
 // 机会区分析参数
 const opportunityDensityThreshold = ref(2)   // 网格内竞品 ≤ 该值 → 机会区
@@ -2271,6 +2288,19 @@ const trackScopeLegendText = computed(() => {
   }
   return '口径：全量竞品（该品牌无可用映射）'
 })
+
+// v1.13.435：账号里**真正会收窄**的品牌（映射是非空数组）。
+//   显式全量（`null`）/ 显式空集（`[]`）不计 —— 选它们与「不选」的结果相同，
+//   拿它们去拦人只会多一次无意义的点击。
+const competitionScopedBrands = computed(() => {
+  const map = competitorStore.brandScopeMap || {}
+  return Object.keys(map).filter((k) => Array.isArray(map[k]) && map[k].length > 0)
+})
+
+// v1.13.435：开店余地的圆心是网格，没有「这家店自己的品牌」可继承。
+//   账号有 ≥2 个已配映射的品牌时，「不限（全量）」并不中性 ——
+//   实测 uid=26 的竞品库里肯德基+麦当劳占 70%，全量约等于食其家的视角（滨寿司点位 1km 内 11 vs 1）⇒ 必须显式选。
+const potentialBrandRequired = computed(() => competitionScopedBrands.value.length >= 2)
 // 竞争数结果：城市分布统计 + 门店坐标（用于图例展开定位）
 const competitionCityStats = ref({})       // { filterKey: { city: count } }
 const competitionStoreResults = ref([])    // [{ lat, lng, city, filterKey, name, _type }]
@@ -8782,17 +8812,18 @@ const selectStoreCircleMode = (mode) => {
   storeCircleMode.value = mode
   storeCircleModeDialogVisible.value = false
   // 重置筛选为全选
+  // 🔴 一律从 CIRCLE_FILTER_DEFAULTS 复制：⛔ 别再手写字面量（新增分类会被静默丢掉）
   if (mode === 'overlap') {
-    storeCircleFilters.value.overlap = { overlapHigh: true, overlapMid: true, overlapLow: true, overlapNone: true }
+    storeCircleFilters.value.overlap = { ...CIRCLE_FILTER_DEFAULTS.overlap }
     restoreOverlapThresholds()  // 恢复上次设置的重叠率阈值
   } else if (mode === 'track') {
-    storeCircleFilters.value.track = { noMyNoOther: true, hasMyNoOther: true, noMyHasOther: true, hasMyHasOther: true }
+    storeCircleFilters.value.track = { ...CIRCLE_FILTER_DEFAULTS.track }
   } else if (mode === 'opportunity') {
-    storeCircleFilters.value.opportunity = { lowDensity: true, mediumDensity: true, highDensity: true }
+    storeCircleFilters.value.opportunity = { ...CIRCLE_FILTER_DEFAULTS.opportunity }
     opportunityDensityThreshold.value = 2
     opportunityScope.value = 'viewport'
   } else {
-    storeCircleFilters.value.competition = { noMyNoComp: true, hasMyNoComp: true, noMyHasComp: true, hasMyHasComp: true }
+    storeCircleFilters.value.competition = { ...CIRCLE_FILTER_DEFAULTS.competition }
   }
   storeCircleDialogVisible.value = true
 }
@@ -9031,36 +9062,69 @@ const applyStoreCircles = () => {
     //   · 未配置 ⇒ 直接用全量数组（不复制）；显式空集 ⇒ 空数组 ⇒ 圈内竞品恒 0（⛔ 不得回退全量）
     //   · 预分组 groupByBrand，避免每店对全量竞品重复做归一
     const scopeMap = competitorStore.brandScopeMap || {}
+    const hasMapping = Object.keys(scopeMap).length > 0
     const compsByBrand = groupByBrand(compPoints)
     const poolCache = new Map()
     const scopedBrandKeys = new Set()
+    // v1.13.435：返回 { points, gap, scope }
+    //   gap 非空 ⇒ 「本次给不出竞品数」，⛔ 不能当 0 家 —— 0 会被着成「无竞品」＝绿灯，
+    //   而那正是最误导的结论（条件不成立 ≠ 这块地没人竞争）。
     const compPoolFor = (store) => {
-      if (!store || store._type !== '我的门店') return compPoints
+      if (!store || store._type !== '我的门店') return { points: compPoints, gap: '', scope: 'other' }
       const key = String(store.brand || '')
-      if (!key) return compPoints
+      // 只有「账号本来就配了映射」时，空品牌才是问题；零映射的老账号仍走全量（老行为不变）
+      if (!key) return hasMapping ? { points: null, gap: '门店未填品牌', scope: 'none' } : { points: compPoints, gap: '', scope: 'full' }
       if (poolCache.has(key)) return poolCache.get(key)
       const allowed = scopeBrandsFor(scopeMap, key)
-      const pool = allowed === null ? compPoints : compPointsForBrand(compsByBrand, scopeMap, key)
-      poolCache.set(key, pool)
-      if (allowed !== null) scopedBrandKeys.add(key)
-      return pool
+      let out
+      if (allowed === null) {
+        out = { points: compPoints, gap: '', scope: 'full' }
+      } else if (allowed.length === 0) {
+        out = { points: null, gap: `「${key}」的竞品映射为空`, scope: 'none' }
+      } else {
+        const pool = compPointsForBrand(compsByBrand, scopeMap, key)
+        // 勾选的「竞争品牌」∩ 该店映射 = ∅ ⇒ 条件不成立（⛔ 不是 0 家）
+        out = (competitionBrands.value.length > 0 && pool.length === 0)
+          ? { points: null, gap: `所选竞争品牌不在「${key}」映射内`, scope: 'none' }
+          : { points: pool, gap: '', scope: 'mapped' }
+        if (out.scope === 'mapped') scopedBrandKeys.add(key)
+      }
+      poolCache.set(key, out)
+      return out
     }
 
     storeCircleLayer = L.layerGroup().addTo(map)
     const compFilters = storeCircleFilters.value.competition
     let drawnCount = 0
+    let gapCount = 0
     // 重置城市分布统计
-    const stats = { noMyNoComp: {}, hasMyNoComp: {}, noMyHasComp: {}, hasMyHasComp: {} }
+    const stats = { noMyNoComp: {}, hasMyNoComp: {}, noMyHasComp: {}, hasMyHasComp: {}, notApplicable: {} }
     const results = []
     validStores.forEach((store) => {
       // 计算该店半径内有多少"其他"我的门店和竞品（排除圆心门店自身，d>0）
       let myCount = 0
       let compCount = 0
       const brandCounts = {}
-      const compPool = compPoolFor(store)
+      const { points: compPool, gap, scope } = compPoolFor(store)
       for (const p of myStorePoints) {
         const d = calculateDistance(store.latitude, store.longitude, p.lat, p.lng)
         if (d > 0 && d <= radiusM) myCount++
+      }
+      if (gap) {
+        // 条件不成立：画灰虚线单独一类，⛔ 不落进任何「无竞品」档
+        const gapCity = store.city || '未知'
+        results.push({ lat: store.latitude, lng: store.longitude, city: gapCity, filterKey: 'notApplicable', name: store.name, _type: store._type })
+        stats.notApplicable[gapCity] = (stats.notApplicable[gapCity] || 0) + 1
+        gapCount++
+        if (compFilters.notApplicable === false) return
+        drawnCount++
+        const gapCircle = L.circle([store.latitude, store.longitude], {
+          radius: radiusM, color: '#909399', fillColor: '#909399',
+          fillOpacity: 0.05, weight: 2, dashArray: '5,5'
+        })
+        gapCircle.bindTooltip(`[${store._type}] ${store.name || '未知'} - 不适用：${gap}（我的:${myCount}）`, { sticky: true })
+        storeCircleLayer.addLayer(gapCircle)
+        return
       }
       for (const p of compPool) {
         const d = calculateDistance(store.latitude, store.longitude, p.lat, p.lng)
@@ -9088,21 +9152,24 @@ const applyStoreCircles = () => {
       let color
       let label
       let filterKey
+      // v1.13.435：跨品牌标注 —— 每个圈按本店品牌取池，数字之间不可横向比较，
+      //   所以圈上直接写明「按哪个品牌的口径」。未配置映射的圈不标（与老行为一致）。
+      const scopeTag = scope === 'mapped' ? `（${store.brand}口径）` : ''
       if (myCount === 0 && compCount === 0) {
         color = '#f59e0b'    // 橙色：无门店无竞品
-        label = `我的:${myCount} 竞品:${compCount}`
+        label = `我的:${myCount} 竞品:${compCount}${scopeTag}`
         filterKey = 'noMyNoComp'
       } else if (myCount > 0 && compCount === 0) {
         color = '#409eff'    // 蓝色：有门店无竞品
-        label = `我的:${myCount} 竞品:${compCount}`
+        label = `我的:${myCount} 竞品:${compCount}${scopeTag}`
         filterKey = 'hasMyNoComp'
       } else if (myCount === 0 && compCount > 0) {
         color = '#ff69b4'    // 粉色：无门店有竞品
-        label = `我的:${myCount} 竞品:${compCount}`
+        label = `我的:${myCount} 竞品:${compCount}${scopeTag}`
         filterKey = 'noMyHasComp'
       } else {
         color = '#67c23a'    // 绿色：既有门店又有竞品
-        label = `我的:${myCount} 竞品:${compCount}`
+        label = `我的:${myCount} 竞品:${compCount}${scopeTag}`
         filterKey = 'hasMyHasComp'
       }
 
@@ -9135,13 +9202,15 @@ const applyStoreCircles = () => {
       { key: 'noMyNoComp', color: '#f59e0b', label: '无我的门店 + 无竞品' },
       { key: 'hasMyNoComp', color: '#409eff', label: '有我的门店 + 无竞品' },
       { key: 'noMyHasComp', color: '#ff69b4', label: '无我的门店 + 有竞品' },
-      { key: 'hasMyHasComp', color: '#67c23a', label: '有我的门店 + 有竞品' }
+      { key: 'hasMyHasComp', color: '#67c23a', label: '有我的门店 + 有竞品' },
+      { key: 'notApplicable', color: '#909399', label: '不适用（无法按品牌取竞品池）' }
     ]
-    storeCircleLegendItems.value = compLegendMap.filter(item => compFilters[item.key]).map(item => ({ key: item.key, color: item.color, label: item.label }))
+    // `!== false`：老状态的筛选对象可能缺键（历史遗留），缺键视为可见 ⛔ 不是隐藏
+    storeCircleLegendItems.value = compLegendMap.filter(item => compFilters[item.key] !== false).map(item => ({ key: item.key, color: item.color, label: item.label }))
     storeCircleLegendVisible.value = true
     console.log('[legend] competition mode - visibility set to', storeCircleLegendVisible.value, 'items:', storeCircleLegendItems.value.length)
     const totalInFilter = drawnCount
-    ElMessage.success(`已为 ${totalInFilter} 家门店生成 ${storeCircleRadius.value}km 竞争分析${scopedBrandKeys.size ? `（${scopedBrandKeys.size} 个自有品牌已按映射取竞品）` : ''}${drawnCount < validStores.length ? `（${validStores.length - drawnCount} 家因品牌数量筛选未显示）` : ''}`)
+    ElMessage.success(`已为 ${totalInFilter} 家门店生成 ${storeCircleRadius.value}km 竞争分析${scopedBrandKeys.size ? `（${scopedBrandKeys.size} 个自有品牌已按映射取竞品）` : ''}${gapCount ? `；${gapCount} 家不适用（灰圈，原因见 tip）` : ''}${drawnCount + gapCount < validStores.length ? `（${validStores.length - drawnCount - gapCount} 家因品牌数量筛选未显示）` : ''}`)
     sceneDone.competition = true
     return
   }
@@ -9293,9 +9362,18 @@ const applyStoreCircles = () => {
   const highRatio = highPct / 100
   const lowRatio = lowPct / 100
 
+  // 🔴 v1.13.435：蚕食＝我的门店之间互相吃掉。原来用 validStores（四图层合并）算重叠矩阵，
+  //   只要开着竞品图层，竞品圆就被算成「蚕食」——名字叫「自家相互蚕食」，算的却不是自家。
+  //   品牌门店/购物中心同理剔除；跨品牌（食其家↔滨寿司）仍计入，属集团层面蚕食。
+  const overlapStores = validStores.filter(s => s._type === '我的门店')
+  if (overlapStores.length < 2) {
+    ElMessage.warning('可见的「我的门店」少于 2 家，无法计算重叠度')
+    return
+  }
+
   // 计算任意两个门店之间的距离
-  const distMatrix = validStores.map((a, i) =>
-    validStores.map((b, j) => {
+  const distMatrix = overlapStores.map((a, i) =>
+    overlapStores.map((b, j) => {
       if (i === j) return Infinity
       const dlat = (a.latitude - b.latitude) * Math.PI / 180
       const dlon = (a.longitude - b.longitude) * Math.PI / 180
@@ -9308,9 +9386,9 @@ const applyStoreCircles = () => {
   )
 
   // 计算每个门店的最大重叠百分比（4档着色）
-  const circleColors = validStores.map((store, idx) => {
+  const circleColors = overlapStores.map((store, idx) => {
     let maxOverlap = 0
-    for (let j = 0; j < validStores.length; j++) {
+    for (let j = 0; j < overlapStores.length; j++) {
       if (idx === j) continue
       const d = distMatrix[idx][j]
       if (d >= 2 * R) continue // 不重叠
@@ -9327,7 +9405,7 @@ const applyStoreCircles = () => {
   storeCircleLayer = L.layerGroup().addTo(map)
   const overlapFilters = storeCircleFilters.value.overlap
   let drawnCount = 0
-  validStores.forEach((store, idx) => {
+  overlapStores.forEach((store, idx) => {
     const color = circleColors[idx]
     // 根据筛选条件决定是否绘制
     let filterKey
@@ -9356,9 +9434,9 @@ const applyStoreCircles = () => {
     { key: 'overlapLow', color: '#409eff', label: `0 < 重叠率 < ${lowPct}%` },
     { key: 'overlapNone', color: '#909399', label: '无重叠' }
   ]
-  // 将门店按重叠档位分组（使用 validStores 与 circleColors 一一对应）
+  // 将门店按重叠档位分组（使用 overlapStores 与 circleColors 一一对应）
   const overlapGroups = {}
-  validStores.forEach((store, idx) => {
+  overlapStores.forEach((store, idx) => {
     const color = circleColors[idx]
     const key = overlapLegendMap.find(m => m.color === color)?.key || 'overlapNone'
     if (!overlapGroups[key]) overlapGroups[key] = []
@@ -9370,7 +9448,7 @@ const applyStoreCircles = () => {
   storeCircleLegendVisible.value = true
   saveOverlapThresholds()  // 保存本次设置的重叠率阈值
   console.log('[legend] overlap mode - visibility set to', storeCircleLegendVisible.value, 'items:', storeCircleLegendItems.value.length)
-  ElMessage.success(`已为 ${drawnCount} 家门店生成 ${storeCircleRadius.value}km 商圈${drawnCount < validStores.length ? `（${validStores.length - drawnCount} 家因筛选未显示）` : ''}`)
+  ElMessage.success(`已为 ${drawnCount} 家「我的门店」生成 ${storeCircleRadius.value}km 重叠圈（仅门店之间，含跨品牌）${drawnCount < overlapStores.length ? `（${overlapStores.length - drawnCount} 家因筛选未显示）` : ''}`)
   sceneDone.overlap = true
 }
 
@@ -9935,6 +10013,10 @@ const loadPotentialBrands = async () => {
 const onPotentialOpened = () => {
   loadPotentialCities()
   loadPotentialBrands()
+  // 恰 1 个品牌配了映射 ⇒ 直接选中它（老行为是留空＝全量，会把该品牌的竞品映射白白浪费掉）
+  if (!potentialBrand.value && competitionScopedBrands.value.length === 1) {
+    potentialBrand.value = competitionScopedBrands.value[0]
+  }
 }
 
 // 城市切换 ⇒ 旧品牌在新城市可能没有数据，一律清空重选
@@ -9985,6 +10067,11 @@ const onPotentialFieldChange = async (idx) => {
 // 开店余地：开始分析
 const calculatePotential = async () => {
   if (!potentialCity.value) { ElMessage.warning('请选择城市'); return }
+  // v1.13.435：按钮已置灰，这里再兜一层（回车/脚本触发也要拦住）
+  if (potentialBrandRequired.value && !potentialBrand.value) {
+    ElMessage.warning('请先选择「分析品牌」—— 本账号有多个品牌的竞品映射，全量口径不代表任何一个品牌')
+    return
+  }
   potentialLoading.value = true
   potentialDegraded.value = []
   try {

@@ -114,7 +114,11 @@ describe('B. 网点优化（B 批）', () => {
     expect(m, '只对「我的门店」按自有品牌分池').toContain("store._type === '我的门店'")
     expect(m).toContain('scopeBrandsFor(')
     expect(m, '需预分组避免 O(门店×竞品) 重复归一').toContain('groupByBrand(')
-    expect(m, '⛔ 必须真的在循环里用分池结果，只定义不调用等于没改').toContain('const compPool = compPoolFor(store)')
+    // v1.13.435：分池结果改为 { points, gap, scope } —— gap 表示「给不出竞品数」，
+    //   ⛔ 不能当 0 家（0 会被着成「无竞品」）。契约变了，断言跟着改，但「必须真的用上」不变。
+    expect(m, '⛔ 必须真的在循环里用分池结果，只定义不调用等于没改').toMatch(
+      /const \{ points: compPool, gap, scope \} = compPoolFor\(store\)/
+    )
     expect(m).toContain('for (const p of compPool)')
   })
 
