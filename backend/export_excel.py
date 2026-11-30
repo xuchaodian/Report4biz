@@ -2,6 +2,12 @@
 """
 Excel报表导出脚本 - 从SQLite读取购买数据，用openpyxl填充模板，保存到输出文件
 用法: python3 export_excel.py <template_path> <output_path> <db_path> <purchase_id> <user_id> [comp_screenshot] [shop_screenshot] [map_screenshot]
+
+可选环境变量:
+  R4B_COMP_SCOPE_FILE=<json>  「竞品列表」sheet 的品牌口径，由 Node 侧
+                              backend/src/utils/competitorScope.js 解析后写入：
+                              null=全量 / []=该品牌无竞品 / [品牌...]=白名单。
+                              未设置 ⇒ 全量导出并在 stderr 提示（⛔ 脚本内不再自解映射）。
 """
 import sys
 import json
@@ -210,48 +216,37 @@ def main():
         if '竞品列表' in wb.sheetnames:
             ws = wb['竞品列表']
 
-            # v1.13.345：按「本购买记录所属门店的自有品牌」取竞品集合（与后端 competitorScope 同口径）
-            #   未配置 / 门店名在 markers 里查不到 ⇒ None（全量，老行为与输出逐字节不变）
-            #   配置了但集合为空 ⇒ []（明确「该品牌无竞品」⇒ SQL 用 1 = 0，⛔ 不得退化成全量）
-            #   旧库无映射表 ⇒ except 回退 None，⛔ 不得让整份导出失败
-            def resolve_comp_brands(conn, uid, sname):
-                if not sname:
-                    return None
-                mrow = conn.execute(
-                    "SELECT brand FROM markers WHERE user_id = ? AND name = ? AND merged_into IS NULL LIMIT 1",
-                    (uid, sname)
-                ).fetchone()
-                my_brand = str((mrow['brand'] if mrow else '') or '').strip()
-                if not my_brand:
-                    return None
+            # v1.13.432：竞品品牌集合**由 Node 侧解析好**，经环境变量传入
+            #   R4B_COMP_SCOPE_FILE=<json 文件路径>，文件内容三态：
+            #     null  ⇒ 未配置 / 显式「不筛选」⇒ 不过滤（老行为，逐字节不变）
+            #     []    ⇒ 明确「该品牌无竞品」⇒ SQL 用 1 = 0，⛔ 不得退化成全量
+            #     [...] ⇒ 白名单（归一后 IN 查询）
+            #   🔴 本脚本⛔ 不再自己查 brand_competitor_scope / brand_competitor_map。
+            #      345 那版自研解析（store_name→markers.brand→头表→明细）**没接集团继承、
+            #      也没认 mode='all'**，实测后果：子公司导出的「竞品列表」是全量
+            #      （界面 918 家 / 导出 11213 家），显式全量的账号反过来导出 0 家。
+            #      判据只允许在 backend/src/utils/competitorScope.js 一处。
+            comp_brands = None
+            scope_file = os.environ.get('R4B_COMP_SCOPE_FILE', '')
+            if scope_file:
                 try:
-                    scoped = conn.execute(
-                        "SELECT 1 FROM brand_competitor_scope WHERE user_id = ? AND my_brand = ?",
-                        (uid, my_brand)
-                    ).fetchone()
-                    if not scoped:
-                        return None
-                    rows = conn.execute(
-                        "SELECT competitor_brand FROM brand_competitor_map WHERE user_id = ? AND my_brand = ?",
-                        (uid, my_brand)
-                    ).fetchall()
-                except sqlite3.Error:
-                    return None
-                out = []
-                for r in rows:
-                    v = str(r['competitor_brand'] or '').strip()
-                    if v:
-                        out.append(v)
-                return out
-
-            comp_brands = resolve_comp_brands(db, user_id, store_name)
+                    with open(scope_file, 'r', encoding='utf-8') as sf:
+                        comp_brands = json.load(sf)
+                    if comp_brands is not None and not isinstance(comp_brands, list):
+                        comp_brands = None      # 脏文件按全量处理，⛔ 不猜
+                except (OSError, ValueError):
+                    # 文件读不到 / 不是合法 JSON ⇒ 回退全量（老行为），⛔ 不让整份导出失败
+                    comp_brands = None
+            else:
+                # 手工命令行调用（未带口径）：按全量导出，但必须留痕 —— 静默自解会再次分叉
+                sys.stderr.write('[export_excel] 未传 R4B_COMP_SCOPE_FILE，竞品列表按全量导出\n')
 
             # 查询当前用户的竞品门店（未配置映射时 SQL 与老口径完全一致）
             comp_sql = "SELECT * FROM competitors WHERE user_id = ?"
             comp_params = [user_id]
             if comp_brands is not None:
                 # 归一与 JS 侧 normalizeBrand 一致：压缩内部空白 + 去首尾 + 大写
-                keys = sorted({' '.join(b.split()).upper() for b in comp_brands if b and b.strip()})
+                keys = sorted({' '.join(str(b).split()).upper() for b in comp_brands if str(b).strip()})
                 if not keys:
                     comp_sql += " AND 1 = 0"
                 else:

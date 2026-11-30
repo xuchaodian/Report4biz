@@ -9,6 +9,9 @@ import axios from 'axios'
 import { getDb } from '../models/database.js'
 import { authenticate } from '../middleware/auth.js'
 import { AMAP_KEY } from '../config.js'
+// v1.13.432：区域大盘的竞品统计也要按「品牌竞品映射」收窄 —— 否则配了映射的账号
+// 在行政区面板上看到的仍是全量竞品（含麦当劳/肯德基），与仪表盘/立项报告对不上。
+import { resolveAccountCompBrands, competitorWhere } from '../utils/competitorScope.js'
 
 const router = express.Router()
 
@@ -174,7 +177,16 @@ router.post('/store-counts', authenticate, async (req, res) => {
     }
 
     // 2. 竞品门店 — 按品牌分组
-    const allCompetitors = db.prepare('SELECT id, name, brand, latitude, longitude FROM competitors WHERE user_id = ? AND (status IS NULL OR status NOT IN (\'店铺已关\',\'尚未营业\'))').all(req.user.id)
+    // v1.13.432：先按品牌竞品映射收窄（区域大盘用「本账号所有自有品牌的并集」）。
+    //   ⛔ 判据不在这里另写：resolveAccountCompBrands 内部处理了
+    //      「未配置/显式全量 ⇒ 全量」「全部已配 ⇒ 并集」「并集为空 ⇒ 0 家」三种情形。
+    //   返回体带 compScope，前端据此标注「（按品牌映射）」，⛔ 不要静默改数字。
+    const compBrands = resolveAccountCompBrands(db, req.user.id)
+    const compWhere = competitorWhere(compBrands)
+    const allCompetitors = db.prepare(
+      `SELECT id, name, brand, latitude, longitude FROM competitors
+        WHERE user_id = ? AND (status IS NULL OR status NOT IN ('店铺已关','尚未营业'))${compWhere.sql}`
+    ).all(req.user.id, ...compWhere.params)
     const brandCounts = {}
     for (const c of allCompetitors) {
       if (c.latitude && c.longitude) {
@@ -207,7 +219,12 @@ router.post('/store-counts', authenticate, async (req, res) => {
       data: {
         myStores: { total: myStoreTotal, closed: closedCount },
         competitors: brandCounts,
-        shoppingCenters: shoppingTotal
+        shoppingCenters: shoppingTotal,
+        // v1.13.432：告诉前端这批竞品数是不是「按品牌映射」算的 —— 数字会变小，必须可解释
+        compScope: {
+          scoped: Array.isArray(compBrands),
+          brands: Array.isArray(compBrands) ? compBrands : null
+        }
       }
     })
   } catch (error) {

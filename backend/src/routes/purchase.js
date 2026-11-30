@@ -1,6 +1,7 @@
 import express from 'express'
 import crypto from 'crypto'
 import fs from 'fs'
+import { tmpdir } from 'os'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { exec } from 'child_process'
@@ -12,7 +13,7 @@ import { mapWithConcurrency } from '../utils/concurrency.js'
 import { PURCHASE_SHARE_SECRET } from '../config.js'
 import { visibleScope, readableUserIds, sourceLabels, placeholders, scopeSummary } from '../utils/visibleScope.js'
 import { STORE_ONLY_SQL, IMPORT_FLAG_SQL, isReportPurchase, storeTypeLabel, REPORT_SOURCE_NOTE, storedServiceCodes } from '../utils/purchaseScope.js'
-import { resolveCompBrands, competitorWhere } from '../utils/competitorScope.js'
+import { resolveCompBrands, resolveCompBrandsByStore, competitorWhere } from '../utils/competitorScope.js'
 import NodeCache from 'node-cache'
 import * as XLSX from 'xlsx'
 
@@ -68,12 +69,54 @@ const runExec = (cmd, timeout = 30000) => new Promise((resolve, reject) => {
  *
  * @returns {number|null} 所属 user_id；null = 不存在或不在可见域（调用方一律当 404 处理）
  */
-function visiblePurchaseOwner(db, viewerId, purchaseId) {
+/**
+ * 可见域内的购买记录「行归属」+ 导出脚本所需的最小字段（v1.13.432 升级）。
+ *
+ * 原来只回 `user_id`（`visiblePurchaseOwner`），于是 export_excel.py 的竞品口径
+ * 只能靠 `store_name` 在 Python 里自己解（那份自研解析没接集团继承 / mode='all'，
+ * 见 utils/competitorScope.js::resolveCompBrandsByStore 的注释）。
+ * 现在把 `store_name` 一并带回：Node 侧解析好品牌集合、经环境变量交给脚本。
+ *
+ * 🔴 `store_name` 必须取自**这行本身**（`purchases.store_name`），
+ *    ⛔ 不要用 req.body/query 传进来的名字 —— 否则可构造「用 A 店的映射过滤 B 店的竞品」。
+ * @returns {{userId:number, storeName:string}|null} null = 不在可见域（调用方回 404）
+ */
+function visiblePurchaseRow(db, viewerId, purchaseId) {
   const ids = readableUserIds(db, viewerId)
   const row = db.prepare(
-    `SELECT user_id FROM purchases WHERE id = ? AND user_id IN (${placeholders(ids.length)})`
+    `SELECT user_id, store_name FROM purchases WHERE id = ? AND user_id IN (${placeholders(ids.length)})`
   ).get(purchaseId, ...ids)
-  return row ? Number(row.user_id) : null
+  return row ? { userId: Number(row.user_id), storeName: String(row.store_name || '') } : null
+}
+
+/**
+ * 把「本次导出生效的竞品品牌集合」落成临时 JSON，交给 `export_excel.py`（v1.13.432）。
+ *
+ * 为什么走文件 + 环境变量，而不是命令行第 6 位参数：
+ *   脚本的第 6/7/8 位已被竞品/购物中心/地图截图路径占用，且三者都是**可选**的
+ *   —— 前面缺一位后面就会整体错位。用 `R4B_COMP_SCOPE_FILE` 则参数顺序一字不动。
+ *
+ * 🔴 `null` 也必须**落文件**：脚本靠「文件内容为 null」区分「全量口径」与
+ *    「压根没传口径」（后者会往 stderr 告警，提示这可能是手工调用）。
+ *
+ * @param {null|string[]} compBrands `resolveCompBrandsByStore()` 的结果
+ * @returns {{file:string, cleanup:()=>void}}
+ */
+export function writeCompScopeFile(compBrands) {
+  const file = join(
+    tmpdir(),
+    `r4b_compscope_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.json`
+  )
+  fs.writeFileSync(file, JSON.stringify(compBrands ?? null), 'utf8')
+  return {
+    file,
+    cleanup: () => { try { fs.unlinkSync(file) } catch { /* 已被清理或权限不足，忽略 */ } }
+  }
+}
+
+/** 拼出「带竞品口径环境变量」的 python 命令前缀（batch / 单条 / PDF 三处共用） */
+function compScopeEnvPrefix(scopeFile) {
+  return `R4B_COMP_SCOPE_FILE="${scopeFile}" `
 }
 
 /**
@@ -489,11 +532,18 @@ router.get('/export-batch', authenticate, async (req, res) => {
       const base = `${ownerPrefix}${safeName}_${radiiStr}米_${cityMonth}`.slice(0, 140)
       const xlsxPath = join(tmpDir, `${base}.xlsx`)
 
+      // v1.13.432：竞品口径在 Node 侧解析（含集团继承 / mode='all'），经临时文件交给脚本
+      const scope = writeCompScopeFile(resolveCompBrandsByStore(db, row.user_id, row.store_name))
       try {
-        await runExec(`python3 "${scriptPath}" "${templatePath}" "${xlsxPath}" "${dbPath}" ${id} ${row.user_id}`, 40000)
+        await runExec(
+          `${compScopeEnvPrefix(scope.file)}python3 "${scriptPath}" "${templatePath}" "${xlsxPath}" "${dbPath}" ${id} ${row.user_id}`,
+          40000
+        )
       } catch (e) {
         console.error(`[批量导出] id=${id} Excel 生成失败:`, e.message)
         return null
+      } finally {
+        scope.cleanup()
       }
       if (!fs.existsSync(xlsxPath)) return null
       return { base, xlsxPath }
@@ -824,13 +874,17 @@ router.get('/:id/export-excel', authenticate, (req, res) => {
 
   // ★ v1.13.156 可见域：授权在 Node 侧判定，并把**行所属账号**的 user_id 交给脚本
   //   （脚本按 `WHERE id=? AND user_id=?` 直连磁盘库取行，传错账号会静默查不到）
-  const owner = visiblePurchaseOwner(getDb(), req.user.id, req.params.id)
-  if (!owner) return res.status(404).json({ message: '记录不存在' })
+  // ★ v1.13.432：同时取回本行 store_name，用于解析竞品口径（⛔ 不要用请求参数里的门店名）
+  const own = visiblePurchaseRow(getDb(), req.user.id, req.params.id)
+  if (!own) return res.status(404).json({ message: '记录不存在' })
+  const owner = own.userId
 
   const scriptPath = join(__dirname, '../../export_excel.py')
-  const cmd = `python3 "${scriptPath}" "${templatePath}" "${outputPath}" "${dbPath}" ${req.params.id} ${owner}`
+  const scope = writeCompScopeFile(resolveCompBrandsByStore(getDb(), own.userId, own.storeName))
+  const cmd = `${compScopeEnvPrefix(scope.file)}python3 "${scriptPath}" "${templatePath}" "${outputPath}" "${dbPath}" ${req.params.id} ${owner}`
 
   exec(cmd, { timeout: 30000 }, (error, stdout, stderr) => {
+    scope.cleanup()
     if (error) {
       console.error('导出Excel执行错误:', error.message)
       return res.status(500).json({ message: '导出失败: ' + error.message })
@@ -878,9 +932,11 @@ router.post('/:id/export-map-excel', authenticate, async (req, res) => {
   const screenshotDir = join(__dirname, '../../uploads/screenshots')
   if (!fs.existsSync(screenshotDir)) fs.mkdirSync(screenshotDir, { recursive: true })
 
-  // ★ v1.13.156 可见域：授权在 Node 侧判定（见 visiblePurchaseOwner 注释）
-  const ownerId = visiblePurchaseOwner(getDb(), req.user.id, req.params.id)
-  if (!ownerId) return res.status(404).json({ message: '记录不存在' })
+  // ★ v1.13.156 可见域：授权在 Node 侧判定（见 visiblePurchaseRow 注释）
+  // ★ v1.13.432：一并取 store_name —— 竞品口径按**本行门店**的自有品牌解析
+  const ownRow = visiblePurchaseRow(getDb(), req.user.id, req.params.id)
+  if (!ownRow) return res.status(404).json({ message: '记录不存在' })
+  const ownerId = ownRow.userId
 
   const saveScreenshot = (base64Str, prefix) => {
     if (!base64Str) return null
@@ -903,12 +959,15 @@ router.post('/:id/export-map-excel', authenticate, async (req, res) => {
   const mapPath = saveScreenshot(mapScreenshot, 'map')
 
   const scriptPath = join(__dirname, '../../export_excel.py')
-  let cmd = `python3 "${scriptPath}" "${templatePath}" "${outputPath}" "${dbPath}" ${req.params.id} ${ownerId}`
+  // v1.13.432：竞品口径走环境变量（第 6~8 位是可选截图路径，⛔ 不能插在中间）
+  const scope = writeCompScopeFile(resolveCompBrandsByStore(getDb(), ownRow.userId, ownRow.storeName))
+  let cmd = `${compScopeEnvPrefix(scope.file)}python3 "${scriptPath}" "${templatePath}" "${outputPath}" "${dbPath}" ${req.params.id} ${ownerId}`
   if (compPath) cmd += ` "${compPath}"`
   if (shopPath) cmd += ` "${shopPath}"`
   if (mapPath) cmd += ` "${mapPath}"`
 
   exec(cmd, { timeout: 30000 }, (error, stdout, stderr) => {
+    scope.cleanup()
     const cleanUp = (fp) => { if (fp) try { fs.unlinkSync(fp) } catch (e) {} }
     cleanUp(compPath)
     cleanUp(shopPath)
@@ -963,9 +1022,11 @@ router.post('/:id/export-pdf-report', authenticate, async (req, res) => {
   const screenshotDir = join(__dirname, '../../uploads/screenshots')
   if (!fs.existsSync(screenshotDir)) fs.mkdirSync(screenshotDir, { recursive: true })
 
-  // ★ v1.13.156 可见域：授权在 Node 侧判定（见 visiblePurchaseOwner 注释）
-  const ownerId = visiblePurchaseOwner(getDb(), req.user.id, req.params.id)
-  if (!ownerId) return res.status(404).json({ message: '记录不存在' })
+  // ★ v1.13.156 可见域：授权在 Node 侧判定（见 visiblePurchaseRow 注释）
+  // ★ v1.13.432：一并取 store_name —— 竞品口径按**本行门店**的自有品牌解析
+  const ownRow = visiblePurchaseRow(getDb(), req.user.id, req.params.id)
+  if (!ownRow) return res.status(404).json({ message: '记录不存在' })
+  const ownerId = ownRow.userId
 
   const saveScreenshot = (base64Str, prefix) => {
     if (!base64Str) return null
@@ -986,7 +1047,9 @@ router.post('/:id/export-pdf-report', authenticate, async (req, res) => {
   const mapPath = saveScreenshot(mapScreenshot, 'map')
 
   const scriptPath = join(__dirname, '../../export_excel.py')
-  let cmd = `python3 "${scriptPath}" "${templatePath}" "${excelPath}" "${dbPath}" ${req.params.id} ${ownerId}`
+  // v1.13.432：PDF 走「先生成 Excel 再转」，竞品口径必须在生成 Excel 这一步就带上
+  const scope = writeCompScopeFile(resolveCompBrandsByStore(getDb(), ownRow.userId, ownRow.storeName))
+  let cmd = `${compScopeEnvPrefix(scope.file)}python3 "${scriptPath}" "${templatePath}" "${excelPath}" "${dbPath}" ${req.params.id} ${ownerId}`
   if (compPath) cmd += ` "${compPath}"`
   if (shopPath) cmd += ` "${shopPath}"`
   if (mapPath) cmd += ` "${mapPath}"`
@@ -994,6 +1057,7 @@ router.post('/:id/export-pdf-report', authenticate, async (req, res) => {
   const cleanUp = (fp) => { if (fp) try { fs.unlinkSync(fp) } catch (e) {} }
 
   exec(cmd, { timeout: 30000 }, (error, stdout, stderr) => {
+    scope.cleanup()
     cleanUp(compPath)
     cleanUp(shopPath)
     cleanUp(mapPath)

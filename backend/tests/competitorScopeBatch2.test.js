@@ -52,14 +52,17 @@ const P = {
 }
 
 describe('A. 购买履历报表（A 批）', () => {
-  it('A1 export_excel.py 新增品牌解析函数，串起 markers 与两张映射表', () => {
+  // v1.13.432：契约变更 —— 345 那版「脚本内自解品牌」被删掉了。
+  //   原因：它没接集团继承、也没认 mode='all'，实测子公司导出全量竞品（11213 vs 界面 918），
+  //   显式全量的账号反过来导出 0 家。现在由 Node 侧 resolveCompBrandsByStore() 解析好，
+  //   经 R4B_COMP_SCOPE_FILE（临时 JSON）传入，脚本只负责套 SQL。
+  it('A1 脚本只消费 Node 解析好的口径，⛔ 不再自查两张映射表', () => {
     const p = py(P.exportPy)
-    expect(p, '缺少 resolve_comp_brands').toContain('def resolve_comp_brands(')
-    expect(p, '品牌必须从购买记录所属门店反查').toContain(
-      'FROM markers WHERE user_id = ? AND name = ? AND merged_into IS NULL'
-    )
-    expect(p, '必须用头表区分「未配置」与「显式空集」').toContain('FROM brand_competitor_scope')
-    expect(p).toContain('FROM brand_competitor_map')
+    expect(p, '必须读 R4B_COMP_SCOPE_FILE').toContain('R4B_COMP_SCOPE_FILE')
+    expect(p, '必须按 JSON 解析文件').toContain('json.load(sf)')
+    expect(p, '⛔ 脚本内不允许再查映射头表（两份实现必然再分叉）').not.toContain('FROM brand_competitor_scope')
+    expect(p, '⛔ 同上，明细表').not.toContain('FROM brand_competitor_map')
+    expect(p, '⛔ 不允许保留自解函数').not.toContain('def resolve_comp_brands(')
   })
 
   it('A2 竞品查询按品牌收窄；显式空集必须 1 = 0（⛔ 不得退化成全量）', () => {
@@ -69,20 +72,22 @@ describe('A. 购买履历报表（A 批）', () => {
     expect(p).toContain("UPPER(TRIM(COALESCE(brand,''))) IN (")
   })
 
-  it('A3 旧库无映射表时容错回退全量（⛔ 不得抛错断掉整份导出）', () => {
+  it('A3 口径文件缺失/损坏时回退全量，且未传变量必须留痕（⛔ 不得抛错断掉整份导出）', () => {
     const p = py(P.exportPy)
-    expect(p).toMatch(/except sqlite3\.Error/)
-    expect(p, '未配置/查不到品牌必须回退 None').toContain('return None')
+    expect(p, '坏文件必须被接住').toMatch(/except \(OSError, ValueError\)/)
+    expect(p, '未传口径要打 stderr 提示，⛔ 不许静默自解').toContain('未传 R4B_COMP_SCOPE_FILE')
+    expect(p, '读不到时按全量').toContain('comp_brands = None')
   })
 
-  it('A4 /competitors-for-map 复用单一口径，且用「行所属账号」解配置', () => {
+  it('A4 四个导出调用点都带「已解析口径」，且用行所属账号 + 行内 store_name', () => {
     const c = src(P.purchase)
-    expect(c).toContain('resolveCompBrands')
-    expect(c).toContain('competitorWhere')
-    expect(c, '需要 store_name 才能反查品牌').toMatch(
-      /SELECT user_id, store_name, center_lng, center_lat FROM purchases/
-    )
-    expect(c, '集团 owner 导出子公司记录时，必须用行所属账号的映射').toContain(
+    expect(c, '缺少单一口径解析入口').toContain('resolveCompBrandsByStore')
+    expect(c).toContain('R4B_COMP_SCOPE_FILE')
+    // batch / export-excel / export-map-excel / export-pdf-report 四处
+    const hits = (c.match(/compScopeEnvPrefix\(scope\.file\)/g) || []).length
+    expect(hits, '批量子、单条、带图、PDF 四个调用点都必须带口径').toBe(4)
+    expect(c, 'store_name 必须取自 purchases 行').toContain('visiblePurchaseRow')
+    expect(c, '/competitors-for-map 仍用行所属账号').toContain(
       'resolveCompBrands(db, purchase.user_id'
     )
   })

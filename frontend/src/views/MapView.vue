@@ -642,6 +642,8 @@
             <div class="district-count-row">
               <span class="district-count-label">竞品门店：</span>
               <span class="district-count-num">{{ Object.values(districtStoreCounts.competitors).reduce((a, b) => a + b, 0) }}家</span>
+              <!-- v1.13.432：数字变小必须可解释，否则用户以为「竞品丢了」 -->
+              <span v-if="districtStoreCounts.compScope?.scoped" class="scope-hint" title="已按「我的门店 → 品牌竞品映射」筛选；未配置映射的品牌仍按全部竞品计">（按品牌映射）</span>
             </div>
             <div v-for="(count, brand) in districtStoreCounts.competitors" :key="brand" class="district-count-row district-count-sub">
               <span class="district-count-label">&nbsp;&nbsp;* {{ brand }}</span>
@@ -711,6 +713,8 @@
             <div class="district-count-row">
               <span class="district-count-label">竞品门店：</span>
               <span class="district-count-num">{{ Object.values(commerceStoreCounts.competitors).reduce((a, b) => a + b, 0) }}家</span>
+              <!-- v1.13.432：商圈面统计已改为复用 /api/district/store-counts，口径与行政区面板一致 -->
+              <span v-if="commerceStoreCounts.compScope?.scoped" class="scope-hint" title="已按「我的门店 → 品牌竞品映射」筛选；未配置映射的品牌仍按全部竞品计">（按品牌映射）</span>
             </div>
             <div v-for="(count, brand) in commerceStoreCounts.competitors" :key="brand" class="district-count-row district-count-sub">
               <span class="district-count-label">&nbsp;&nbsp;* {{ brand }}</span>
@@ -1947,12 +1951,10 @@ import axios from 'axios'
 import { bandLabel } from '@/utils/salesBand'
 import echarts from '@/utils/echarts'
 // M1（v1.13.107）：turf 按函数引入——`import * as turf from '@turf/turf'` 会把整个 turf 包
-// （约 200 个 CJS 子模块，Rollup 无法 tree-shake CJS）打进 vendor-maps；本文件实际只用 6 个函数。
-// 命名避开文件内已有的局部变量 turfPolygon。
-// v1.13.233：原 turfAreaFn / turfCircleFn / turfIntersectFn **仅**被死函数 calculateIntersectionRatio
-//   使用，随其一并移除（turf 是 CJS ⇒ 只要 import 就进 vendor-maps，无法 tree-shake）⇒ 真实减包。
-import { polygon as turfPoly, point as turfPt } from '@turf/helpers'
-import turfPointInPoly from '@turf/boolean-point-in-polygon'
+// （约 200 个 CJS 子模块，Rollup 无法 tree-shake CJS）打进 vendor-maps。
+// v1.13.432：本文件最后一个 turf 用法（商圈面「点面统计」前端的自研实现）已改为
+//   直接调后端 `/api/district/store-counts` ⇒ turfPoly / turfPt / turfPointInPoly 全部下线，
+//   turf 依赖从 vendor-maps 里彻底移除（⛔ 再引入前先想清楚：还有没有后端能算的现成接口）。
 import { formatNumber } from '@/utils/populationStats'
 // v1.13.228：分年龄字段判定抽到单一入口（面板过滤 + 未来对比面板复用）
 import { isAgeGroupField } from '@/utils/ageField'
@@ -9764,76 +9766,21 @@ const searchCommerce = async () => {
           }
         }
 
-        // 查询商圈内门店统计（使用前端 Turf.js 精确计算）
+        // 查询商圈内门店统计 —— 复用后端 /api/district/store-counts（v1.13.432）
+        // 🔴 原实现是前端自己拉 /api/markers + /api/competitors + /api/shopping-centers 再 turf 点面：
+        //    ① `GET /api/competitors` 在**不传 myBrand** 时按「未配置」处理 ⇒ 竞品全量，
+        //       与仪表盘/立项报告（按品牌映射收窄）对不上 —— 配了映射的人在这里仍看到麦当劳/肯德基；
+        //    ② 点面统计后端已有一份（pointInPoly），前端再写一份必然漂移。
+        //    现在只调一个接口：口径与行政区面板完全一致，compScope 也一并带回供 UI 标注。
         try {
           const token = sessionStorage.getItem('token')
-          const authHeaders = { 'Authorization': `Bearer ${token}` }
-
-          // 获取所有门店、竞品、购物中心数据
-          const [markersRes, compRes, shopRes] = await Promise.all([
-            fetch('/api/markers', { headers: authHeaders }).catch(() => null),
-            fetch('/api/competitors', { headers: authHeaders }).catch(() => null),
-            fetch('/api/shopping-centers', { headers: authHeaders }).catch(() => null)
-          ])
-
-          // 将边界转为 turf Polygon（需要 [lng,lat] 格式）
-          const turfPolygon = turfPoly(boundaries.map(ring =>
-            ring.map(p => [p[1], p[0]])  // [lat,lng] -> [lng,lat]
-          ))
-
-          // 统计我的门店
-          let myTotal = 0, closed = 0
-          const closedKeywords = ['闭店', '停业', '歇业', '休业', '结业', '暂停营业']
-          if (markersRes && markersRes.ok) {
-            const md = await markersRes.json()
-            const allMarkers = md.markers || md.data || md || []
-            if (Array.isArray(allMarkers)) for (const m of allMarkers) {
-              if (m.latitude && m.longitude) {
-                const pt = turfPt([m.longitude, m.latitude])
-                if (turfPointInPoly(pt, turfPolygon)) {
-                  myTotal++
-                  if (m.store_status && closedKeywords.some(kw => m.store_status.includes(kw))) closed++
-                }
-              }
-            }
-          }
-
-          // 统计竞品门店（按品牌分组）
-          const brandCounts = {}
-          if (compRes && compRes.ok) {
-            const cd = await compRes.json()
-            const competitors = cd.competitors || cd.data || cd || []
-            if (Array.isArray(competitors)) for (const c of competitors) {
-              if (c.latitude && c.longitude) {
-                const pt = turfPt([c.longitude, c.latitude])
-                if (turfPointInPoly(pt, turfPolygon)) {
-                  const brand = c.brand || '未知品牌'
-                  brandCounts[brand] = (brandCounts[brand] || 0) + 1
-                }
-              }
-            }
-          }
-
-          // 统计购物中心
-          let shoppingTotal = 0
-          if (shopRes && shopRes.ok) {
-            const sd = await shopRes.json()
-            const centers = sd.shoppingCenters || sd.data || sd || []
-            if (Array.isArray(centers)) for (const s of centers) {
-              if (s.latitude && s.longitude) {
-                const pt = turfPt([s.longitude, s.latitude])
-                if (turfPointInPoly(pt, turfPolygon)) {
-                  shoppingTotal++
-                }
-              }
-            }
-          }
-
-          commerceStoreCounts.value = {
-            myStores: { total: myTotal, closed },
-            competitors: brandCounts,
-            shoppingCenters: shoppingTotal
-          }
+          const countRes = await fetch('/api/district/store-counts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify({ boundaries })
+          })
+          const countData = await countRes.json()
+          if (countData.success) commerceStoreCounts.value = countData.data
         } catch (e) {
           console.error('[Commerce] 门店统计请求失败:', e)
         }
@@ -13224,6 +13171,14 @@ function getHeatmapCellStyle(nums, idx) {
 .district-count-num {
   font-weight: 600;
   color: var(--brand-primary);
+}
+/* v1.13.432：竞品数按品牌映射收窄后的口径说明（数字变小必须有解释） */
+.scope-hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  margin-left: 2px;
+  cursor: help;
 }
 .district-count-sub {
   font-size: 12px;

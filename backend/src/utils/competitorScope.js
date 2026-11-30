@@ -182,6 +182,30 @@ export function resolveCompBrands(db, userId, myBrand) {
 }
 
 /**
+ * 按「门店名」解析竞品品牌集合 —— 给 `export_excel.py` 这类**只能拿到门店名**的
+ * 消费方用（v1.13.432）。
+ *
+ * 为什么必须有这一个函数：345 起 `export_excel.py` 自己写了一份解析
+ * （store_name→markers.brand→scope 头表→map 明细），**没接集团继承、也没认 mode='all'**
+ * ⇒ 子公司导出的「竞品列表」是全量（实测多出 11000+ 家），与自己界面上看到的 918 家不符；
+ * 显式全量的账号反过来会导出 0 家。两份实现必然再分叉 ⇒ 现在只留这一份。
+ *
+ * 🔴 `userId` 必须是**购买记录行所属账号**（`purchases.user_id`），不是 `req.user.id`：
+ *    集团 owner 导出子公司记录时，映射配在子公司/总部那边，用集团账号解会错配。
+ *    同 `/:id/competitors-for-map` 的既有口径（§6.100）。
+ *
+ * @returns {null|string[]} 与 resolveCompBrands 同语义
+ */
+export function resolveCompBrandsByStore(db, userId, storeName) {
+  const name = String(storeName || '').trim()
+  if (!name) return null
+  const myBrand = db.prepare(
+    `SELECT brand FROM markers WHERE user_id = ? AND name = ? AND merged_into IS NULL LIMIT 1`
+  ).get(Number(userId), name)?.brand
+  return resolveCompBrands(db, userId, myBrand)
+}
+
+/**
  * 读某账号的**全部**显式配置：{ 自有品牌: [竞品品牌...] | null }。
  *   · 键存在 + 数组（可为 []）⇒ 已配置，按映射筛选（[] = 明确「没有竞品」）
  *   · 键存在 + **null**          ⇒ v1.13.352 显式全量（mode='all'）
@@ -303,6 +327,44 @@ export function brandScopeMeta(db, userId, compBrands, extra = {}) {
   }
 }
 
+
+/**
+ * 按「整个账号」解析竞品品牌集合 —— 给**没有单店/单品牌上下文**的读点用（v1.13.432）。
+ *
+ * 适用：行政区/商圈面统计（`POST /api/district/store-counts`）这类「区域大盘」——
+ *   它问的是「这个区里跟我相关的竞品有多少家」，不属于某一家店、也不属于某一个自有品牌。
+ *
+ * 规则（保守优先，宁可全量也不误杀）：
+ *   · 账号一个自有品牌都没有（门店没填品牌）⇒ **null**（没得筛，老行为）
+ *   · 任一自有品牌「未配置」或「显式全量（mode='all'）」⇒ **null**
+ *     ⛔ 不能只拿已配置的那几个品牌去筛：那会把这个账号还没配置的品牌的竞品一起抹掉，
+ *        而用户从没说过"我不关心它"。
+ *   · 所有自有品牌都按映射配置了 ⇒ 取**并集**（多品牌账号的"我关心的全部竞品"）
+ *   · 并集为空（每个品牌都配了空集）⇒ **[]** ⇒ 真 0 家
+ *
+ * @returns {null|string[]} null＝全量（无可筛口径）；数组＝白名单（可为空）
+ */
+export function resolveAccountCompBrands(db, userId) {
+  const uid = Number(userId)
+  if (!uid) return null
+  const myBrands = db.prepare(
+    `SELECT DISTINCT brand FROM markers
+      WHERE user_id = ? AND merged_into IS NULL AND brand IS NOT NULL AND TRIM(brand) <> ''`
+  ).all(uid).map(r => String(r.brand).trim())
+  if (myBrands.length === 0) return null
+
+  const acc = new Set()
+  for (const b of myBrands) {
+    const sc = resolveBrandScope(db, uid, b)
+    // 🔴 判「不筛选」必须用 explicitAll，⛔ 不能只看 source==='all'：
+    //    继承来的显式全量是 `source='group'` + `mode='all'` + `explicitAll=true`
+    //    （resolveBrandScope 里 base 展开了 source='group'），只看 source 会把它漏成「空集」，
+    //    结果是「用户选了不筛选、却得到 0 家」。'none' 同理：没配置的品牌不能被抹掉。
+    if (sc.source === 'none' || sc.explicitAll) return null
+    for (const x of sc.compBrands || []) acc.add(normalizeBrand(x))
+  }
+  return Array.from(acc)
+}
 
 /**
  * 字面量版：给「参数顺序已被多处复用」的老 SQL 用（dashboard 12 处 .all(userId, isAdmin)）。
