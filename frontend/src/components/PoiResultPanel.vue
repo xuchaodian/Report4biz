@@ -1,6 +1,7 @@
 <template>
   <div v-if="visible" class="poi-result-panel" :style="{ top: panelTop + 'px', right: panelRight + 'px' }">
-    <div class="panel-header" @mousedown.prevent="startDrag">
+    <!-- ⛔ 不能在模板上写 .prevent：它会连关闭按钮的 click 一起吃掉（v1.13.433） -->
+    <div class="panel-header" @mousedown="startDrag">
       <span class="title">POI搜索结果</span>
       <span class="count">{{ pois.length }} 个</span>
       <el-button link @click="close" title="关闭" aria-label="关闭 POI 搜索结果面板">
@@ -41,6 +42,11 @@ let startX = 0, startY = 0
 let startTop = 0, startRight = 0
 
 const startDrag = (e) => {
+  // 关闭按钮等可交互控件在把手内：让它们正常收到 click，不启动拖拽（v1.13.433）
+  const el = e && e.target
+  if (el && typeof el.closest === 'function' &&
+      el.closest('button,a[href],input,textarea,select,label,[role="button"]')) return
+  if (e && typeof e.preventDefault === 'function') e.preventDefault()
   dragging = true
   startX = e.clientX
   startY = e.clientY

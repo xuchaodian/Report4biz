@@ -26,6 +26,12 @@
  *
  * ⚠️ 拖拽把手的 CSS 必须写 `touch-action: none`，否则移动端浏览器会把 pointermove
  *    当成页面滚动而 cancel 掉。
+ *
+ * 🔴 把手内若放了可点控件（关闭 ×、按钮、输入框等），按下时**必须让拖拽直接放手**：
+ *    `setPointerCapture()` 会把后续 click 重定向到把手，加上 `preventDefault()` 会连
+ *    click 一起吃掉 —— 表现就是「点了关闭按钮没反应」（v1.13.433 实测：按商圈查询、
+ *    定位门店、查询行政界、门店商圈图例、联通人口面板全部中招）。
+ *    判据统一在 `isInteractiveTarget()`，`⛔` 不要在各调用处逐个加 `@pointerdown.stop`。
  */
 import { computed, ref } from 'vue'
 
@@ -59,6 +65,20 @@ export const useNarrowScreen = () => narrow
 
 const EDGE = 4        // 贴边留白，避免拖到边缘后抓不回来
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi))
+
+/**
+ * 把手内的可交互控件：按下这些元素时不启动拖拽（否则关闭按钮的 click 会被吞掉）。
+ * 用 closest 是为了覆盖 `<button><svg><path/></svg></button>` 这类深层命中。
+ */
+const INTERACTIVE_SELECTOR = [
+  'button', 'a[href]', 'input', 'textarea', 'select', 'label',
+  '[role="button"]', '[role="switch"]', '[role="checkbox"]', '[role="link"]',
+  '.el-button', '.el-input', '.el-select', '.el-checkbox', '.el-radio'
+].join(',')
+function isInteractiveTarget(e) {
+  const el = e && e.target
+  return !!(el && typeof el.closest === 'function' && el.closest(INTERACTIVE_SELECTOR))
+}
 
 /**
  * @param {object}   opts
@@ -99,6 +119,7 @@ export function useDraggable({ mode = 'left', initial = null, panelRef = null, p
 
   const onPointerDown = (e) => {
     if (e.button !== undefined && e.button !== 0) return   // 只接主键/触摸
+    if (isInteractiveTarget(e)) return                     // 把手里的按钮/输入框让给 click
     if (isDisabled()) return
     const panel = resolvePanel(e)
     if (!panel) return
