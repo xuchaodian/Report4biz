@@ -660,16 +660,27 @@
                   <div class="cmp-head__name">{{ r.name }}</div>
                   <div class="cmp-head__meta">
                     <template v-if="r.hasData">
-                      <span>{{ r.dataMonth || '月份未标' }}</span>
-                      <span class="cmp-head__dot">·</span>
-                      <span :class="r.isImport ? 'cmp-src--import' : 'cmp-src--buy'">{{ r.isImport ? '导入' : '购买' }}</span>
+                      <div class="cmp-head__line">
+                        <span>{{ r.dataMonth || '月份未标' }}</span>
+                        <span class="cmp-head__dot">·</span>
+                        <span :class="r.isImport ? 'cmp-src--import' : 'cmp-src--buy'">{{ r.isImport ? '导入' : '购买' }}</span>
+                      </div>
+                      <!-- v1.13.431：容差 ±500 米内命中了别的档 ⇒ 单独一行写「实际 X 公里」。
+                           ⛔ 不要并进来源那行：`202606 · 购买 · 实际 1 公里` 在 900px 弹窗
+                           （列宽约 229px）里会把三列的表头文字挤到一起，实测几乎贴边。 -->
+                      <div v-if="r.radiusMismatch" class="cmp-head__line">
+                        <span class="cmp-radius--actual"
+                          :title="`该门店没有 ${storeCompareRadius} 公里数据，本次用的是 ${formatKm(r.actualRadiusM)} 的记录`">实际 {{ formatKm(r.actualRadiusM) }}</span>
+                      </div>
                     </template>
                     <span v-else class="cmp-src--none">无购买记录</span>
                   </div>
                 </div>
               </template>
               <template #default="{ row }">
-                <span v-if="!r.exactRadiusMatch && row.field !== '圆内门店数' && row.field !== '圆内竞品数'" style="color: #f56c6c; font-size: 12px;">未购买</span>
+                <!-- v1.13.431：文案与表头统一为「无数据」——「未购买」对「只有别的半径」是错的
+                     （那家店确实买过，只是没买这一档），原因由表头与底部提示说清 -->
+                <span v-if="!r.exactRadiusMatch && row.field !== '圆内门店数' && row.field !== '圆内竞品数'" style="color: #f56c6c; font-size: 12px;">无数据</span>
                 <span v-else-if="row.values[idx] === '—'" style="color: #ccc;">—</span>
                 <span v-else :style="{ color: getCompareCellStyle(row.nums, idx), fontWeight: 'bold', fontSize: '14px' }">
                   {{ row.values[idx] }}<span v-if="isTwoStoreCompare && row.maxIndex === idx && row.maxPct !== null && row.field !== '圆内门店数' && row.field !== '圆内竞品数'" style="color: #e64545; font-size: 12px; font-weight: bold;">（{{ row.maxPct }}%）</span>
@@ -677,11 +688,11 @@
               </template>
             </el-table-column>
           </el-table>
-          <div v-if="storeCompareRadiusMismatch" style="margin-top: 10px; padding: 12px; background: #fef0f0; border-radius: 4px; font-size: 13px; color: #f56c6c; border: 1px solid #fde2e2;">
-            <el-icon><WarningFilled /></el-icon> 您未购买设置半径（{{ storeCompareRadius }}公里）的联通人口数据，请重新选择半径或购买数据服务。
-          </div>
-          <div v-else-if="storeCompareHasMissing" style="margin-top: 10px; padding: 10px; background: #fdf6ec; border-radius: 4px; font-size: 12px; color: #e6a23c;">
-            <el-icon><WarningFilled /></el-icon> 部分门店缺少购买履历数据，显示为"—"。
+          <!-- v1.13.431：原「您未购买设置半径（X公里）的联通人口数据」一刀切，把
+               「没买过」（只能先购买/导入）和「只有别的半径」（改个半径就能看）说成一回事。
+               现改为点名 + 原因，颜色也从错误红降为 warning（多数情况只需改半径）。 -->
+          <div v-if="storeCompareMissingTip" style="margin-top: 10px; padding: 12px; background: #fdf6ec; border-radius: 4px; font-size: 13px; color: #916012; border: 1px solid #faecd8; line-height: 1.5;">
+            <el-icon><WarningFilled /></el-icon> {{ storeCompareMissingTip }}
           </div>
         </div>
       </template>
@@ -2222,12 +2233,40 @@ const showStoreCompareDialog = () => {
   storeCompareVisible.value = true
 }
 
-// 是否有门店缺少数据或半径不匹配
-const storeCompareHasMissing = computed(() => {
-  return storeCompareResults.value.some(r => r.pop === null && !r.exactRadiusMatch)
-})
-const storeCompareRadiusMismatch = computed(() => {
-  return storeCompareResults.value.some(r => r.exactRadiusMatch === false)
+/** 半径米数 → 展示文本（500 ⇒ `0.5 公里`、1000 ⇒ `1 公里`） */
+function formatKm(m) {
+  const n = Number(m)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  return `${Math.round(n / 100) / 10} 公里`
+}
+
+// v1.13.431：未命中提示改成「点名 + 原因」，替换原来一刀切的
+//   「您未购买设置半径的联通人口数据，请重新选择半径或购买数据服务」。
+// 为什么要拆（两种情形的处置完全不同）：
+//   · 该门店**没有任何购买履历** ⇒ 只能先购买或导入；
+//   · 有履历但**只是没有这一档半径** ⇒ 可改用已有半径（表头会标出实际用的是哪档）。
+// 旧文案把两种都说成「您未购买」，门店对比 3 家里 2 家有数据时会被读成「整体都没买」。
+// ⚠️ 表头已经标了「无购买记录 / 实际 X 公里」，这里只说清「哪些店、为什么」，不重复数据。
+const storeCompareMissingTip = computed(() => {
+  // 🔴 判据是「没数据 **或** 命中的不是这一档」，⛔ 不能只写 `!r.hasData`：
+  //    容差 ±500 米会让人拿 1 公里的记录顶上 0.5 公里的对比，hasData 仍为 true，
+  //    只按 hasData 过滤的结果就是——表头明明标了「实际 1 公里」，底部却一个字不提。
+  const miss = storeCompareResults.value.filter(r => !r.hasData || r.radiusMismatch)
+  if (!miss.length) return ''
+  const noRec = miss.filter(r => !r.hasAnyRecord).map(r => r.name)
+  const wrongR = miss.filter(r => r.hasAnyRecord)
+  const seg = []
+  if (noRec.length) seg.push(`${noRec.join('、')} 无购买记录`)
+  if (wrongR.length) {
+    seg.push(wrongR
+      .map(r => `${r.name} 仅有 ${r.availableRadii.map(formatKm).join(' / ')}`)
+      .join('、'))
+  }
+  let advice
+  if (wrongR.length && noRec.length) advice = '可改用已有半径；无记录的门店需先购买或导入数据。'
+  else if (wrongR.length) advice = `可改用该门店已有半径，或购买 ${storeCompareRadius.value} 公里数据。`
+  else advice = '请先购买或导入联通数据。'
+  return `未命中 ${storeCompareRadius.value} 公里的购买记录：${seg.join('；')}。${advice}`
 })
 
 // 计算两点距离（Haversine公式）
@@ -2296,16 +2335,31 @@ const startStoreCompare = async () => {
 
       let matched = null
       let exactRadiusMatch = false
+      // v1.13.431：命中记录里"真正被用上"的那一档半径（米）。
+      //   容差 ±500 米 ⇒ 设 0.5 公里也可能命中 1 公里的记录，表头必须标出实际档位，
+      //   否则用户以为这就是自己设的那个半径的数据（同 §6.130「说得免费、其实扣钱」同族坑）。
+      let matchedRadiusM = null
+      const availableRadii = new Set()
       for (const p of purchases) {
         let pRadius = p.radius
         try { pRadius = JSON.parse(p.radius) } catch (e) { }
-        const radii = Array.isArray(pRadius) ? pRadius : [pRadius]
-        const maxR = Math.max(...radii.map(r => Number(r) || 0))
+        const radii = (Array.isArray(pRadius) ? pRadius : [pRadius])
+          .map(Number).filter(Number.isFinite)
+        if (!radii.length) continue
+        radii.forEach(r => availableRadii.add(r))   // 红条要列「该店仅有哪几档」
+        const maxR = Math.max(...radii)
         // 先尝试精确匹配半径（容差500米）
-        if (Math.abs(maxR - radiusM) <= 500 || radii.some(r => Math.abs(Number(r) - radiusM) <= 500)) {
-          matched = p
-          exactRadiusMatch = true
-          break
+        if (Math.abs(maxR - radiusM) <= 500 || radii.some(r => Math.abs(r - radiusM) <= 500)) {
+          // ⚠️ 不 break：还要走完剩余记录才能把 availableRadii 收全（旧实现在此 break）
+          if (!matched) {
+            matched = p
+            exactRadiusMatch = true
+            // 取离目标半径最近的一档 —— 多半径记录（老数据 '[1000,3000]'）里它才是真正被读的那份
+            matchedRadiusM = radii.reduce(
+              (best, r) => (Math.abs(r - radiusM) < Math.abs(best - radiusM) ? r : best),
+              radii[0]
+            )
+          }
         }
       }
       console.log(`[门店对比] ${store.name}: 半径匹配=${exactRadiusMatch}, 购买记录数=${purchases.length}, radiusM=${radiusM}`)
@@ -2322,7 +2376,13 @@ const startStoreCompare = async () => {
         exactRadiusMatch,
         hasData: !!matched,
         dataMonth: matched?.city_month || '',
-        isImport: matched ? !!matched.is_import : null
+        isImport: matched ? !!matched.is_import : null,
+        // v1.13.431：未命中提示要说清"是没买过，还是只有别的半径"
+        hasAnyRecord: purchases.length > 0,
+        actualRadiusM: matchedRadiusM,
+        availableRadii: [...availableRadii].sort((a, b) => a - b),
+        // 命中的是别的档（容差内但不同）⇒ 表头把实际半径标出来
+        radiusMismatch: matchedRadiusM != null && Math.abs(matchedRadiusM - radiusM) > 1
       }
 
       // 不论是否有购买记录匹配，都先计算圆内门店/竞品数量（排除当前门店自身）
@@ -3086,6 +3146,9 @@ const resetRanking = () => {
     color: var(--text-secondary);
     white-space: nowrap;
   }
+  .cmp-head__line {
+    line-height: 1.45;
+  }
   .cmp-head__dot {
     margin: 0 3px;
     color: var(--text-secondary);
@@ -3101,6 +3164,15 @@ const resetRanking = () => {
   .cmp-src--none {
     color: var(--text-secondary);
     font-style: italic;
+  }
+  /* 实际命中的半径（与设定档不同）：用**主文字色 + 加粗 + 虚线**，⛔ 不再加第五种语义色 ——
+     表头已有导入棕 / 购买绿两种色，再添一色会抢掉"来源"的辨识度；
+     加深加粗已足够让它从灰色副标题里跳出来，虚线是 title 提示的 affordance。 */
+  .cmp-radius--actual {
+    color: var(--text-primary);
+    font-weight: 700;
+    text-decoration: underline dotted;
+    cursor: help;
   }
 }
 </style>
