@@ -96,6 +96,39 @@ export function groupByBrand(points) {
 }
 
 /**
+ * 反向查：某个**竞品品牌**归属哪些自有品牌（v1.13.434，竞争门店追踪用）。
+ *
+ * 场景：用户选「寿司郎」要追踪，真正想知道的是「我的寿司店（滨寿司）有没有覆盖」。
+ *   映射里本来就写着 `滨寿司 → [如鮨寿司, 寿司郎, …]`，反查即可，⛔ 不必再让用户选一次。
+ *
+ * @returns {{ownBrands:string[], compBrands:string[]}}
+ *   ownBrands  映射里包含该竞品品牌的自有品牌（可能多个 ⇒ 取并集）
+ *   compBrands 这些自有品牌映射内的**其他**竞品品牌（去重、排除自身）
+ *
+ * 🔴 值为 `null`（显式全量 / mode='all'）**不构成归属声明** ——
+ *   它表示「该品牌不筛选」，若当成「所有竞品都归它」，反查会给每个品牌都命中，
+ *   等于把所有门店都算进来，正是这次要修的 bug。
+ */
+export function resolveBrandOwners(scopeMap, compBrand) {
+  const key = normBrand(compBrand)
+  const out = { ownBrands: [], compBrands: [] }
+  if (!key) return out
+  const seen = new Map()   // normBrand → 原始写法（展示用）
+  for (const [myBrand, arr] of Object.entries(scopeMap || {})) {
+    if (arr === null) continue
+    if (!Array.isArray(arr) || !arr.length) continue
+    if (!arr.some((b) => normBrand(b) === key)) continue
+    out.ownBrands.push(myBrand)
+    for (const b of arr) {
+      const k = normBrand(b)
+      if (k && k !== key && !seen.has(k)) seen.set(k, String(b).trim())
+    }
+  }
+  out.compBrands = [...seen.values()]
+  return out
+}
+
+/**
  * 取某自有品牌可见的竞品点位。
  * @returns {Array|null} null＝未配置（调用方应继续用全量数组，避免无谓复制）
  */

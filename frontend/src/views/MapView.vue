@@ -175,9 +175,16 @@
           </template>
           <template v-if="storeCircleMode === 'track'">
             <el-form-item label="竞争品牌">
-              <el-select v-model="trackBrand" placeholder="请选择要追踪的竞争品牌" style="width:200px" clearable filterable>
-                <el-option v-for="b in competitionBrandList" :key="b" :label="b" :value="b" />
-              </el-select>
+              <div style="width:100%;">
+                <el-select v-model="trackBrand" placeholder="请选择要追踪的竞争品牌" style="width:200px" clearable filterable>
+                  <el-option v-for="b in competitionBrandList" :key="b" :label="b" :value="b" />
+                </el-select>
+                <!-- v1.13.434：选完就把口径说清楚（我的门店只看哪个自有品牌、其他竞品算哪些） -->
+                <div v-if="trackScopeText"
+                  :style="{ fontSize: '12px', lineHeight: 1.5, marginTop: '4px', color: trackScope.scoped ? 'var(--text-secondary)' : '#916012' }">
+                  {{ trackScopeText }}
+                </div>
+              </div>
             </el-form-item>
           </template>
           <template v-if="storeCircleMode === 'competition'">
@@ -391,6 +398,13 @@
         <el-button link size="small" @click="onStoreCircleLegendClose" title="关闭图例" aria-label="关闭图例">
           <el-icon><Close /></el-icon>
         </el-button>
+      </div>
+      <!-- v1.13.434：追踪模式两套口径（我的门店＝该自有品牌；其他竞品＝该映射内），必须写在图例上 -->
+      <div v-if="storeCircleMode === 'track' && trackScopeLegendText"
+        :title="trackScopeText"
+        :style="{ padding: '0 10px 6px', fontSize: '11px', lineHeight: 1.5, maxWidth: '240px', whiteSpace: 'normal',
+                  color: trackScope.scoped ? 'var(--text-secondary)' : '#916012' }">
+        {{ trackScopeLegendText }}
       </div>
       <div :style="{ padding: '4px 10px 10px' }">
         <template v-if="storeCircleMode === 'competition' || storeCircleMode === 'track'">
@@ -1925,7 +1939,7 @@ import { useShoppingCenterStore } from '@/stores/shoppingCenterStore'
 import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
 import { currentUidOr } from '@/utils/currentUser.js'
-import { scopeBrandsFor, groupByBrand, compPointsForBrand, normBrand } from '@/utils/brandScope.js'
+import { scopeBrandsFor, groupByBrand, compPointsForBrand, normBrand, resolveBrandOwners } from '@/utils/brandScope.js'
 import { authHeaders } from '@/utils/authHeaders.js'
 import AiAssistant from '@/components/AiAssistant.vue'
 import PoiResultPanel from '@/components/PoiResultPanel.vue'
@@ -2208,6 +2222,54 @@ const competitionBrandList = computed(() => {
   const brands = new Set()
   competitorStore.activeCompetitors.forEach(c => { if (c.brand) brands.add(c.brand) })
   return [...brands].sort()
+})
+
+// ── v1.13.434：竞争门店追踪的「品牌口径」——由映射反推，不再让用户选 ──────────
+//   选「寿司郎」时用户真正要问的是「我的寿司店（滨寿司）在这附近有没有位置」，
+//   而不是「我这个集团有没有店」。原实现两处都没带品牌：
+//     ① 我的门店＝全品牌 ⇒ 1 公里内的食其家被算成「已覆盖」；
+//     ② 其他竞品＝除追踪品牌外**全量** ⇒ 麦当劳/肯德基也进「其他竞品」。
+//   实测 uid=26 的 117 个寿司郎圆心：现在绿色（有我的+有竞品）62 家，
+//   按滨寿司口径只有 19 家是真的，53% 的圈分类会变。
+//   🔴 反查而非新增下拉：映射本身就表达了「滨寿司 → 寿司郎」这层归属关系，
+//      再让用户选一次只会多一处可以对不上的口径。
+//   🔴 值为 null（显式全量 / mode='all'）**不构成归属声明** —— 它表示「该品牌不筛选」，
+//      若把它算成「所有竞品都归它」，反查会给每个品牌都命中，等于没收窄。
+const trackScope = computed(() => {
+  const brand = trackBrand.value
+  const scopeMap = competitorStore.brandScopeMap || {}
+  const empty = { scoped: false, ownBrands: [], compBrands: [], explicitAll: [] }
+  if (!brand) return { ...empty, reason: 'none' }
+  const { ownBrands, compBrands } = resolveBrandOwners(scopeMap, brand)
+  // 「显式全量」的品牌不构成归属声明，单独收集用于提示文案
+  const explicitAll = Object.entries(scopeMap).filter(([, v]) => v === null).map(([k]) => k)
+  if (!ownBrands.length) return { ...empty, explicitAll, reason: explicitAll.length ? 'explicit_all' : 'no_map' }
+  return { scoped: true, ownBrands, compBrands, explicitAll }
+})
+
+// 供弹窗与图例共用的一句话口径说明（⛔ 只在图例里藏一句，弹窗也得看得见）
+const trackScopeText = computed(() => {
+  const s = trackScope.value
+  if (!trackBrand.value) return ''
+  if (s.scoped) {
+    const others = s.compBrands.length ? s.compBrands.join('、') : '无（该映射只含该品牌）'
+    return `按「${s.ownBrands.join('、')}」的映射统计：我的门店仅计该品牌；其他竞品＝${others}`
+  }
+  if (s.reason === 'explicit_all') {
+    return `自有品牌「${s.explicitAll.join('、')}」设为「不筛选」，无法据此归属 ⇒ 本次按全量竞品统计`
+  }
+  return `「${trackBrand.value}」不在任何自有品牌的竞品映射中 ⇒ 本次按全量竞品统计`
+})
+
+// 图例用的短版：品牌清单会把面板撑到 500px+ 挡住地图 ⇒ 清单进 title，正文只留口径结论。
+// （实测：完整句 517px 宽，压到 240px 内换行后不再遮图）
+const trackScopeLegendText = computed(() => {
+  const s = trackScope.value
+  if (!trackBrand.value) return ''
+  if (s.scoped) {
+    return `口径：我的门店＝${s.ownBrands.join('、')}；其他竞品＝该映射内 ${s.compBrands.length} 个品牌`
+  }
+  return '口径：全量竞品（该品牌无可用映射）'
 })
 // 竞争数结果：城市分布统计 + 门店坐标（用于图例展开定位）
 const competitionCityStats = ref({})       // { filterKey: { city: count } }
@@ -9095,7 +9157,9 @@ const applyStoreCircles = () => {
     // 圆心：指定品牌的竞品门店（可见过滤）
     let trackStores = []
     if (competitorStore.activeCompetitors) {
-      trackStores = competitorStore.activeCompetitors.filter(c => c.brand === trackBrand.value)
+      // v1.13.434：与「排除追踪品牌」同一套归一比较，⛔ 别一边精确一边归一（会漏掉变体写法）
+      const trackKey = normBrand(trackBrand.value)
+      trackStores = competitorStore.activeCompetitors.filter(c => normBrand(c.brand) === trackKey)
       if (competitorStore.visibleIds !== null && competitorStore.visibleIds !== undefined) {
         trackStores = trackStores.filter(c => competitorStore.visibleIds.includes(c.id))
       }
@@ -9115,15 +9179,32 @@ const applyStoreCircles = () => {
         allMyStores = allMyStores.filter(m => markerStore.visibleIds.includes(m.id))
       }
     }
+    // v1.13.434：按反查到的自有品牌收窄 —— 追踪寿司郎时，食其家不算「我的门店」
+    const tScope = trackScope.value
+    if (tScope.scoped) {
+      const ownKeys = new Set(tScope.ownBrands.map(normBrand))
+      allMyStores = allMyStores.filter(s => ownKeys.has(normBrand(s.brand)))
+    }
     const myStorePoints = allMyStores.filter(s => s.latitude && s.longitude).map(s => ({ lat: s.latitude, lng: s.longitude }))
 
     // 其他竞品（排除指定品牌，可见过滤）
     let otherComps = []
     if (competitorStore.activeCompetitors) {
-      otherComps = competitorStore.activeCompetitors.filter(c => c.brand !== trackBrand.value)
+      // 🔴 v1.13.434：原为精确串比较 `c.brand !== trackBrand`，品牌名有空格/大小写差异会漏
+      const trackKey = normBrand(trackBrand.value)
+      otherComps = competitorStore.activeCompetitors.filter(c => normBrand(c.brand) !== trackKey)
       if (competitorStore.visibleIds !== null && competitorStore.visibleIds !== undefined) {
         otherComps = otherComps.filter(c => competitorStore.visibleIds.includes(c.id))
       }
+      // 收窄到「该自有品牌映射内」的竞品（⛔ 不收窄 ⇒ 麦当劳/肯德基也进「其他竞品」）
+      if (tScope.scoped) {
+        const compKeys = new Set(tScope.compBrands.map(normBrand))
+        otherComps = otherComps.filter(c => compKeys.has(normBrand(c.brand)))
+      }
+    }
+    // 反查不到映射时按全量算，但必须明示（⛔ 静默给一个「什么都算进来」的图）
+    if (!tScope.scoped) {
+      ElMessage.warning({ message: trackScopeText.value + '（结果会偏多）', duration: 6000, showClose: true })
     }
     const otherCompPoints = otherComps.filter(s => s.latitude && s.longitude).map(s => ({ lat: s.latitude, lng: s.longitude }))
 
