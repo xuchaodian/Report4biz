@@ -626,6 +626,8 @@ const REPORT_RADII = UNICOM_REPORT_RADII
 //    给历史调用方，避免任何 `from 'smartsteps.js'` 的老引用断掉。
 import { REUSE_TOL_M, radiusIncludes } from '../utils/reuseKey.js'
 export { REUSE_TOL_M, radiusIncludes }
+// 🔴 v1.13.439：商圈刷新行（radius 为 NULL）不参与「已购点位复用」判定
+import { excludeDistrictSql } from '../utils/purchaseScope.js'
 
 /** 球面距离（米） */
 function distMeters(lng1, lat1, lng2, lat2) {
@@ -743,6 +745,7 @@ export async function fetchPointPopulation(db, user, opts = {}) {
       SELECT id, store_name, radius, city_month, result_data, created_at, center_lng, center_lat
         FROM purchases
        WHERE user_id = ? AND status = 'active' AND result_data IS NOT NULL
+         AND ${excludeDistrictSql('')}
          AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
        ORDER BY city_month DESC, id DESC
        LIMIT 200

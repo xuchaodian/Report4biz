@@ -11,6 +11,7 @@ import { readableUserIds, placeholders } from '../utils/visibleScope.js'
 import { isVipActive, loadAiUser } from '../utils/aiQuota.js'
 // v1.13.436：半径竞品计数 = 竞品映射口径的唯一实现（训练与推理同口径）
 import { countNearby, fingerprintBrandScopes } from '../utils/forecastNearby.js'
+import { excludeDistrictSql } from '../utils/purchaseScope.js'
 
 const router = express.Router()
 
@@ -164,7 +165,7 @@ function storeProfileVector(db, storeName, userIds = null) {
   if (Array.isArray(userIds) && userIds.length === 0) return null
   const scopeSql = Array.isArray(userIds) ? `AND user_id IN (${placeholders(userIds.length)})` : ''
   const row = db.prepare(
-    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC LIMIT 1`
+    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC LIMIT 1`
   ).get(storeName, ...(Array.isArray(userIds) ? userIds : []))
   if (!row || !row.result_data) return null
   try {
@@ -235,7 +236,7 @@ function unicomVector(db, storeName, userIds = null) {
   if (Array.isArray(userIds) && userIds.length === 0) return null
   const scopeSql = Array.isArray(userIds) ? `AND user_id IN (${placeholders(userIds.length)})` : ''
   const row = db.prepare(
-    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC LIMIT 1`
+    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC LIMIT 1`
   ).get(storeName, ...(Array.isArray(userIds) ? userIds : []))
   return row ? parseUnicomVector(row.result_data) : null
 }
@@ -442,7 +443,7 @@ router.get('/candidates', authenticate, requireVip, (req, res) => {
     const cands = ms.filter(m => m.store_type === '重点候选' || m.store_type === '一般候选')
     // 已购联通数据：门店名 → 半径列表（多个半径逗号展示）
     const boughtRows = db.prepare(
-      `SELECT store_name, radius FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND status = 'active' AND result_data IS NOT NULL AND result_data != ''`
+      `SELECT store_name, radius FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND ${excludeDistrictSql('')} AND status = 'active' AND result_data IS NOT NULL AND result_data != ''`
     ).all(...(isAdmin ? [] : [req.user.id]))
     const boughtMap = {}
     for (const b of boughtRows) {
@@ -527,7 +528,7 @@ function buildTrainingSet(db, userId, isAdmin) {
   // 联通画像向量预取（一次查库，按用户隔离；仅该用户已购联通的门店有向量）
   const uniMap = new Map()
   const unRows = db.prepare(
-    `SELECT store_name, result_data FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND result_data IS NOT NULL AND result_data != ''`
+    `SELECT store_name, result_data FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != ''`
   ).all(...(isAdmin ? [] : [userId]))
   for (const u of unRows) {
     if (!uniMap.has(u.store_name)) uniMap.set(u.store_name, parseUnicomVector(u.result_data))
@@ -651,7 +652,7 @@ router.get('/ref-stores', authenticate, requireVip, (req, res) => {
     // 已购联通画像门店名（轻量一次查询，避免逐店 JSON.parse）
     const boughtNames = new Set(
       db.prepare(
-        `SELECT store_name FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND status = 'active' AND result_data IS NOT NULL AND result_data != ''`
+        `SELECT store_name FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND ${excludeDistrictSql('')} AND status = 'active' AND result_data IS NOT NULL AND result_data != ''`
       ).all(...(isAdmin ? [] : [req.user.id])).map(x => x.store_name)
     )
 

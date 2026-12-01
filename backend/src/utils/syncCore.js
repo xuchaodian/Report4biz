@@ -49,6 +49,9 @@
 import { normalizeCity, parseCityList, parseBrandList } from './scopeGuard.js'
 // v1.13.352：品牌归一唯一实现（与 competitorScope / 前端 brandScope.js 同规则）
 import { normalizeBrand } from './storeDedup.js'
+// 🔴 v1.13.439：这里统计的是**门店购买履历**（用于同步前后对比），
+//   商圈刷新行（store_type='district'）不对应门店，不纳入。
+import { storeOnlySql } from './purchaseScope.js'
 
 /** 竞品期次快照：内核里唯一的「特例对象」（两表一起搬），见 §5b */
 export const SNAPSHOT_KIND = 'competitor_snapshots'
@@ -1712,6 +1715,7 @@ export function buildTransferPlan(db, {
     const rows = db.prepare(`
       SELECT center_lng, center_lat FROM purchases
        WHERE user_id = ? AND center_lng IS NOT NULL AND center_lat IS NOT NULL
+         AND ${storeOnlySql('')}
     `).all(from) || []
     if (rows.length) {
       const pool = loadCityReferencePool(db)

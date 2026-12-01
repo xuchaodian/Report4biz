@@ -12,7 +12,7 @@ import { UNICOM_SUMMARY_COLS } from '../utils/unicomSummaryCols.js'
 import { mapWithConcurrency } from '../utils/concurrency.js'
 import { PURCHASE_SHARE_SECRET } from '../config.js'
 import { visibleScope, readableUserIds, sourceLabels, placeholders, scopeSummary } from '../utils/visibleScope.js'
-import { STORE_ONLY_SQL, IMPORT_FLAG_SQL, isReportPurchase, storeTypeLabel, REPORT_SOURCE_NOTE, storedServiceCodes } from '../utils/purchaseScope.js'
+import { STORE_ONLY_SQL, storeOnlySql, IMPORT_FLAG_SQL, isReportPurchase, isDistrictPurchase, storeTypeLabel, REPORT_SOURCE_NOTE, DISTRICT_SOURCE_NOTE, storedServiceCodes } from '../utils/purchaseScope.js'
 import { resolveCompBrands, resolveCompBrandsByStore, competitorWhere } from '../utils/competitorScope.js'
 import NodeCache from 'node-cache'
 import * as XLSX from 'xlsx'
@@ -309,9 +309,12 @@ router.get('/history', authenticate, (req, res) => {
       const dateStr = String(p.order_date || '').replace(/-/g, '')
       const seqStr = String(p.day_seq || 0).padStart(3, '0')
       // 🔴 v1.13.342：report 型没有门店编号 ⇒ 固定 RPT 前缀，别把候选点位名当编号
+      // 🔴 v1.13.439：district（商圈刷新）同理 ⇒ 固定 DST 前缀
       const order_no = isReportPurchase(p.store_type)
         ? `RPT${dateStr}${seqStr}`
-        : `${p.store_code || p.store_name || 'XXXX'}${dateStr}${seqStr}`
+        : isDistrictPurchase(p.store_type)
+          ? `DST${dateStr}${seqStr}`
+          : `${p.store_code || p.store_name || 'XXXX'}${dateStr}${seqStr}`
       const label = labels.get(Number(p.user_id)) || { name: `#${p.user_id}`, isSelf: false }
       return {
         id: p.id,
@@ -320,7 +323,10 @@ router.get('/history', authenticate, (req, res) => {
         store_type: p.store_type || '-',
         store_type_label: storeTypeLabel(p.store_type),
         is_report: isReportPurchase(p.store_type),
-        source_note: isReportPurchase(p.store_type) ? REPORT_SOURCE_NOTE : '',
+        is_district: isDistrictPurchase(p.store_type),
+        source_note: isReportPurchase(p.store_type)
+          ? REPORT_SOURCE_NOTE
+          : (isDistrictPurchase(p.store_type) ? DISTRICT_SOURCE_NOTE : ''),
         center_lng: p.center_lng,
         center_lat: p.center_lat,
         radius: p.radius,
@@ -494,8 +500,10 @@ router.get('/export-batch', authenticate, async (req, res) => {
   const vis = visibleScope(db, req.user.id)
   const visLabels = sourceLabels(db, req.user.id, vis.ids)
   const visRowStmt = db.prepare(
-    `SELECT id, user_id, store_name, radius, city_month FROM purchases
-      WHERE id = ? AND user_id IN (${placeholders(vis.ids.length)})`
+    // 🔴 v1.13.439：排除 report / district 行 —— 这两类没有门店半径，
+    //   下游 export_excel.py 按「radius + 门店名」渲染会拿到空值。
+    `SELECT p.id, p.user_id, p.store_name, p.radius, p.city_month FROM purchases p
+      WHERE p.id = ? AND p.user_id IN (${placeholders(vis.ids.length)}) AND ${STORE_ONLY_SQL}`
   )
   const tmpDir = join(__dirname, '../../uploads/screenshots', `batch_${Date.now()}_${Math.random().toString(36).slice(2)}`)
   fs.mkdirSync(tmpDir, { recursive: true })
@@ -672,8 +680,11 @@ router.get('/:id', authenticate, (req, res) => {
       store_type: purchase.store_type,
       store_type_label: storeTypeLabel(purchase.store_type),
       is_report: isReportPurchase(purchase.store_type),
+      is_district: isDistrictPurchase(purchase.store_type),
       services: storedServiceCodes(purchase.result_data),
-      source_note: isReportPurchase(purchase.store_type) ? REPORT_SOURCE_NOTE : '',
+      source_note: isReportPurchase(purchase.store_type)
+        ? REPORT_SOURCE_NOTE
+        : (isDistrictPurchase(purchase.store_type) ? DISTRICT_SOURCE_NOTE : ''),
       center_lng: purchase.center_lng,
       center_lat: purchase.center_lat,
       radii: radii,

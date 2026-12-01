@@ -722,7 +722,10 @@ const openExportDialog = async () => {
   exportPullOffNames.value = []
   try {
     const { data } = await axios.get('/api/purchase/history')
-    exportList.value = data.purchases || []
+    // 🔴 v1.13.439：商圈洞察刷新行（is_district）没有门店报表可导出 —— 它的 result_data
+    //   是多边形人口，没有 1002~1013 那套指标、也没有半径。列在这里只会让用户勾了却导不出
+    //   （后端按门店口径已把它排除 ⇒ 只会得到「已跳过 N 条」）。直接从可选列表去掉。
+    exportList.value = (data.purchases || []).filter(r => !r.is_district)
     exportSourceOptions.value = Array.isArray(data.sources) ? data.sources : []
     exportPullOffNames.value = Array.isArray(data.blockedByPullOff)
       ? data.blockedByPullOff.map(x => x.name).filter(Boolean)

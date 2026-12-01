@@ -17,6 +17,9 @@ import { getDb } from '../models/database.js'
 import { authenticate } from '../middleware/auth.js'
 import { rankCandidates, escapeLike } from '../utils/storeNameMatcher.js'
 import { NOT_CLOSED_STATUS_SQL, NOT_CLOSED_STATUS_PARAMS } from '../utils/storeStatus.js'
+// 🔴 v1.13.439：判重只看门店行（商圈刷新行的 store_name 带 `[商圈] ` 前缀，本不会撞，
+//   加过滤是为了口径单一 —— 判据只留一处，不靠"恰好撞不上"）。
+import { excludeDistrictSql } from '../utils/purchaseScope.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -244,6 +247,7 @@ export function findDuplicate(db, userId, storeName, radiusM, cityMonth, centerL
   const row = db.prepare(
     `SELECT id FROM purchases
      WHERE user_id = ? AND store_name = ? AND radius = ? AND city_month = ? AND status = 'active'
+       AND ${excludeDistrictSql('')}
        AND center_lng = ? AND center_lat = ? LIMIT 1`
   ).get(userId, storeName, radiusJson, cityMonth, centerLng, centerLat)
   return row || null

@@ -70,6 +70,8 @@ import {
   parseCompareRadii, buildCompareRow
 } from '../utils/candidateBrief.js'
 import { SATURATION_DEFAULT } from '../utils/siteSelectConfig.js'
+// 🔴 v1.13.439：商圈刷新行不进入候选点位的「已购可复用」判定
+import { excludeDistrictSql } from '../utils/purchaseScope.js'
 
 const router = express.Router()
 
@@ -351,6 +353,7 @@ function readPurchasedEntries(db, uid, lng, lat) {
              city_month, created_at, store_name
         FROM purchases
        WHERE user_id = ? AND status = 'active' AND result_data IS NOT NULL
+         AND ${excludeDistrictSql('')}
          AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
        ORDER BY city_month DESC, id DESC
        LIMIT 200

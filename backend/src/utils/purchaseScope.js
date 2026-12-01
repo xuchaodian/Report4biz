@@ -22,26 +22,99 @@
 export const REPORT_STORE_TYPE = 'report'
 
 /**
- * 门店口径 SQL 片段 —— ⚠️ **三处读点的 FROM 一律写成 `FROM purchases p`**。
- * 必须带 `p.` 前缀：`/by-store` 会 `LEFT JOIN markers m`，而 markers 也有 `store_type` 列，
- * 裸列名会直接报 `ambiguous column name: store_type`（v1.13.342 HTTP 层测试抓到）。
- * 用 `IS NULL OR <>` 而不是 `= 'xxx'`：存量行的 store_type 允许为空，不能把它误排除。
+ * 「商圈洞察刷新」的扣费行 —— v1.13.439
+ *
+ * 背景：`POST /api/districts/refresh` 原先是 4 个扣减点里**唯一不写 purchases** 的
+ * （只 `UPDATE admin_quota SET remaining_quota - 1`）。而授权闸门的「账号可用次数」
+ * 口径是 `users.quota − Σ purchases.quota_used` ⇒ 商圈刷新**完全不进这个分母**：
+ * 给子公司分配 100 次，把 120 次全刷在商圈上，「已消耗」仍是 0、闸门仍放行，
+ * 只能靠平台物理池兜底 —— 分配出去的额度在商圈这条路上没有约束力。
+ *
+ * 现在扣费时同事务写一条本类型的行，让闸门口径覆盖全部扣减入口。
+ *
+ * ⚠️ 它不是门店购买：`radius` 为 NULL（商圈是多边形，没有半径概念）、
+ * `store_name` 是商圈名而非门店名、`result_data` 是多边形人口结构。
+ * 因此所有「按门店」的读点都必须排除它（见 `storeOnlySql()`）。
  */
-export const STORE_ONLY_SQL = `(p.store_type IS NULL OR p.store_type <> '${REPORT_STORE_TYPE}')`
+export const DISTRICT_STORE_TYPE = 'district'
+
+/**
+ * 商圈行的 `store_name` 前缀 —— 双保险。
+ *
+ * 主判据是 `store_type`，前缀只是**第二道**隔离：`sales-forecast` / `site-select` 等处
+ * 有按 `store_name = ?` 取最近一条 `result_data` 的写法，商圈名与门店名理论上可能重名
+ * （都叫「万象城」）。加了前缀后，即使某个读点漏加 `store_type` 过滤，也不会误命中。
+ */
+export const DISTRICT_STORE_NAME_PREFIX = '[商圈] '
+
+/** 非门店行的类型清单 —— 新增类型只改这里 */
+const NON_STORE_TYPES = [REPORT_STORE_TYPE, DISTRICT_STORE_TYPE]
+
+/**
+ * 门店口径 SQL 片段（带别名）。
+ *
+ * ⚠️ `p` 前缀不可省：`/by-store` 会 `LEFT JOIN markers m`，而 markers 也有 `store_type` 列，
+ * 裸列名会直接报 `ambiguous column name: store_type`（v1.13.342 HTTP 层测试抓到）。
+ * 用 `IS NULL OR NOT IN` 而不是 `= 'xxx'`：存量行的 store_type 允许为空，不能把它误排除。
+ *
+ * ⚠️ 不是所有查询都给 purchases 起了别名（如 sales-forecast / site-select 是裸 `FROM purchases`），
+ * 那种场景用 `storeOnlySql('')`，⛔ 不要自己复制这段 SQL。
+ */
+export function storeOnlySql(alias = 'p') {
+  const col = alias ? `${alias}.store_type` : 'store_type'
+  const list = NON_STORE_TYPES.map((t) => `'${t}'`).join(', ')
+  return `(${col} IS NULL OR ${col} NOT IN (${list}))`
+}
+
+/** 默认形式（`p.` 前缀），供已有 `FROM purchases p` 的读点直接拼 */
+export const STORE_ONLY_SQL = storeOnlySql('p')
+
+/**
+ * **只排除商圈行**（保留 report 行）—— v1.13.439
+ *
+ * 为什么不能一律用 `storeOnlySql()`：销售预测（`sales-forecast.js` 的
+ * `boughtRows` / `unRows` / `boughtNames`）与选址复用（`site-select.js` /
+ * `smartsteps.js` / `candidates.js`）读的是**候选点位**的已购人口。
+ * 而 `report` 行的 `store_name` 恰恰是候选点位名 ⇒ 它是这些点位的合法来源，
+ * 排除掉会让「该候选点已买过人口」的判定失效（重复扣费）。
+ *
+ * 商圈行则绝不能进：它是多边形人口、radius 为 NULL，
+ * 一旦被当成点位复用 ⇒ 拿一个"整片商圈"的数去当"500 米圆"的数用。
+ */
+export function excludeDistrictSql(alias = '') {
+  const col = alias ? `${alias}.store_type` : 'store_type'
+  return `(${col} IS NULL OR ${col} <> '${DISTRICT_STORE_TYPE}')`
+}
 
 /** 该行是不是「立项报告人口取数」 */
 export function isReportPurchase(storeType) {
   return String(storeType || '') === REPORT_STORE_TYPE
 }
 
-/** 展示用类型名：报告取数显示中文，其余保持原值（已开业 / 重点候选 / 一般候选 …） */
+/** 该行是不是「商圈洞察刷新」 */
+export function isDistrictPurchase(storeType) {
+  return String(storeType || '') === DISTRICT_STORE_TYPE
+}
+
+/** 该行是否属于「非门店」类（报告取数 / 商圈刷新）—— 按门店语义的读点一律排除 */
+export function isNonStorePurchase(storeType) {
+  return NON_STORE_TYPES.includes(String(storeType || ''))
+}
+
+/** 展示用类型名：非门店行显示中文，其余保持原值（已开业 / 重点候选 / 一般候选 …） */
 export function storeTypeLabel(storeType) {
-  return isReportPurchase(storeType) ? '报告取数' : (storeType || '')
+  if (isReportPurchase(storeType)) return '报告取数'
+  if (isDistrictPurchase(storeType)) return '商圈人口'
+  return storeType || ''
 }
 
 /** 报告取数行的来源说明（履历 / 详情共用，⛔ 不在两个组件里各写一份文案） */
 export const REPORT_SOURCE_NOTE =
   '立项报告人口取数（候选点位）· 仅含联通 1001 人口服务，不含门店商圈全套指标；报表导出与对比看板的其余指标为空属正常。'
+
+/** 商圈刷新行的来源说明 */
+export const DISTRICT_SOURCE_NOTE =
+  '商圈洞察「刷新最新数据」取数（多边形人口）· 计入配额消耗，但不对应门店，故无半径与门店维度指标。'
 
 /**
  * 「从 Excel 报表导入」的行识别 —— v1.13.430

@@ -625,7 +625,10 @@ describe('J. 341 收尾：守卫不许在改写中丢失', () => {
   it('🔴 refresh 两条返回分支都要带完整 1001 人口', () => {
     const i = DS.indexOf("router.post('/refresh'")
     expect(i).toBeGreaterThan(-1)
-    const body = DS.slice(i, i + 4000)
+    // v1.13.439：原先切固定 4000 字符窗口，本次在 refresh 里插了「写 purchases」的说明与语句
+    //   ⇒ 第二个分支被挤出窗口（假红）。改为按**路由边界**切片，不会再因新增代码而失效。
+    const j = DS.indexOf('router.', i + 10)
+    const body = DS.slice(i, j > i ? j : i + 8000)
     expect((body.match(/population: parsePopulation1001\(/g) || []).length).toBeGreaterThanOrEqual(2)
   })
 

@@ -70,6 +70,9 @@ import {
   REGION_MEDIAN_FLOOR, P0_ACCESS_ENABLED, SITE_BURN_CONFIRM,
   COARSE_ONLY_WEIGHTS, COARSE_ONLY_DENOMINATOR
 } from '../utils/siteSelectConfig.js'
+// 🔴 v1.13.439：商圈刷新行（store_type='district'，radius 为 NULL、result_data 是多边形人口）
+//   绝不能当成「已购点位」被复用 —— 那等于拿整片商圈的数和 500 米圆比。
+import { excludeDistrictSql } from '../utils/purchaseScope.js'
 
 const router = express.Router()
 
@@ -230,6 +233,7 @@ function mergePurchasedPoints(db, userId, radius, bbox, gridPoints) {
     rows = db.prepare(
       `SELECT center_lng, center_lat, radius, result_data FROM purchases
         WHERE user_id = ? AND status = 'active'
+          AND ${excludeDistrictSql('')}
           AND result_data LIKE '%"1001"%'
           AND center_lng BETWEEN ? AND ? AND center_lat BETWEEN ? AND ?
         LIMIT 500`
@@ -563,6 +567,7 @@ function probeReusable(db, user, lng, lat, radius) {
     const rows = db.prepare(
       `SELECT radius, center_lng, center_lat, result_data FROM purchases
         WHERE user_id = ? AND status = 'active' AND result_data IS NOT NULL
+          AND ${excludeDistrictSql('')}
           AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ? LIMIT 200`
     ).all(user.id, lat - box, lat + box, lng - box, lng + box)
     for (const row of rows) {

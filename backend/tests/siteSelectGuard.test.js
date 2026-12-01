@@ -771,8 +771,10 @@ describe('J. 负变异：改坏必须报红', () => {
   it('M31 已购点改按全平台取（跨用户读已购数据＝隐私红线）', () => {
     // ⚠️ 锚点必须带上 `AND result_data LIKE`：`probeReusable` 里也有一句
     //    `WHERE user_id = ? AND status = 'active'`，用短锚点会改错地方。
+    // ⚠️ v1.13.439：中间多了 `AND ${excludeDistrictSql('')}` 一行，
+    //    旧锚点 `(\s+)` 匹配不到 ⇒ 变异没生效（假红）。改成吞掉中间任意内容并原样保留（$1）。
     const body = base.siteSelect.replace(
-      /WHERE user_id = \? AND status = 'active'(\s+)AND result_data LIKE/,
+      /WHERE user_id = \? AND status = 'active'([\s\S]*?)AND result_data LIKE/,
       "WHERE (user_id = ? OR 1=1) AND status = 'active'$1AND result_data LIKE"
     )
     expect(body).not.toBe(base.siteSelect)   // 变异必须真的生效，否则就是假绿

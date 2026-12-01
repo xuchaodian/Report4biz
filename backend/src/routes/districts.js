@@ -8,6 +8,7 @@ import { getGeoObject } from '../models/geoStore.js'
 import { normalizeDistrictProps, dstr } from '../utils/districtProps.js'
 import { parsePopulation1001 } from '../utils/unicomPopulation.js'
 import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
+import { DISTRICT_STORE_TYPE, DISTRICT_STORE_NAME_PREFIX } from '../utils/purchaseScope.js'
 import { readableUserIds } from '../utils/visibleScope.js'
 // v1.13.297：几何判定抽到 utils/geoPoint.js（门店体检落圈要同一套算法，⛔ 不许复制第二份射线法）
 import { pointInFeature, geometryBBox } from '../utils/geoPoint.js'
@@ -306,12 +307,38 @@ router.post('/refresh', authenticate, async (req, res) => {
       })
     }
 
-    // 4. 扣配额 + 缓存（同事务，杜绝"扣了配额没缓存 / 有缓存没扣"不一致，v1.13.106）
+    // 4. 扣配额 + 缓存 + 购买履历（同事务，杜绝"扣了配额没缓存 / 有缓存没扣"不一致，v1.13.106）
+    // 🔴🔴 v1.13.439：**必须同时写一条 purchases**。
+    //   授权闸门（quotaGate.checkQuota 第 ④ 级）的「账号可用次数」= users.quota − Σ(purchases.quota_used)，
+    //   本端点原先只 `UPDATE admin_quota`（平台物理池）⇒ 商圈刷多少次都不进那个分母：
+    //   给子公司分配 100 次，把 120 次全刷在商圈上，「已消耗」仍是 0、闸门仍放行，
+    //   分配出去的额度在商圈这条路上**完全没有约束力**，只能靠物理池兜底（实测 120 次后 own=100）。
+    //   写入形态：store_type='district' + store_name 带 `[商圈] ` 前缀 ⇒ 所有按门店语义的读点
+    //   都能排除它（`purchaseScope.storeOnlySql()`），而配额求和处照常计入。
     db.beginTx()
     try {
       db.prepare(`UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1`).run()
       db.prepare(`INSERT OR REPLACE INTO district_cache (city, name, polygon_key, city_month, result_data) VALUES (?, ?, ?, ?, ?)`)
         .run(city, name, polygonKey, cityMonth, JSON.stringify(result))
+      // 商圈是多边形、没有半径概念 ⇒ radius 写 NULL（复用判据 `radiusIncludes(null, r)` 恒 false，
+      // 不会被当成"已购点位"复用）。中心点取多边形包围盒中心，仅用于履历预览。
+      const bbox = geometryBBox(bound.feature?.geometry)
+      const cx = bbox ? (bbox[0] + bbox[2]) / 2 : null
+      const cy = bbox ? (bbox[1] + bbox[3]) / 2 : null
+      db.prepare(`
+        INSERT INTO purchases (
+          user_id, store_name, store_type, center_lng, center_lat, radius,
+          city_month, quota_used, status, result_data
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, 1, 'active', ?)
+      `).run(
+        req.user.id,
+        `${DISTRICT_STORE_NAME_PREFIX}${name}`,
+        DISTRICT_STORE_TYPE,
+        cx,
+        cy,
+        cityMonth,
+        JSON.stringify(result)
+      )
       db.commitTx()
     } catch (txError) {
       try { db.rollbackTx() } catch (e) { /* 忽略 */ }
@@ -322,7 +349,10 @@ router.post('/refresh', authenticate, async (req, res) => {
       success: true,
       fromCache: false,
       quotaUsed: 1,
-      remainingQuota: available - 1,
+      // 🔴 v1.13.439：此处原写 `available - 1`，而 `available` 在本文件里**从未定义** ⇒
+      //   `undefined - 1 = NaN` ⇒ JSON 变 null ⇒ 前端显示「剩余 null 次」。
+      //   闸门里拿到的 `gate.pool` 就是扣费前的池剩余，减 1 即扣后值。
+      remainingQuota: gate.pool - 1,
       dataMonth: cityMonth,
       totalPopulation: extractPopulation(result),
       population: parsePopulation1001(result)

@@ -339,6 +339,10 @@
             <el-tooltip v-if="row.is_report" :content="row.source_note" placement="top">
               <el-tag size="small" type="warning" effect="plain">{{ row.store_type_label || '报告取数' }}</el-tag>
             </el-tooltip>
+            <!-- v1.13.439：商圈洞察刷新同样不是门店购买（无半径、无门店指标），标出来源 -->
+            <el-tooltip v-else-if="row.is_district" :content="row.source_note" placement="top">
+              <el-tag size="small" type="info" effect="plain">{{ row.store_type_label || '商圈人口' }}</el-tag>
+            </el-tooltip>
             <el-tag v-else-if="row.store_type" size="small">{{ row.store_type }}</el-tag>
             <span v-else>-</span>
           </template>
@@ -619,6 +623,16 @@
         :description="currentDetail.source_note"
         style="margin-bottom:10px;"
       />
+      <!-- v1.13.439：商圈刷新的详情没有半径/门店维度指标，先说清楚 -->
+      <el-alert
+        v-if="currentDetail?.is_district && !detailLoading"
+        type="info"
+        :closable="false"
+        show-icon
+        title="商圈洞察刷新取数 · 多边形人口"
+        :description="currentDetail.source_note"
+        style="margin-bottom:10px;"
+      />
       <div v-if="detailLoading" class="detail-loading">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>加载中...</span>
@@ -630,7 +644,7 @@
             <p><strong>订单ID:</strong> {{ currentDetail.id }}</p>
             <p><strong>查询时间:</strong> {{ formatDate(currentDetail.created_at) }}</p>
             <p><strong>位置:</strong> {{ currentDetail.center_lat?.toFixed(6) }}, {{ currentDetail.center_lng?.toFixed(6) }}</p>
-            <p><strong>半径:</strong> {{ currentDetail.radii?.join(', ') }}米</p>
+            <p><strong>半径:</strong> {{ currentDetail.radii?.length ? currentDetail.radii.join(', ') + '米' : (currentDetail.is_district ? '—（商圈多边形，无半径）' : '—') }}</p>
             <p><strong>数据年月:</strong> {{ currentDetail.city_month }}</p>
           </div>
           <!-- 商圈评分（横向 5 指标评分卡，点击「商圈评分」按钮后显示） -->
