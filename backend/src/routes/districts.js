@@ -296,6 +296,9 @@ router.post('/refresh', authenticate, async (req, res) => {
         success: true,
         fromCache: false,
         quotaUsed: 0,
+        // ⚠️ 必须回 remainingQuota：前端「刷新成功（消耗 X 次，剩余 Y 次）」直接插值，
+        //    缺字段会显示「剩余 undefined 次」（实测）。未扣 ⇒ 就等于闸门读到的池剩余。
+        remainingQuota: gate.pool,
         dataMonth: cityMonth,
         totalPopulation: 0,
         population: null,

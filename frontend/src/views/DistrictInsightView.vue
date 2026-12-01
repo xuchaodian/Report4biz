@@ -636,10 +636,15 @@ async function refreshDistrict() {
         d.population = Math.round(res.totalPopulation / 2)  // 居住+工作 各半近似（无细分字段）
         d.work = Math.round(res.totalPopulation / 2)
       }
+      // v1.13.438：quotaUsed=0 且非缓存 ⇒ 上游「该月无数据」（未扣费），直接用它自己的说明，
+      //   ⛔ 不要拼「消耗 0 次，剩余 N 次」—— 那读起来像成功买到了数据。
       const msg = res.fromCache
         ? '缓存命中，未消耗次数（数据已是最新月份）'
-        : `刷新成功（消耗 ${res.quotaUsed} 次，剩余 ${res.remainingQuota} 次）`
-      ElMessage.success(msg)
+        : res.quotaUsed === 0
+          ? (res.message || '本次未消耗次数')
+          : `刷新成功（消耗 ${res.quotaUsed} 次，剩余 ${res.remainingQuota} 次）`
+      if (res.quotaUsed === 0 && !res.fromCache) ElMessage.warning(msg)
+      else ElMessage.success(msg)
     } else {
       ElMessage.error(res.message || '刷新失败')
     }

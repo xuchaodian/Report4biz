@@ -84,6 +84,8 @@ describe('B. 四个扣减点都必须"先判空、后扣减"', () => {
     const seg = src.slice(src.indexOf('if (checkIfDataIsEmpty(result))'), src.indexOf('remaining_quota = remaining_quota - 1'))
     expect(seg).toContain('quotaUsed: 0')
     expect(seg).toContain('return res.json')
+    // 前端「刷新成功（消耗 X 次，剩余 Y 次）」直接插值 remainingQuota，缺了会显示「剩余 undefined 次」
+    expect(seg, '空数据分支必须回 remainingQuota').toContain('remainingQuota')
     expect(seg, '空数据不许写 district_cache').not.toContain('district_cache')
   })
 
@@ -138,5 +140,12 @@ describe('C. 接口暴露面：不许匿名拿到联通 token', () => {
     ]) {
       expect(src, line).toContain(line)
     }
+  })
+
+  it('C3 空数据（quotaUsed=0）不许被渲染成「刷新成功」', () => {
+    const v = read('../frontend/src/views/DistrictInsightView.vue')
+    // 必须按 quotaUsed===0 分流，⛔ 直接拼「消耗 0 次，剩余 N 次」读起来像买到了数据
+    expect(v).toContain('res.quotaUsed === 0')
+    expect(v).toContain('ElMessage.warning(msg)')
   })
 })
