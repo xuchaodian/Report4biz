@@ -283,6 +283,9 @@
         <el-tag v-if="historyPullOffNames.length" type="warning" size="small" effect="plain">
           已关闭共享：{{ historyPullOffNames.join('、') }}
         </el-tag>
+        <!-- v1.13.440：失败/无数据的请求也写了一条 purchases（quota_used=0），
+             默认不展示 ⇒ 用户以为"点了没反应是不是扣钱了"。打开后可逐条核对「未扣费」。 -->
+        <el-checkbox v-model="showFailedHistory" @change="onShowFailedChange">含失败记录</el-checkbox>
         <el-button v-if="hasActiveFilters" type="warning" plain @click="resetFilters">
           <el-icon><Close /></el-icon>清除筛选
         </el-button>
@@ -310,7 +313,8 @@
         :cell-style="{ whiteSpace: 'nowrap' }"
         @selection-change="handleCompareSelectionChange"
       >
-        <el-table-column type="selection" width="40" />
+        <!-- v1.13.440：失败行不可勾选 —— 它没有结果数据，勾进「对比看板/导出」只会得到空表 -->
+        <el-table-column type="selection" width="40" :selectable="(row) => !row.is_failed" />
         <el-table-column label="订单ID" width="110" fixed>
           <template #default="{ row }">
             <span style="font-size:12px;white-space:nowrap;">{{ row.order_no || row.id }}</span>
@@ -374,9 +378,11 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="扣除次数" width="75" align="center">
+        <el-table-column label="扣除次数" width="85" align="center">
           <template #default="{ row }">
-            <span class="quota-used">{{ row.quota_used ? '-' + row.quota_used : '-' }}</span>
+            <!-- v1.13.440：失败行的 quota_used 恒为 0，直接写「未扣」比显示「-」更能消解"是不是扣了钱"的疑虑 -->
+            <span v-if="row.is_failed" style="color:#14724f;font-weight:600;">未扣</span>
+            <span v-else class="quota-used">{{ row.quota_used ? '-' + row.quota_used : '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column width="75" align="center">
@@ -389,9 +395,17 @@
             <span class="quota-remaining">{{ row.remaining ?? '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="70" fixed="right">
+        <el-table-column label="操作" width="80" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click="viewPurchaseDetail(row)">
+            <!-- 失败行没有可查看的结果（详情接口只认 active）⇒ 给出原因，别放一个点了 404 的按钮 -->
+            <el-tooltip
+              v-if="row.is_failed"
+              content="本次请求未取到数据（上游失败或该月无数据），未扣除配额，因此没有结果可查看"
+              placement="top"
+            >
+              <span style="color:#916012;cursor:help;">未扣费</span>
+            </el-tooltip>
+            <el-button v-else type="primary" link size="small" @click="viewPurchaseDetail(row)">
               查看结果
             </el-button>
           </template>
@@ -524,37 +538,48 @@
           <span class="dhf-icon" style="background:#faeeda;color:#916012;"><AppIcon><Memo /></AppIcon></span>
           <div>
             <div class="dhf-title">充值履历</div>
-            <div class="dhf-sub">管理员分配 / 退款配额记录</div>
+            <!-- v1.13.440：原先副标题写「分配 / 退款」，而负数分支实际是**管理员收回额度**，
+                 与「购买失败返还配额」是两件事 —— 用户看到「退款」会以为买失败的钱回来了。 -->
+            <div class="dhf-sub">管理员分配 / 收回配额记录（负数＝管理员收回，与购买失败无关）</div>
           </div>
         </div>
       </template>
       <div v-if="quotaHistoryLoading" style="text-align:center;padding:30px;color:var(--text-secondary);">加载中...</div>
       <template v-else>
         <el-table :data="quotaHistoryList" stripe border style="width:100%" :max-height="420">
-          <el-table-column label="时间" width="160">
+          <el-table-column label="时间" width="150">
             <template #default="{ row }">
               {{ row.created_at ? formatDate(row.created_at) : '-' }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90" align="center">
+          <el-table-column label="操作" width="80" align="center">
             <template #default="{ row }">
               <el-tag :type="row.change_amount >= 0 ? 'success' : 'danger'" size="small">
-                {{ row.change_amount >= 0 ? '分配' : '退款' }}
+                {{ row.change_amount >= 0 ? '分配' : '减少' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="变化量" width="100" align="center">
+          <el-table-column label="变化量" width="90" align="center">
             <template #default="{ row }">
-              <span :style="{ color: row.change_amount >= 0 ? '#67c23a' : '#f56c6c', fontWeight: 600 }">
+              <span :style="{ color: row.change_amount >= 0 ? '#3B6D11' : '#A32D2D', fontWeight: 600 }">
                 {{ row.change_amount >= 0 ? '+' : '' }}{{ row.change_amount }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="变化前" width="90" align="center">
+          <el-table-column label="变化前" width="80" align="center">
             <template #default="{ row }">{{ row.old_quota }}</template>
           </el-table-column>
-          <el-table-column label="变化后" width="90" align="center">
+          <el-table-column label="变化后" width="80" align="center">
             <template #default="{ row }">{{ row.new_quota }}</template>
+          </el-table-column>
+          <!-- v1.13.440：写入侧一直记了 operator_name，这个接口原先没 SELECT ⇒ 用户只知道"被加了 100 次"，不知道是谁加的 -->
+          <el-table-column label="操作人" min-width="110" align="center">
+            <template #default="{ row }">
+              <el-tooltip v-if="!row.operator_name" content="早期记录未保存操作人" placement="top">
+                <span style="color:#909399;">—</span>
+              </el-tooltip>
+              <span v-else>{{ row.operator_name }}</span>
+            </template>
           </el-table-column>
         </el-table>
         <div v-if="quotaHistoryList.length === 0" style="text-align:center;padding:30px;color:var(--text-secondary);">暂无配额分配记录</div>
@@ -1029,6 +1054,8 @@ const quotaLoading = ref(false)
 const historyDialogVisible = ref(false)
 const historyLoading = ref(false)
 const historyList = ref([])
+/** v1.13.440：含失败/无数据记录（`status='failed'`，恒不扣配额）—— 默认关 */
+const showFailedHistory = ref(false)
 
 // 充值履历（配额分配历史）相关
 const quotaHistoryDialogVisible = ref(false)
@@ -1730,8 +1757,21 @@ const showHistoryDialog = async () => {
   historyDialogVisible.value = true
   historyLoading.value = true
   historyPage.value = 1
+  await loadPurchaseHistory()
+}
+
+/**
+ * 拉取购买履历。
+ * 🔴 v1.13.440：`showFailedHistory` 打开时带 `includeFailed=1` —— 失败/无数据的请求
+ *   在 `purchases` 里是 `status='failed'`、`quota_used=0`，默认不显示，
+ *   用户会觉得「点了 3 次只有 1 条」而怀疑被扣钱。开关打开后可逐条核对「未扣费」。
+ */
+const loadPurchaseHistory = async () => {
+  historyLoading.value = true
   try {
-    const { data } = await axios.get('/api/purchase/history')
+    const { data } = await axios.get('/api/purchase/history', {
+      params: showFailedHistory.value ? { includeFailed: 1 } : {}
+    })
     historyList.value = data.purchases || []
     // v1.13.157 集团可见域：来源清单（>1 才显示「来源」筛选与列）+ 已关闭共享的成员提示
     historySourceOptions.value = data.sources || []
@@ -1750,6 +1790,12 @@ const showHistoryDialog = async () => {
   } finally {
     historyLoading.value = false
   }
+}
+
+// 切换「含失败记录」⇒ 重新拉取（失败行不在默认结果里，不能只靠前端过滤）
+const onShowFailedChange = async () => {
+  historyPage.value = 1
+  await loadPurchaseHistory()
 }
 
 // 判断数据年月是否过期（YYYYMM 格式，距今 >12 个月）

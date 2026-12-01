@@ -247,6 +247,60 @@ router.get('/quota/purchases', authenticate, requireAdmin, (req, res) => {
   }
 })
 
+// 获取「配额分配履历」（v1.13.440，仅平台 admin）
+//
+// 与 `/quota/purchases`（**池级**采购台账：向联通买了多少）不同 ——
+// 本接口读 `quota_history`，记的是「**我把配额分给了谁**、变了多少、谁操作的」。
+// 背景：管理员端原先只有用户列表的「累计分配」汇总数（`SUM(change_amount)`），
+// 想知道"上个月给 zensho_sh_01 加过几次"，只能翻审计日志（`user.update` 的 detail）。
+// ⚠️ 静态路由，必须排在 `PUT /quota` 同级、`/:id` 之前。
+router.get('/quota/allocations', authenticate, requireAdmin, (req, res) => {
+  try {
+    const db = getDb()
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 200, 1), 500)
+    const offset = Math.max(parseInt(req.query.offset) || 0, 0)
+    const userId = Number(req.query.userId) || 0
+    const keyword = String(req.query.keyword || '').trim()
+
+    const where = []
+    const params = []
+    if (userId > 0) {
+      where.push('h.user_id = ?')
+      params.push(userId)
+    }
+    if (keyword) {
+      // 按「被分配人」或「操作人」模糊搜，两者都要能查到
+      where.push('(u.username LIKE ? OR h.operator_name LIKE ?)')
+      params.push(`%${keyword}%`, `%${keyword}%`)
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+
+    const total = db.prepare(`
+      SELECT COUNT(*) AS c FROM quota_history h LEFT JOIN users u ON u.id = h.user_id ${whereSql}
+    `).get(...params)?.c || 0
+
+    const rows = db.prepare(`
+      SELECT h.id, h.user_id, u.username, h.old_quota, h.new_quota, h.change_amount,
+             h.action, h.operator_id, h.operator_name, h.created_at
+        FROM quota_history h
+        LEFT JOIN users u ON u.id = h.user_id
+        ${whereSql}
+       ORDER BY h.id DESC
+       LIMIT ? OFFSET ?
+    `).all(...params, limit, offset)
+
+    // 汇总当前筛选条件下的净变化（正=净分配，负=净回收）
+    const sumRow = db.prepare(`
+      SELECT COALESCE(SUM(h.change_amount), 0) AS net FROM quota_history h LEFT JOIN users u ON u.id = h.user_id ${whereSql}
+    `).get(...params)
+
+    res.json({ allocations: rows, total, netChange: sumRow?.net || 0 })
+  } catch (error) {
+    console.error('获取配额分配履历错误:', error)
+    res.status(500).json({ message: '获取配额分配履历失败' })
+  }
+})
+
 // 创建用户
 router.post('/', authenticate, requireAdmin, (req, res) => {
   try {

@@ -20,6 +20,11 @@
             <el-tooltip content="查看历次向联通采购的明细" placement="top">
               <el-button type="primary" link size="small" class="purchase-link" @click="showPurchaseDialog">采购履历</el-button>
             </el-tooltip>
+            <!-- v1.13.440：反向台账 —— 采购是「进」，分配是「出给谁」。原先只有用户列表的累计数，
+                 想查「上个月给谁加过几次」只能翻审计日志。 -->
+            <el-tooltip content="查看历次给用户分配 / 收回配额的明细" placement="top">
+              <el-button type="primary" link size="small" class="purchase-link" @click="showAllocationDialog">分配履历</el-button>
+            </el-tooltip>
           </div>
           <div class="quota-card remaining">
             <span class="label">当前剩余配额</span>
@@ -393,6 +398,80 @@
       </template>
     </el-dialog>
 
+    <!-- 配额分配履历对话框（v1.13.440）—— 读 quota_history：我把配额分给了谁、变了多少、谁操作的 -->
+    <el-dialog v-model="allocationDialogVisible" title="配额分配履历" width="860px">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+        <el-input
+          v-model="allocationKeyword"
+          placeholder="搜用户名 / 操作人"
+          aria-label="按用户名或操作人搜索分配履历"
+          style="width:220px"
+          clearable
+          @keyup.enter="loadAllocations"
+          @clear="loadAllocations"
+        >
+          <template #prefix><el-icon><Search /></el-icon></template>
+        </el-input>
+        <el-button type="primary" plain @click="loadAllocations">查询</el-button>
+        <div v-if="allocationSummary" class="purchase-summary" style="margin:0;">
+          <div class="ps-item">
+            <span class="ps-label">记录数</span>
+            <span class="ps-value">{{ allocationSummary.total }}</span>
+          </div>
+          <div class="ps-item">
+            <span class="ps-label">净变化</span>
+            <span class="ps-value" :style="{ color: allocationSummary.netChange >= 0 ? '#3B6D11' : '#A32D2D' }">
+              {{ allocationSummary.netChange >= 0 ? '+' : '' }}{{ allocationSummary.netChange }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div v-loading="allocationLoading">
+        <el-table v-if="allocationRows.length > 0" :data="allocationRows" size="small" max-height="420" border>
+          <el-table-column prop="created_at" label="时间" width="155" />
+          <el-table-column prop="username" label="被分配账号" width="130">
+            <template #default="{ row }">{{ row.username || `#${row.user_id}` }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="80" align="center">
+            <template #default="{ row }">
+              <!-- action 是库里的原始值：set=基线 / increase / decrease。按 change_amount 判正负更稳（存量有 0 的行） -->
+              <el-tag :type="row.change_amount >= 0 ? 'success' : 'danger'" size="small">
+                {{ row.change_amount >= 0 ? '分配' : '减少' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="变化量" width="90" align="center">
+            <template #default="{ row }">
+              <span :style="{ color: row.change_amount >= 0 ? '#3B6D11' : '#A32D2D', fontWeight: 600 }">
+                {{ row.change_amount >= 0 ? '+' : '' }}{{ row.change_amount }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="该账号额度变化" width="150" align="center">
+            <template #default="{ row }">
+              <span class="qrange">{{ row.old_quota }}</span>
+              <span class="qarrow">→</span>
+              <span class="qrange after">{{ row.new_quota }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作人" min-width="110" align="center">
+            <template #default="{ row }">
+              <el-tooltip v-if="!row.operator_name" content="早期记录未保存操作人" placement="top">
+                <span class="muted">—</span>
+              </el-tooltip>
+              <span v-else>{{ row.operator_name }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-empty v-else :description="allocationLoading ? '加载中…' : '暂无分配记录'" style="margin: 24px 0" />
+      </div>
+
+      <template #footer>
+        <el-button @click="allocationDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 月度使用统计对话框 -->
     <el-dialog v-model="monthlyStatsDialogVisible" width="800px" class="dialog-fancy">
       <template #header>
@@ -714,7 +793,7 @@
 <script setup>
 import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Edit, CircleClose, RefreshLeft, RefreshRight, DataAnalysis, Odometer, Check, CloseBold, BellFilled, Document, ShoppingCart, WarningFilled } from '@element-plus/icons-vue'
+import { Plus, Edit, CircleClose, RefreshLeft, RefreshRight, DataAnalysis, Odometer, Check, CloseBold, BellFilled, Document, ShoppingCart, WarningFilled, Search } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import api from '@/utils/api'
@@ -773,6 +852,14 @@ const purchaseDialogVisible = ref(false)
 const purchaseLoading = ref(false)
 const purchaseRows = ref([])
 const purchaseSummary = ref(null)
+
+// 配额分配履历（v1.13.440）—— quota_history 的只读视图：我把配额分给了谁
+// ⚠️ 与「采购履历」方向相反：采购是「进」（quota_purchases），分配是「出给谁」（quota_history）
+const allocationDialogVisible = ref(false)
+const allocationLoading = ref(false)
+const allocationRows = ref([])
+const allocationSummary = ref(null)
+const allocationKeyword = ref('')
 
 // 弹窗实时预览：与后端 PUT /users/quota 完全同一算法（避免"前端允许提交、后端结果不符"的割裂）
 //   后端 users.js：newRemaining = max(0, currentRemaining + (输入值 − currentInitial))
@@ -1307,6 +1394,29 @@ const loadPurchases = async () => {
 const showPurchaseDialog = () => {
   purchaseDialogVisible.value = true
   loadPurchases()
+}
+
+// 加载配额分配履历（v1.13.440）
+const loadAllocations = async () => {
+  allocationLoading.value = true
+  try {
+    const data = await api.get('/users/quota/allocations', {
+      params: { keyword: allocationKeyword.value || undefined, limit: 300 }
+    })
+    allocationRows.value = data.allocations || []
+    allocationSummary.value = { total: data.total || 0, netChange: data.netChange || 0 }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '获取分配履历失败')
+    allocationRows.value = []
+    allocationSummary.value = null
+  } finally {
+    allocationLoading.value = false
+  }
+}
+
+const showAllocationDialog = () => {
+  allocationDialogVisible.value = true
+  loadAllocations()
 }
 
 const showAddDialog = () => {

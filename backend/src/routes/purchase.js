@@ -201,12 +201,16 @@ router.get('/quota', authenticate, (req, res) => {
 
 /**
  * 获取用户配额分配履历（管理员分配/退款记录）
+ *
+ * ★ v1.13.440：补 `operator_name` —— 写入侧（`users.js` 的 PUT /:id）一直是记了操作人的，
+ *   但这个接口原先只 SELECT 6 个字段，**用户看得到"被加了 100 次"，看不到"是谁加的"**。
+ *   存量行（v1.13.320 之前的操作）operator 为空，前端显示「—」。
  */
 router.get('/quota-history', authenticate, (req, res) => {
   try {
     const db = getDb()
     const history = db.prepare(`
-      SELECT id, old_quota, new_quota, change_amount, action, created_at
+      SELECT id, old_quota, new_quota, change_amount, action, operator_id, operator_name, created_at
       FROM quota_history
       WHERE user_id = ?
       ORDER BY created_at DESC, id DESC
@@ -256,6 +260,17 @@ router.get('/history', authenticate, (req, res) => {
     const ids = vis.ids
     const labels = sourceLabels(db, req.user.id, ids)
 
+    // 🔴 v1.13.440：**失败记录默认不显示，但必须可查**。
+    //   背景：`/query` 在上游失败或空数据时也会写一行 `purchases`（status='failed'、quota_used=0），
+    //   但本接口原先写死 `status='active'` ⇒ 用户点了 3 次只看到 1 条，
+    //   于是怀疑"失败的是不是也扣了钱"，而**没有任何工具能自证**。
+    //   （当场有「本次未消耗配额」的提示，但提示不留存，事后查不到。）
+    //   ⇒ 加 `includeFailed=1` 开关，把失败行一并返回，由前端标「失败 · 未扣费」。
+    const includeFailed = ['1', 'true', 'yes', 'on'].includes(String(req.query.includeFailed || '').toLowerCase())
+    const statusWhere = includeFailed
+      ? `(p.status = 'active' OR p.status = 'failed')`
+      : `p.status = 'active'`
+
     // 各可见账号的当前配额（按 owner 分别累计剩余，见上方注释）
     const quotaByUser = new Map()
     const qStmt = db.prepare(`SELECT COALESCE(quota, 0) AS quota FROM users WHERE id = ?`)
@@ -273,6 +288,7 @@ router.get('/history', authenticate, (req, res) => {
         p.radius,
         p.city_month,
         p.quota_used,
+        p.status,
         p.created_at,
         COALESCE(m.city, sc.city) as city,
         COALESCE(m.district, sc.district) as district,
@@ -289,17 +305,18 @@ router.get('/history', authenticate, (req, res) => {
          WHERE c2.user_id = p.user_id AND c2.name = p.store_name
          ORDER BY c2.updated_at DESC LIMIT 1
       )
-      WHERE p.user_id IN (${placeholders(ids.length)}) AND p.status = 'active'
+      WHERE p.user_id IN (${placeholders(ids.length)}) AND ${statusWhere}
       ORDER BY p.created_at DESC
       LIMIT 500
     `).all(...ids)
 
     // 计算每笔订单购买后的剩余配额（按所属账号分组；SQL 倒序 → 先翻正序算完再翻回）
+    // ⚠️ 失败行 quota_used 恒为 0，不参与累计（留 `status === 'active'` 判断是防历史脏数据）
     const running = new Map()
     const remainingByRowId = new Map()
     for (const p of [...purchases].reverse()) {
       const uid = Number(p.user_id)
-      const used = (running.get(uid) || 0) + (p.quota_used || 0)
+      const used = (running.get(uid) || 0) + (p.status === 'active' ? (p.quota_used || 0) : 0)
       running.set(uid, used)
       remainingByRowId.set(p.id, (quotaByUser.get(uid) || 0) - used)
     }
@@ -308,13 +325,18 @@ router.get('/history', authenticate, (req, res) => {
       // 订单编号 = 门店编号 + 日期(YYYYMMDD) + 当日流水(3位)
       const dateStr = String(p.order_date || '').replace(/-/g, '')
       const seqStr = String(p.day_seq || 0).padStart(3, '0')
+      const isFailed = p.status === 'failed'
+      // 🔴 v1.13.440：失败行**不占当日订单流水**（day_seq 只数 active）⇒ 它的 seq 会与当天最后一条
+      //   成功订单撞号。改用 `ERR + 日期 + 自增 id`，保证唯一且一眼能看出是失败单。
       // 🔴 v1.13.342：report 型没有门店编号 ⇒ 固定 RPT 前缀，别把候选点位名当编号
       // 🔴 v1.13.439：district（商圈刷新）同理 ⇒ 固定 DST 前缀
-      const order_no = isReportPurchase(p.store_type)
-        ? `RPT${dateStr}${seqStr}`
-        : isDistrictPurchase(p.store_type)
-          ? `DST${dateStr}${seqStr}`
-          : `${p.store_code || p.store_name || 'XXXX'}${dateStr}${seqStr}`
+      const order_no = isFailed
+        ? `ERR${dateStr}${String(p.id).padStart(4, '0')}`
+        : isReportPurchase(p.store_type)
+          ? `RPT${dateStr}${seqStr}`
+          : isDistrictPurchase(p.store_type)
+            ? `DST${dateStr}${seqStr}`
+            : `${p.store_code || p.store_name || 'XXXX'}${dateStr}${seqStr}`
       const label = labels.get(Number(p.user_id)) || { name: `#${p.user_id}`, isSelf: false }
       return {
         id: p.id,
@@ -324,6 +346,9 @@ router.get('/history', authenticate, (req, res) => {
         store_type_label: storeTypeLabel(p.store_type),
         is_report: isReportPurchase(p.store_type),
         is_district: isDistrictPurchase(p.store_type),
+        // v1.13.440：失败单要让用户一眼看出「这次没扣钱」
+        status: p.status || 'active',
+        is_failed: isFailed,
         source_note: isReportPurchase(p.store_type)
           ? REPORT_SOURCE_NOTE
           : (isDistrictPurchase(p.store_type) ? DISTRICT_SOURCE_NOTE : ''),
