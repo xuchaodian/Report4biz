@@ -19,10 +19,20 @@
             <span class="label">累计总配额</span>
           </el-tooltip>
           <span class="value">{{ quotaInfo.initialQuota }}</span>
-          <el-button type="primary" link size="small" @click="showQuotaDialog" title="编辑累计总配额" aria-label="编辑累计总配额">
-            <el-icon><Edit /></el-icon>
-          </el-button>
-          <el-tooltip content="采购履历：历次向联通采购的明细" placement="top">
+          <!-- v1.13.442d：同一行三个图标，提示统一走 el-tooltip（show-after 0）。
+               原来编辑按钮用原生 title，延迟长、样式与另外两个不一致。 -->
+          <el-tooltip content="编辑累计总配额（向联通采购的总次数）" placement="top" :show-after="0">
+            <el-button type="primary" link size="small" class="purchase-link" aria-label="编辑累计总配额" @click="showQuotaDialog">
+              <el-icon><Edit /></el-icon>
+            </el-button>
+          </el-tooltip>
+          <!-- v1.13.442d：两个履历入口改图标后不认识 ⇒ 悬停提示写清「是什么 / 进还是出」，
+               并 show-after=0 立即弹出（默认延迟会让人以为没有提示）。 -->
+          <el-tooltip
+            content="采购履历（进）：历次向联通采购了多少次"
+            placement="top"
+            :show-after="0"
+          >
             <el-button type="primary" link size="small" class="purchase-link" aria-label="采购履历" @click="showPurchaseDialog">
               <el-icon><ShoppingCart /></el-icon>
             </el-button>
@@ -30,7 +40,11 @@
           <!-- v1.13.440：反向台账 —— 采购是「进」，分配是「出给谁」。原先只有用户列表的累计数，
                想查「上个月给谁加过几次」只能翻审计日志。
                v1.13.442c：与采购履历一起改图标按钮（文字版两个共 120px，压缩后一行才放得下） -->
-          <el-tooltip content="分配履历：历次给用户分配 / 收回配额的明细" placement="top">
+          <el-tooltip
+            content="分配履历（出）：配额分给了谁、收回多少"
+            placement="top"
+            :show-after="0"
+          >
             <el-button type="primary" link size="small" class="purchase-link" aria-label="分配履历" @click="showAllocationDialog">
               <el-icon><Tickets /></el-icon>
             </el-button>
@@ -1900,9 +1914,15 @@ onMounted(() => {
   font-size: 12px !important;
   padding: 0 2px !important;
   height: auto !important;
-  /* v1.13.442c：说明文字改图标后，给一个不小于 22px 的点击区（图标本身仅 14px） */
-  min-width: 22px;
+  /* v1.13.442c：说明文字改图标后，给一个不小于 24px 的点击区（图标本身仅 14px）。
+     v1.13.442d：图标放大到 15px 并再放宽 2px —— 22px 的热区鼠标很难对准，
+     用户会以为"没有悬停提示"。 */
+  min-width: 24px;
   justify-content: center;
+
+  .el-icon {
+    font-size: 15px;
+  }
 }
 
 /* ===== 表头可悬停提示（v1.13.116：累计配额/累计使用）===== */
