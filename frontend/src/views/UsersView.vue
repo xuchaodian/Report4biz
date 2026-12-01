@@ -5,74 +5,78 @@
     <el-tabs v-model="activeTab" class="users-tabs">
       <el-tab-pane label="用户列表" name="users">
     <div class="users-header">
-      <h2>用户管理</h2>
-      <div class="header-actions">
-        <!-- 配额信息卡片 -->
-        <div class="quota-cards">
-          <div class="quota-card total">
-            <el-tooltip content="从联通采购的累计总次数（含历史采购），不是本次/本批采购量" placement="top">
-              <span class="label">累计总配额</span>
-            </el-tooltip>
-            <span class="value">{{ quotaInfo.initialQuota }}</span>
-            <el-button type="primary" link size="small" @click="showQuotaDialog" title="编辑累计总配额" aria-label="编辑累计总配额">
-              <el-icon><Edit /></el-icon>
-            </el-button>
-            <el-tooltip content="查看历次向联通采购的明细" placement="top">
-              <el-button type="primary" link size="small" class="purchase-link" @click="showPurchaseDialog">采购履历</el-button>
-            </el-tooltip>
-            <!-- v1.13.440：反向台账 —— 采购是「进」，分配是「出给谁」。原先只有用户列表的累计数，
-                 想查「上个月给谁加过几次」只能翻审计日志。 -->
-            <el-tooltip content="查看历次给用户分配 / 收回配额的明细" placement="top">
-              <el-button type="primary" link size="small" class="purchase-link" @click="showAllocationDialog">分配履历</el-button>
-            </el-tooltip>
-          </div>
-          <div class="quota-card remaining">
-            <span class="label">当前剩余配额</span>
-            <span class="value">{{ quotaInfo.remainingQuota }}</span>
-          </div>
-          <div class="quota-card api">
-            <span class="label">API开放页已占</span>
-            <span class="value">{{ quotaInfo.apiAllocatedQuota }}</span>
-          </div>
-          <div class="quota-card pool">
-            <span class="label">全池剩余可分配</span>
-            <span class="value">{{ quotaInfo.poolAvailableQuota }}</span>
-          </div>
-          <div class="quota-card consumed">
-            <span class="label">消费总次数</span>
-            <span class="value">{{ totalConsumed }}</span>
-          </div>
+      <!-- v1.13.441：标题与操作按钮同行，配额卡片独占下一行。
+           原先把 5 张卡片 + 4 个操作控件塞进同一个 flex(wrap)，总宽约 1662px，
+           而实际可用宽仅 ~1234px ⇒ 「添加用户」被挤到第二行末尾，与「月度统计」分处两行。 -->
+      <div class="header-title-row">
+        <h2>用户管理</h2>
+        <div class="header-tools">
+          <el-button type="info" @click="showMonthlyStatsDialog">
+            <AppIcon class="icon-text"><DataAnalysis /></AppIcon>月度统计
+          </el-button>
+          <el-button type="info" plain @click="showOverviewDialog">
+            <AppIcon class="icon-text"><Odometer /></AppIcon>配额总览
+          </el-button>
+          <!-- 公司筛选：下拉可浏览现有公司，也可直接输入关键词做模糊匹配
+               （后端 GET /users 的 company 参数本就是 LIKE '%关键词%'，
+                故输入「泉盛」可一次筛出全部泉盛系公司 —— 勿改成精确匹配） -->
+          <el-select
+            v-model="filterCompany"
+            placeholder="按公司筛选（可输入关键词，如：泉盛）"
+            aria-label="按公司筛选"
+            clearable
+            filterable
+            allow-create
+            :reserve-keyword="false"
+            style="width: 260px"
+            @change="handleFilterChange"
+          >
+            <el-option
+              v-for="company in companyList"
+              :key="company"
+              :label="company"
+              :value="company"
+            />
+          </el-select>
+          <el-button type="primary" @click="showAddDialog">
+            <el-icon><Plus /></el-icon>添加用户
+          </el-button>
         </div>
-        <el-button type="info" @click="showMonthlyStatsDialog">
-          <AppIcon class="icon-text"><DataAnalysis /></AppIcon>月度统计
-        </el-button>
-        <el-button type="info" plain @click="showOverviewDialog">
-          <AppIcon class="icon-text"><Odometer /></AppIcon>配额总览
-        </el-button>
-        <!-- 公司筛选：下拉可浏览现有公司，也可直接输入关键词做模糊匹配
-             （后端 GET /users 的 company 参数本就是 LIKE '%关键词%'，
-              故输入「泉盛」可一次筛出全部泉盛系公司 —— 勿改成精确匹配） -->
-        <el-select
-          v-model="filterCompany"
-          placeholder="按公司筛选（可输入关键词，如：泉盛）"
-          aria-label="按公司筛选"
-          clearable
-          filterable
-          allow-create
-          :reserve-keyword="false"
-          style="width: 260px; margin-right: 12px"
-          @change="handleFilterChange"
-        >
-          <el-option
-            v-for="company in companyList"
-            :key="company"
-            :label="company"
-            :value="company"
-          />
-        </el-select>
-        <el-button type="primary" @click="showAddDialog">
-          <el-icon><Plus /></el-icon>添加用户
-        </el-button>
+      </div>
+      <div class="quota-cards">
+        <div class="quota-card total">
+          <el-tooltip content="从联通采购的累计总次数（含历史采购），不是本次/本批采购量" placement="top">
+            <span class="label">累计总配额</span>
+          </el-tooltip>
+          <span class="value">{{ quotaInfo.initialQuota }}</span>
+          <el-button type="primary" link size="small" @click="showQuotaDialog" title="编辑累计总配额" aria-label="编辑累计总配额">
+            <el-icon><Edit /></el-icon>
+          </el-button>
+          <el-tooltip content="查看历次向联通采购的明细" placement="top">
+            <el-button type="primary" link size="small" class="purchase-link" @click="showPurchaseDialog">采购履历</el-button>
+          </el-tooltip>
+          <!-- v1.13.440：反向台账 —— 采购是「进」，分配是「出给谁」。原先只有用户列表的累计数，
+               想查「上个月给谁加过几次」只能翻审计日志。 -->
+          <el-tooltip content="查看历次给用户分配 / 收回配额的明细" placement="top">
+            <el-button type="primary" link size="small" class="purchase-link" @click="showAllocationDialog">分配履历</el-button>
+          </el-tooltip>
+        </div>
+        <div class="quota-card remaining">
+          <span class="label">当前剩余配额</span>
+          <span class="value">{{ quotaInfo.remainingQuota }}</span>
+        </div>
+        <div class="quota-card api">
+          <span class="label">API开放页已占</span>
+          <span class="value">{{ quotaInfo.apiAllocatedQuota }}</span>
+        </div>
+        <div class="quota-card pool">
+          <span class="label">全池剩余可分配</span>
+          <span class="value">{{ quotaInfo.poolAvailableQuota }}</span>
+        </div>
+        <div class="quota-card consumed">
+          <span class="label">消费总次数</span>
+          <span class="value">{{ totalConsumed }}</span>
+        </div>
       </div>
     </div>
 
@@ -1619,11 +1623,15 @@ onMounted(() => {
 }
 
 .users-header {
+  /* v1.13.441：改为纵向两行 —— 第一行「标题 + 操作按钮」，第二行「配额卡片」。
+     原先是单行 flex(wrap)：5 张卡片(1032px) + 月度统计(110) + 配额总览(110)
+     + 筛选(260) + 添加用户(102) + 间距 ≈ 1662px，而 1280 视口下实际可用仅 1234px
+     ⇒ 「添加用户」被挤到第二行末尾、与「月度统计」不在同一视觉行。
+     拆行后按钮组自身不换行，任何宽度下「添加用户」都与其余操作按钮同行。 */
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   margin-bottom: 20px;
-  flex-wrap: wrap;
   gap: 12px;
 
   h2 {
@@ -1632,17 +1640,27 @@ onMounted(() => {
     color: #333;
   }
 
-  .header-actions {
+  .header-title-row {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;   /* 极窄屏时整组按钮落到标题下一行，而不是单个按钮孤立换行 */
+    gap: 12px;
+  }
+
+  .header-tools {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
     flex-wrap: wrap;
     gap: 12px;
+    margin-left: auto; /* 靠右对齐 */
   }
 
   .quota-cards {
     display: flex;
+    flex-wrap: wrap;
     gap: 16px;
-    margin-right: auto;
 
     .quota-card {
       display: flex;
