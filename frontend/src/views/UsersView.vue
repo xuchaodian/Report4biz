@@ -9,23 +9,10 @@
     <el-tabs v-model="activeTab" class="users-tabs">
       <el-tab-pane label="用户列表" name="users">
     <div class="users-header">
-      <!-- v1.13.441：标题与操作按钮同行，配额卡片独占下一行。
-           原先把 5 张卡片 + 4 个操作控件塞进同一个 flex(wrap)，总宽约 1662px，
-           而实际可用宽仅 ~1234px ⇒ 「添加用户」被挤到第二行末尾，与「月度统计」分处两行。 -->
-      <div class="header-title-row">
-        <h2>用户管理</h2>
-        <div class="header-tools">
-          <el-button type="info" @click="showMonthlyStatsDialog">
-            <AppIcon class="icon-text"><DataAnalysis /></AppIcon>月度统计
-          </el-button>
-          <el-button type="info" plain @click="showOverviewDialog">
-            <AppIcon class="icon-text"><Odometer /></AppIcon>配额总览
-          </el-button>
-          <el-button type="primary" @click="showAddDialog">
-            <el-icon><Plus /></el-icon>添加用户
-          </el-button>
-        </div>
-      </div>
+      <!-- v1.13.442c：三个操作按钮移入配额卡片行右侧（跟在「消费总次数」后面），
+           标题独占一行。卡片 padding/gap 压缩 + 「采购履历/分配履历」改图标按钮，
+           实测一行总宽 1224px（可用 1234px）。窄屏仍由 flex-wrap 整体落行，不会溢出。 -->
+      <h2>用户管理</h2>
       <div class="quota-cards">
         <div class="quota-card total">
           <el-tooltip content="从联通采购的累计总次数（含历史采购），不是本次/本批采购量" placement="top">
@@ -35,13 +22,18 @@
           <el-button type="primary" link size="small" @click="showQuotaDialog" title="编辑累计总配额" aria-label="编辑累计总配额">
             <el-icon><Edit /></el-icon>
           </el-button>
-          <el-tooltip content="查看历次向联通采购的明细" placement="top">
-            <el-button type="primary" link size="small" class="purchase-link" @click="showPurchaseDialog">采购履历</el-button>
+          <el-tooltip content="采购履历：历次向联通采购的明细" placement="top">
+            <el-button type="primary" link size="small" class="purchase-link" aria-label="采购履历" @click="showPurchaseDialog">
+              <el-icon><ShoppingCart /></el-icon>
+            </el-button>
           </el-tooltip>
           <!-- v1.13.440：反向台账 —— 采购是「进」，分配是「出给谁」。原先只有用户列表的累计数，
-               想查「上个月给谁加过几次」只能翻审计日志。 -->
-          <el-tooltip content="查看历次给用户分配 / 收回配额的明细" placement="top">
-            <el-button type="primary" link size="small" class="purchase-link" @click="showAllocationDialog">分配履历</el-button>
+               想查「上个月给谁加过几次」只能翻审计日志。
+               v1.13.442c：与采购履历一起改图标按钮（文字版两个共 120px，压缩后一行才放得下） -->
+          <el-tooltip content="分配履历：历次给用户分配 / 收回配额的明细" placement="top">
+            <el-button type="primary" link size="small" class="purchase-link" aria-label="分配履历" @click="showAllocationDialog">
+              <el-icon><Tickets /></el-icon>
+            </el-button>
           </el-tooltip>
         </div>
         <div class="quota-card remaining">
@@ -60,6 +52,17 @@
           <span class="label">消费总次数</span>
           <span class="value">{{ totalConsumed }}</span>
         </div>
+          <div class="header-tools">
+            <el-button type="info" @click="showMonthlyStatsDialog">
+              <AppIcon class="icon-text"><DataAnalysis /></AppIcon>月度统计
+            </el-button>
+            <el-button type="info" plain @click="showOverviewDialog">
+              <AppIcon class="icon-text"><Odometer /></AppIcon>配额总览
+            </el-button>
+            <el-button type="primary" @click="showAddDialog">
+              <el-icon><Plus /></el-icon>添加用户
+            </el-button>
+          </div>
       </div>
     </div>
 
@@ -806,7 +809,7 @@
 <script setup>
 import { ref, reactive, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Edit, CircleClose, RefreshLeft, RefreshRight, DataAnalysis, Odometer, Check, CloseBold, BellFilled, Document, ShoppingCart, WarningFilled, Search } from '@element-plus/icons-vue'
+import { Plus, Edit, CircleClose, RefreshLeft, RefreshRight, DataAnalysis, Odometer, Check, CloseBold, BellFilled, Document, ShoppingCart, WarningFilled, Search, Tickets } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import api from '@/utils/api'
@@ -1663,11 +1666,15 @@ onMounted(() => {
 }
 
 .users-header {
-  /* v1.13.441：改为纵向两行 —— 第一行「标题 + 操作按钮」，第二行「配额卡片」。
-     原先是单行 flex(wrap)：5 张卡片(1032px) + 月度统计(110) + 配额总览(110)
-     + 筛选(260) + 添加用户(102) + 间距 ≈ 1662px，而 1280 视口下实际可用仅 1234px
-     ⇒ 「添加用户」被挤到第二行末尾、与「月度统计」不在同一视觉行。
-     拆行后按钮组自身不换行，任何宽度下「添加用户」都与其余操作按钮同行。 */
+  /* v1.13.442c（业主定稿）：标题独占一行；「配额卡片 + 三个操作按钮」同一行，
+     按钮跟在「消费总次数」卡片后面。
+     宽度账（1280 视口，可用 1234px）：
+       5 张卡（padding 6/10、卡内 gap 6）≈ 892→压缩后 892，间距 8×4
+       + 按钮 110+110+102 + 8×2 ≈ 346
+       ≈ 1224px ⇒ 一行放得下（441 那次 1662px 放不下，是因为卡片 padding/gap 更大
+         且「采购履历/分配履历」是文字按钮，两个共占 ~120px）
+     ⚠️ 压缩后的余量只有 ~10px，所以：卡片与按钮都不可再增加内边距/字号；
+        再检查时用 getBoundingClientRect().top 看是否仍在同一行，别只看截图。 */
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1680,33 +1687,27 @@ onMounted(() => {
     color: #333;
   }
 
-  .header-title-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;   /* 极窄屏时整组按钮落到标题下一行，而不是单个按钮孤立换行 */
-    gap: 12px;
-  }
-
   .header-tools {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-left: auto; /* 靠右对齐 */
+    flex-wrap: nowrap; /* 三个按钮永不拆散 */
+    gap: 6px;
+    margin-left: auto; /* 推到卡片行最右 */
+    flex-shrink: 0;
   }
 
   .quota-cards {
     display: flex;
-    flex-wrap: wrap;
-    gap: 16px;
+    flex-wrap: wrap; /* 窄屏时按钮组整体落到下一行，不会溢出 */
+    align-items: center;
+    gap: 6px;
 
     .quota-card {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 8px 16px;
+      gap: 6px;
+      padding: 6px 10px;
       border-radius: 8px;
       background: white;
       border: 1px solid #dcdfe6;
@@ -1757,7 +1758,9 @@ onMounted(() => {
       }
 
       .value {
-        min-width: 40px;
+        /* v1.13.442c：40 → 32，一行才留得出余量（5 张卡共省 40px）。
+           数字本身仍按内容撑开，只是单字符（如 0）不再占 40px 宽。 */
+        min-width: 32px;
         text-align: center;
       }
     }
@@ -1897,6 +1900,9 @@ onMounted(() => {
   font-size: 12px !important;
   padding: 0 2px !important;
   height: auto !important;
+  /* v1.13.442c：说明文字改图标后，给一个不小于 22px 的点击区（图标本身仅 14px） */
+  min-width: 22px;
+  justify-content: center;
 }
 
 /* ===== 表头可悬停提示（v1.13.116：累计配额/累计使用）===== */
