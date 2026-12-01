@@ -290,6 +290,7 @@ router.get('/history', authenticate, (req, res) => {
         p.quota_used,
         p.status,
         p.created_at,
+        ${IMPORT_FLAG_SQL} AS is_import,
         COALESCE(m.city, sc.city) as city,
         COALESCE(m.district, sc.district) as district,
         m.store_code,
@@ -359,6 +360,10 @@ router.get('/history', authenticate, (req, res) => {
         quota_used: p.quota_used || 0,
         remaining: remainingByRowId.get(p.id),  // 该订单购买后的剩余配额（所属账号口径）
         created_at: p.created_at,
+        // v1.13.444：这一行是「Excel 导入」还是「真调联通购买」。
+        //   SQL 表达式回 0/1，这里统一成布尔 —— 前端 ⛔ 不要自己再按 result_data 猜。
+        //   与 /by-store 同一判据（IMPORT_FLAG_SQL），两处口径必须一致。
+        is_import: !!p.is_import,
         // 来源（集团视角「这是谁买的」）
         owner_user_id: Number(p.user_id),
         owner_name: label.name,

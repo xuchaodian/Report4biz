@@ -351,14 +351,25 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="城市" width="75">
+        <!-- v1.13.444：「这一行是导入的还是买的」—— 与门店「已购报表」同一后端判据（IMPORT_FLAG_SQL）。
+             放在「门店类型」后面，和类型标签挨在一起；宽度只给 80，所以不写长文案，靠 tooltip 解释。 -->
+        <el-table-column label="获取方式" width="80" align="center">
           <template #default="{ row }">
-            <span>{{ row.city || '-' }}</span>
+            <el-tooltip
+              :content="row.is_import ? '由联通 Excel 报表导入（非实时购买，数据月份以报表导出时点为准）' : '调用联通接口实时购买'"
+              placement="top"
+            >
+              <el-tag size="small" effect="plain" :type="row.is_import ? 'warning' : 'info'">
+                {{ row.is_import ? '导入' : '购买' }}
+              </el-tag>
+            </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="区县" width="80">
+        <!-- v1.13.444：城市/区县合并成一列 —— 两列 155px 挤不出「获取方式」的位置，
+             而这两列内容短（上海市/长宁区），合起来比拆开更好扫读。 -->
+        <el-table-column label="城市 / 区县" width="150">
           <template #default="{ row }">
-            <span>{{ row.district || '-' }}</span>
+            <span>{{ cityDistrictText(row) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="半径" width="75">
@@ -1822,6 +1833,15 @@ const formatDate = (dateStr) => {
     hour: '2-digit',
     minute: '2-digit'
   })
+}
+
+// v1.13.444：购买履历把「城市」「区县」并成了一列，两个字段都可能缺（报告取数/商圈行没有门店坐标）
+// 后端对缺失值回的是 '-'，所以这里先归一化再拼，避免出现「- / -」或「上海市 / -」。
+const cityDistrictText = (row) => {
+  const city = row?.city && row.city !== '-' ? row.city : ''
+  const district = row?.district && row.district !== '-' ? row.district : ''
+  if (city && district) return `${city} / ${district}`
+  return city || district || '-'
 }
 
 // 查看购买详情

@@ -20,8 +20,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import { fileURLToPath } from 'node:url'
 
 const tmpDb = path.join(os.tmpdir(), `r4b-import-src-${process.pid}-${Date.now()}.db`)
+// 源码守卫（D3）要按仓库根定位 purchase.js
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 process.env.R4B_DB_PATH = tmpDb
 
 const STORE = '来源标记测试门店'
@@ -164,5 +167,80 @@ describe('B. /by-store 回布尔 is_import', () => {
     const row = (r.body.purchases || []).find((x) => x.id === importId)
     expect(row.city_month).toBe('202609')
     expect(row.radius_display).toBe('500米')
+  })
+})
+
+/**
+ * v1.13.444：购买履历列表（`/history`）也要标「导入 vs 购买」。
+ *
+ * 背景：430 只把 `is_import` 加到了 `/by-store`（门店「已购报表」），而业主真正
+ * 每天看的是「购买履历」列表 —— 那一屏至今分不清哪几行是 Excel 导入的，
+ * 于是「这单到底扣没扣钱」又要靠猜。
+ *
+ * 口径与 `/by-store` 必须完全一致：同一个 `IMPORT_FLAG_SQL`，⛔ 不许在 purchase.js
+ * 里另写一份 `'"importMeta"'` 字面量（改键名时必漏改）。
+ */
+describe('D. /history 回布尔 is_import（v1.13.444）', () => {
+  it('D1 导入行 true / 真购买行 false，且都是布尔（⛔ 不许漏 0-1 整数）', async () => {
+    const r = await call('/api/purchase/history', { token })
+    expect(r.status).toBe(200)
+    const list = r.body.purchases || []
+    expect(list.length).toBeGreaterThanOrEqual(3) // 本用例只造了 3 条 active：导入1 + 购买1 + quota=0 购买1
+
+    const imported = list.find((x) => x.id === Number(importId))
+    expect(imported).toBeTruthy()
+    expect(imported.is_import).toBe(true)
+    expect(typeof imported.is_import).toBe('boolean')
+
+    const bought = list.find((x) => x.id === Number(buyId))
+    expect(bought).toBeTruthy()
+    expect(bought.is_import).toBe(false)
+    expect(typeof bought.is_import).toBe('boolean')
+  })
+
+  it('D2 🔴 反例：quota_used=0 的真购买不许被判成导入', async () => {
+    const r = await call('/api/purchase/history', { token })
+    const row = (r.body.purchases || []).find((x) => x.id === Number(zeroQuotaBuyId))
+    expect(row).toBeTruthy()
+    expect(row.quota_used).toBe(0)
+    expect(row.is_import).toBe(false)
+  })
+
+  it('D3 源码守卫：/history 必须引 IMPORT_FLAG_SQL，且不得就地写 importMeta 字面量', () => {
+    const src = fs.readFileSync(path.resolve(REPO, 'backend/src/routes/purchase.js'), 'utf8')
+    const start = src.indexOf("router.get('/history'")
+    expect(start).toBeGreaterThan(-1)
+    const next = src.indexOf('router.get(', start + 10)
+    const route = src.slice(start, next > start ? next : src.length)
+    // 切片自检：既要真截到路由体，又不能把整份文件吃掉
+    expect(route.length).toBeLessThan(src.length)
+    expect(route).toContain('AS is_import')
+    expect(route).toContain('IMPORT_FLAG_SQL')
+    expect(route).not.toContain('"importMeta"')
+  })
+})
+
+describe('E. 购买履历列表的「获取方式」列（v1.13.444）', () => {
+  const VIEW = fs.readFileSync(path.resolve(REPO, 'frontend/src/views/MyAccountView.vue'), 'utf8')
+
+  it('E1 有一列「获取方式」，且判据只读后端给的 row.is_import（不自己按 result_data 猜）', () => {
+    const start = VIEW.indexOf('label="获取方式"')
+    expect(start).toBeGreaterThan(-1)
+    const block = VIEW.slice(start, start + 700)
+    expect(block).toContain('row.is_import')
+    expect(block).toContain('导入')
+    expect(block).toContain('购买')
+    // ⛔ 前端不许再自己嗅探 importMeta / quota_used 来判来源
+    expect(block).not.toContain('importMeta')
+    expect(block).not.toContain('quota_used')
+  })
+
+  it('E2 城市与区县已合并成一列（拆回两列会把弹窗顶出横向滚动）', () => {
+    const start = VIEW.indexOf('label="城市 / 区县"')
+    expect(start).toBeGreaterThan(-1)
+    expect(VIEW).toContain('cityDistrictText')
+    // 旧的独立两列不许回来
+    expect(VIEW).not.toContain('label="城市" width="75"')
+    expect(VIEW).not.toContain('label="区县" width="80"')
   })
 })
