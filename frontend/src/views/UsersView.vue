@@ -2,6 +2,10 @@
   <div class="users-view">
     <!-- v0.9 P0-B：顶部 TAB —— 用户列表 / 集团·子公司绑定（本页路由 requiresAdmin，仅平台管理员可达）
          注意：下方「用户列表」为原有内容，为保持 review diff 最小**未重排缩进**，勿按 TAB 层级重新缩进。 -->
+    <!-- v1.13.442：外层包一层，把「按公司筛选」定位到 TAB 行右侧。
+         el-tabs 没有 header 扩展插槽 ⇒ 用绝对定位覆盖在 header 右侧，
+         并给 header 留 padding-right 避免与 nav 重叠（见 .has-company-filter）。 -->
+    <div class="users-tabs-wrap" :class="{ 'has-company-filter': activeTab === 'users' }">
     <el-tabs v-model="activeTab" class="users-tabs">
       <el-tab-pane label="用户列表" name="users">
     <div class="users-header">
@@ -17,27 +21,6 @@
           <el-button type="info" plain @click="showOverviewDialog">
             <AppIcon class="icon-text"><Odometer /></AppIcon>配额总览
           </el-button>
-          <!-- 公司筛选：下拉可浏览现有公司，也可直接输入关键词做模糊匹配
-               （后端 GET /users 的 company 参数本就是 LIKE '%关键词%'，
-                故输入「泉盛」可一次筛出全部泉盛系公司 —— 勿改成精确匹配） -->
-          <el-select
-            v-model="filterCompany"
-            placeholder="按公司筛选（可输入关键词，如：泉盛）"
-            aria-label="按公司筛选"
-            clearable
-            filterable
-            allow-create
-            :reserve-keyword="false"
-            style="width: 260px"
-            @change="handleFilterChange"
-          >
-            <el-option
-              v-for="company in companyList"
-              :key="company"
-              :label="company"
-              :value="company"
-            />
-          </el-select>
           <el-button type="primary" @click="showAddDialog">
             <el-icon><Plus /></el-icon>添加用户
           </el-button>
@@ -246,6 +229,32 @@
         <OrgBindingPanel v-if="activeTab === 'orgs'" />
       </el-tab-pane>
     </el-tabs>
+
+      <!-- 公司筛选：下拉可浏览现有公司，也可直接输入关键词做模糊匹配
+           （后端 GET /users 的 company 参数本就是 LIKE '%关键词%'，
+            故输入「泉盛」可一次筛出全部泉盛系公司 —— 勿改成精确匹配）
+           v1.13.442：从标题工具栏移到 TAB 行右侧（筛选作用于下方列表，跟着列表标题走更符合直觉）；
+           只在「用户列表」页签显示 —— 集团/子公司页签的列表不吃这个参数 -->
+      <el-select
+        v-if="activeTab === 'users'"
+        v-model="filterCompany"
+        class="tabs-company-filter"
+        placeholder="按公司筛选（如：泉盛）"
+        aria-label="按公司筛选"
+        clearable
+        filterable
+        allow-create
+        :reserve-keyword="false"
+        @change="handleFilterChange"
+      >
+        <el-option
+          v-for="company in companyList"
+          :key="company"
+          :label="company"
+          :value="company"
+        />
+      </el-select>
+    </div>
 
     <!-- 添加/编辑对话框 -->
     <el-dialog
@@ -1604,6 +1613,37 @@ onMounted(() => {
      ⇒ 内容一旦超出视口就被裁掉，全页无法上下滚动。
      补上后与 ShapefileView / MarketMapView / MyAccountView 等 7 个页面的根容器惯例一致。 */
   overflow-y: auto;
+}
+
+/* v1.13.442：TAB 行 + 右侧「按公司筛选」
+   el-tabs 没有 header 插槽，故把筛选框绝对定位覆盖在 header 右端，
+   并给 header 留出 padding-right，避免「用户列表 / 集团·子公司」两个页签被压到框下面。 */
+.users-tabs-wrap {
+  position: relative;
+  flex: 1 0 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+
+  &.has-company-filter :deep(.el-tabs__header) {
+    padding-right: 272px; /* 260 宽 + 12 间距 */
+  }
+}
+
+.tabs-company-filter {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  width: 260px;
+  /* 与页签同高并垂直居中：页签行高默认 40px，el-select 默认 32px */
+  height: var(--el-tabs-header-height, 40px);
+  display: flex;
+  align-items: center;
+
+  :deep(.el-select__wrapper) {
+    width: 100%;
+  }
 }
 
 /* 顶部 TAB（v0.9 P0-B）：让「用户列表」内容区不被 TAB 头部挤压 */
