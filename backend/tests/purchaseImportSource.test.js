@@ -244,3 +244,31 @@ describe('E. 购买履历列表的「获取方式」列（v1.13.444）', () => {
     expect(VIEW).not.toContain('label="区县" width="80"')
   })
 })
+
+describe('F. 门店「已购报表」的导入标记（v1.13.445）', () => {
+  const DIALOG = fs.readFileSync(path.resolve(REPO, 'frontend/src/components/StoreSmartstepsDialog.vue'), 'utf8')
+
+  it('F1 列表的「数据年月」单元格读 row.is_import 并显示「导入」', () => {
+    const start = DIALOG.indexOf('label="数据年月" width="110"')
+    expect(start).toBeGreaterThan(-1)
+    const block = DIALOG.slice(start, start + 800)
+    expect(block).toContain('row.is_import')
+    expect(block).toContain('导入')
+    expect(block).toContain('不扣配额')
+  })
+
+  it('F2 选中记录的详情卡也标导入（两个视图口径一致，别只标一处）', () => {
+    const start = DIALOG.indexOf('selectedPurchase.is_import')
+    expect(start).toBeGreaterThan(-1)
+    const block = DIALOG.slice(start - 300, start + 300)
+    expect(block).toContain('数据年月')
+  })
+
+  it('F3 ⛔ 前端不许自己嗅探 importMeta / result_data 判来源', () => {
+    expect(DIALOG).not.toContain('importMeta')
+    const start = DIALOG.indexOf('label="数据年月" width="110"')
+    const block = DIALOG.slice(start, start + 800)
+    expect(block).not.toContain('result_data')
+    expect(block).not.toContain('quota_used')
+  })
+})

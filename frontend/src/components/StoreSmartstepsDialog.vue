@@ -210,7 +210,12 @@
   >
     <div v-if="selectedPurchase">
       <el-descriptions :column="2" border>
-        <el-descriptions-item label="数据年月">{{ selectedPurchase.city_month }}</el-descriptions-item>
+        <el-descriptions-item label="数据年月">
+          {{ selectedPurchase.city_month }}
+          <el-tooltip v-if="selectedPurchase.is_import" content="由 Excel 报表导入：不扣配额，数据年月＝报表导出时点" placement="top">
+            <el-tag size="small" type="warning" effect="plain" style="margin-left:6px;">导入</el-tag>
+          </el-tooltip>
+        </el-descriptions-item>
         <el-descriptions-item label="购买时间">{{ formatDate(selectedPurchase.created_at) }}</el-descriptions-item>
         <el-descriptions-item label="门店类型">{{ selectedPurchase.store_type }}</el-descriptions-item>
         <!-- v1.13.183：同列表列，改用 radius_display（原来渲染 '[2000]' 原始串） -->
@@ -229,8 +234,19 @@
             <el-tag v-else size="small" effect="plain" type="success">{{ row.owner_name || '-' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="city_month" label="数据年月" width="100" />
-        <el-table-column prop="created_at" label="购买时间" width="150" :formatter="(row) => formatDate(row.created_at)" />
+        <!-- v1.13.445：标出「这行是 Excel 导入的」—— 后端 /by-store 早在 430 就回了 is_import，
+             前端一直没读 ⇒ 导入行和真购买行长得一模一样，用户会以为这家店花了 N 次配额。
+             弹窗只有 700px、列宽已经吃满，所以不加新列，把 tag 塞进「数据年月」里（100→110，
+             「购买时间」150→140 抵消）。 -->
+        <el-table-column label="数据年月" width="110">
+          <template #default="{ row }">
+            <span>{{ row.city_month || '-' }}</span>
+            <el-tooltip v-if="row.is_import" content="由 Excel 报表导入：不扣配额，数据年月＝报表导出时点" placement="top">
+              <el-tag size="small" type="warning" effect="plain" style="margin-left:4px;">导入</el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column prop="created_at" label="购买时间" width="140" :formatter="(row) => formatDate(row.created_at)" />
         <el-table-column prop="store_type" label="门店类型" width="100" />
         <!-- v1.13.183：原来直接 prop="radius" ⇒ 渲染 purchases.radius 原始 JSON 串 '[2000]'。
              改用后端补出的 radius_display（与「购买履历」页 / MainLayout 同一写法）。 -->
