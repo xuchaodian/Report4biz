@@ -204,6 +204,8 @@ import { useUserStore } from '@/stores/user'
 import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
+// 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
+import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.367：拖拽收敛到公共实现（pointer 事件 + 夹边界 + 窄屏禁用）
 import { useDraggable } from '@/utils/useDraggable'
@@ -499,7 +501,12 @@ async function executePurchase() {
           storeName: queryForm.value.storeName,
           storeType: queryForm.value.storeType
         })
-        items.push({ radius: r, ok: !res.data.refunded, res: res.data, error: '' })
+        const d = res.data || {}
+        // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态用 utils/smartstepsResult.js 判定。
+        //   旧写法 `ok: !d.refunded` 把「上游失败」（也是 refunded:true）算成「无数据」，
+        //   提示会变成"所选月份暂无数据" —— 把技术故障说成业务结论。
+        const cls = classifyQueryResponse(d)
+        items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
       } catch (e) {
         const code = e.response?.data?.code
         items.push({
@@ -527,17 +534,17 @@ async function executePurchase() {
     // ⚠️ refunded（空数据返还配额）也算完成动作：用户确实走完了流程，卡住他重试没有意义。
     emit('queried')
 
-    const okItems = items.filter(x => x.ok)
-    const cachedCount = okItems.filter(x => x.res?.fromCache).length
-    const refundCount = items.filter(x => x.res?.refunded).length
-    const failCount = items.filter(x => !x.ok && !x.res).length
-    const paidCount = okItems.length - cachedCount
+    const sum = summarizeQueryItems(items)
+    const { okCount, cachedCount, refundCount, failCount, paidCount } = sum
 
     if (quotaBlocked) {
-      ElMessage.warning(`已取到 ${okItems.length} 个圆，其余因可用次数不足未购买`)
+      ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
       await requireQuota(quotaBlocked, { own: quotaInfo.value?.available ?? 0, need: 1 })
-    } else if (okItems.length === 0) {
-      ElMessage.warning(refundCount > 0 ? '所选月份暂无数据，配额已全部返还' : '本次查询全部失败')
+    } else if (okCount === 0) {
+      // 🔴 接口失败 ≠ 该月无数据：前者要报错让人重试，后者是可用的业务结论
+      const msg = emptyResultMessage({ failCount, refundCount })
+      if (failCount > 0) ElMessage.error(msg)
+      else ElMessage.warning(msg)
     } else {
       const bits = [`新取数 ${paidCount} 个圆`]
       if (cachedCount > 0) bits.push(`命中缓存 ${cachedCount} 个（不扣费）`)

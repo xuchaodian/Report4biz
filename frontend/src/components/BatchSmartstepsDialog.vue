@@ -137,6 +137,9 @@ import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
 import axios from 'axios'
 import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
+// 🔴 v1.13.437：三态判定统一（原先把「接口失败」和「该月无数据」都算成 failCount，
+//   最后提示"所选月份数据全部为空"—— 接口挂了却说是没数据）
+import { classifyQueryResponse } from '@/utils/smartstepsResult'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 
 const props = defineProps({
@@ -246,7 +249,8 @@ async function executeBatchQuery() {
   try {
     const radii = getRadiiInMeters()
     let successCount = 0
-    let failCount = 0
+    let emptyCount = 0      // 该月无数据（已返还配额）
+    let apiFailCount = 0    // 接口失败 / 请求失败（未扣配额）
 
     for (const store of localStores.value) {
       for (const r of radii) {
@@ -262,21 +266,28 @@ async function executeBatchQuery() {
             storeName: store.name,
             storeType: store.store_type || '已开业'
           })
-          if (res.data.refunded) {
+          const cls = classifyQueryResponse(res.data)
+          if (cls.apiFailed) {
+            console.log(`[批量购买] ${store.name} 半径${r}m: 接口失败（未扣配额）`, cls.detail)
+            apiFailCount++
+          } else if (cls.refunded) {
             console.log(`[批量购买] ${store.name} 半径${r}m: 暂无数据（已返还配额）`)
-            failCount++
+            emptyCount++
           } else {
             successCount++
           }
         } catch (e) {
           console.error(`[批量购买] ${store.name} 半径${r}m 失败:`, e)
-          failCount++
+          apiFailCount++
         }
       }
     }
 
     if (successCount > 0) {
-      ElMessage.success(`批量查询完成：成功获取 ${successCount} 次，无数据 ${failCount} 次（不消耗配额）`)
+      const bits = [`成功获取 ${successCount} 次`]
+      if (emptyCount > 0) bits.push(`无数据 ${emptyCount} 次（不消耗配额）`)
+      if (apiFailCount > 0) bits.push(`接口失败 ${apiFailCount} 次（未扣配额）`)
+      ElMessage.success(`批量查询完成：${bits.join('，')}`)
       loadQuota()
       // 快照本次组合 → 开放「导出合并 Excel」
       exportPayload.value = {
@@ -285,7 +296,13 @@ async function executeBatchQuery() {
         cityMonth: queryForm.value.cityMonth
       }
       exportAvailable.value = true
-    } else if (failCount > 0) {
+    } else if (apiFailCount > 0) {
+      // 🔴 接口异常必须报错让人重试，⛔ 不能说成"数据全部为空"
+      ElMessage.error(emptyCount > 0
+        ? `批量查询失败：${apiFailCount} 次接口异常（未扣配额）、${emptyCount} 次无数据（已返还），请稍后重试`
+        : `批量查询失败：${apiFailCount} 次接口异常，未消耗配额，请稍后重试`)
+      loadQuota()
+    } else if (emptyCount > 0) {
       ElMessage.warning('批量查询完成，所选月份数据全部为空，配额已全部返还')
       loadQuota()
     } else {

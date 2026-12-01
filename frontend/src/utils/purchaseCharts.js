@@ -11,7 +11,7 @@
  * ⚠️ 纯函数；echarts 仅用于渐变，不在此初始化实例。
  */
 import * as echarts from 'echarts'
-import { pick1001 } from './smartsteps1001.js'
+import { pick1001, unwrapApiResult } from './smartsteps1001.js'
 import { getServiceName, excludeServices } from './purchaseResultHtml.js'
 import {
   splitReportBlocks, groupRowsByCode, shortBlockTitle, cleanGroupTitle, buildCompatMap
@@ -758,16 +758,17 @@ const buildImportBarOption = (item) => {
 
 function buildChartListFrom(data) {
   if (!data) return []
-  let apiResult = data
-  if (typeof apiResult === 'string') {
-    try { apiResult = JSON.parse(data) } catch (e) { return [] }
+  let root = data
+  if (typeof root === 'string') {
+    try { root = JSON.parse(data) } catch (e) { return [] }
   }
   // v1.13.427：导入记录按报表中文出图（原按服务码硬拆的那套对不上导入结构，
   // 会出现「有卡片标题、画不出图形」的空图框）
-  const reportRows = Array.isArray(apiResult?.reportRows) ? apiResult.reportRows : null
-  if (apiResult && apiResult.apiResult) {
-    apiResult = apiResult.apiResult
-  }
+  const reportRows = Array.isArray(root?.reportRows) ? root.reportRows : null
+  // 🔴 v1.13.437：剥壳统一走 `smartsteps1001.js::unwrapApiResult`（**多层**）。
+  //   原实现在这里手写了一份单层剥壳 ⇒ 双层 `{apiResult:{apiResult:{…}}}` 时
+  //   `Object.entries` 拿到的是 `{apiResult:{…}}` 这个壳，画不出一张图。
+  const apiResult = unwrapApiResult(root)
   if (reportRows && reportRows.length) {
     return buildImportChartList(reportRows, apiResult)
   }

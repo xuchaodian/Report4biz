@@ -64,7 +64,17 @@ def main():
         result_data = row.get('result_data')
         if isinstance(result_data, str):
             result_data = json.loads(result_data)
-        api_result = result_data.get('apiResult', {}) if result_data else {}
+        # 🔴 v1.13.437：**多层剥壳**，与 Node 侧 utils/unicomPopulation.js::unwrapApiResult 同口径。
+        #   原实现只剥一层 ⇒ 双层落库（{apiResult:{apiResult:{…}}}）时 api_result 还是那个壳，
+        #   商圈数据整页空白 —— 而立项报告照样出数，同一笔付费数据两个地方两种结论。
+        api_result = result_data if isinstance(result_data, dict) else {}
+        for _ in range(3):
+            if isinstance(api_result.get('apiResult'), dict):
+                api_result = api_result['apiResult']
+            else:
+                break
+        if not isinstance(api_result, dict):
+            api_result = {}
 
         # 半径转km
         if isinstance(radius, str):

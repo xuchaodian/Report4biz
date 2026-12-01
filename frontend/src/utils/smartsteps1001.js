@@ -32,6 +32,15 @@ const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /**
  * 剥掉 result_data 的外壳，拿到 apiResult 对象。
  * 兼容：JSON 字符串 / { apiResult: {...} } / 已剥离的 apiResult 裸对象。
+ *
+ * 🔴 v1.13.437：**必须多层剥壳**（后端 `utils/unicomPopulation.js::unwrap` 同口径）。
+ *   真调上游落库的形态是 `{querySuccess, apiResult: api.data}`，而 `api.data` 自身
+ *   可能已带一层 `apiResult` ⇒ 落库就成了 `{apiResult:{apiResult:{'1001':…}}}`。
+ *   旧实现只剥一层 ⇒ 这里拿到 `{apiResult:{...}}`，`['1001']` 取不到 ⇒ 返回 null
+ *   ⇒ **购买详情页 / 结果页显示「未获取人口」，而立项报告（走三层剥壳）却能出数**
+ *   —— 同一笔已付费数据，两个页面两种结论。
+ *   ⚠️ 381 批次只修了后端那一条路，前端三处（本文件 / purchaseCharts / purchaseResultHtml）
+ *      与 Python 导出（export_excel.py）当时全漏了，本批一并收口。
  * @returns {object|null}
  */
 export function unwrapApiResult(resultData) {
@@ -39,8 +48,12 @@ export function unwrapApiResult(resultData) {
   if (typeof apiResult === 'string') {
     try { apiResult = JSON.parse(apiResult) } catch (e) { return null }
   }
-  if (apiResult && typeof apiResult === 'object' && apiResult.apiResult) {
-    apiResult = apiResult.apiResult
+  for (let i = 0; i < 3; i++) {
+    if (apiResult && typeof apiResult === 'object' && apiResult.apiResult && typeof apiResult.apiResult === 'object') {
+      apiResult = apiResult.apiResult
+    } else {
+      break
+    }
   }
   return apiResult && typeof apiResult === 'object' ? apiResult : null
 }

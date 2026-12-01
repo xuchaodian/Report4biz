@@ -338,6 +338,8 @@ import * as echarts from 'echarts'
 import { formatResultData } from '@/utils/purchaseResultHtml'
 import { buildChartListFrom, buildChartOption, buildImportBarOption } from '@/utils/purchaseCharts'
 import { parseP0S1001, get1001Dict, pick1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
+// 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
+import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.329：品牌→业态解析统一走 utils/storeBrand.js（原先本组件与 MyAccountView.vue
 // 各内联一份，改一处会漂移）。未收录品牌会先弹框让用户补业态，避免让模型瞎猜还照扣 Token。
@@ -1160,7 +1162,10 @@ async function executeQuery(event) {
             storeName: storeInfo.value.name,
             storeType: storeInfo.value.store_type || '已开业'
           })
-          items.push({ radius: r, ok: !res.data.refunded, res: res.data, error: '' })
+          const d = res.data || {}
+          // 🔴 v1.13.437：三态判定走 utils/smartstepsResult.js（旧 `!refunded` 把接口失败说成无数据）
+          const cls = classifyQueryResponse(d)
+          items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
         } catch (e) {
           const code = e.response?.data?.code
           items.push({
@@ -1183,17 +1188,17 @@ async function executeQuery(event) {
 
       await loadQuota()
 
-      const okItems = items.filter(x => x.ok)
-      const cachedCount = okItems.filter(x => x.res?.fromCache).length
-      const refundCount = items.filter(x => x.res?.refunded).length
-      const failCount = items.filter(x => !x.ok && !x.res).length
-      const paidCount = okItems.length - cachedCount
+      const sum = summarizeQueryItems(items)
+      const { okCount, cachedCount, refundCount, failCount, paidCount } = sum
 
       if (quotaBlocked) {
-        ElMessage.warning(`已取到 ${okItems.length} 个圆，其余因可用次数不足未购买`)
+        ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
         await requireQuota(quotaBlocked, { own: quotaInfo.value?.available ?? 0, need: 1 })
-      } else if (okItems.length === 0) {
-        ElMessage.warning(refundCount > 0 ? '所选月份暂无数据，配额已全部返还' : '本次查询全部失败')
+      } else if (okCount === 0) {
+        // 🔴 接口失败 ≠ 该月无数据（前者要重试，后者是业务结论）
+        const msg = emptyResultMessage({ failCount, refundCount })
+        if (failCount > 0) ElMessage.error(msg)
+        else ElMessage.warning(msg)
       } else {
         const bits = [`新取数 ${paidCount} 个圆`]
         if (cachedCount > 0) bits.push(`命中缓存 ${cachedCount} 个（不扣费）`)

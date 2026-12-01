@@ -36,8 +36,15 @@ export const ARPU_GROUPS = [
   ['150-200元', '200'], ['200-250元', '250'], ['250元以上', 'up']
 ]
 
-/** 剥外壳：兼容 JSON 字符串 / 多层 `{ apiResult }` / apiResult 裸对象 */
-function unwrap(resultData) {
+/**
+ * 剥外壳：兼容 JSON 字符串 / 多层 `{ apiResult }` / apiResult 裸对象
+ *
+ * 🔴 v1.13.437：本函数已**导出**，是全后端（甚至前端 `smartsteps1001.js` 同口径）
+ *   剥壳的唯一语义基准。`unicomSummaryValues.js`（履历/导出 343 列）原来自写单层剥壳，
+ *   双层落库时整个 1001 区取空 —— 现已改为 import 本函数。
+ *   改剥壳层数只改这里，⛔ 别在消费方再写一份。
+ */
+export function unwrapApiResult(resultData) {
   let api = resultData
   if (typeof api === 'string') {
     try { api = JSON.parse(api) } catch { return null }
@@ -132,7 +139,7 @@ function seriesByPrefix(dict, prefix, groups) {
  * }}
  */
 export function parsePopulation1001(resultData) {
-  const api = unwrap(resultData)
+  const api = unwrapApiResult(resultData)
   const d = dict1001(api)
   if (!d) return null
   const n = (name) => pick(d, name)

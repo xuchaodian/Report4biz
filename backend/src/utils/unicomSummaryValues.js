@@ -16,13 +16,18 @@
  * - 1007 元素无 popu_type、直接含 reach1~5（export_excel.py 的 popu_type==0 判断漏配 → 已去）
  * - income/car/house 三主题打包在 code=1015 → 分别挂成品区 1014/1015/1016（与模板行 code 对齐）
  */
+import { unwrapApiResult } from './unicomPopulation.js'
+
 export function buildSummaryValues(resultDataJson) {
   let api = resultDataJson
   if (typeof resultDataJson === 'string') {
     try { api = JSON.parse(resultDataJson) } catch { api = {} }
   }
-  api = api || {}
-  const src = (api.apiResult && typeof api.apiResult === 'object') ? api.apiResult : api
+  // 🔴 v1.13.437：剥壳统一走 `unicomPopulation.js::unwrapApiResult`（**多层**）。
+  //   原实现单层 `api.apiResult` ⇒ 双层落库时 `src` 还是那个壳，`src['1001']` 取不到
+  //   ⇒ 履历汇总列 / 导出 343 列整块空白，而立项报告（三层剥壳）照样出数。
+  //   `reportRows`（导入记录）在外层，剥壳后按需再从 resultDataJson 取。
+  const src = unwrapApiResult(api) || {}
   const out = {}
   const seg = (code) => (out[code] = out[code] || {})
   const num = (v) => (typeof v === 'number' ? v : (v === null || v === undefined || v === '' ? null : Number(v)))

@@ -13,6 +13,7 @@
  * ⚠️ 纯函数（不碰组件状态），返回 HTML 字符串；调用方负责 sanitizeHtml。
  */
 import { FIELD_LABELS } from '../views/field_labels.js'
+import { unwrapApiResult } from './smartsteps1001.js'
 import {
   splitReportBlocks, groupRowsByCode, shortBlockTitle, cleanGroupTitle, buildCompatMap
 } from './reportRows.js'
@@ -863,10 +864,10 @@ const formatResultData = (data) => {
   if (!data) return '<p>暂无数据</p>'
   
   // 如果 data 是字符串，尝试解析
-  let apiResult = data
+  let root = data
   if (typeof data === 'string') {
     try {
-      apiResult = JSON.parse(data)
+      root = JSON.parse(data)
     } catch (e) {
       console.error('JSON解析失败:', e)
       return '<p>暂无数据</p>'
@@ -875,10 +876,11 @@ const formatResultData = (data) => {
   
   // 如果 data 是 { apiResult: {...} } 格式
   // v1.13.427：导入记录多带一份报表原生长表（reportRows）⇒ 先取出来，走中文渲染
-  const reportRows = Array.isArray(apiResult?.reportRows) ? apiResult.reportRows : null
-  if (apiResult && apiResult.apiResult) {
-    apiResult = apiResult.apiResult
-  }
+  const reportRows = Array.isArray(root?.reportRows) ? root.reportRows : null
+  // 🔴 v1.13.437：剥壳统一走 `smartsteps1001.js::unwrapApiResult`（**多层**）。
+  //   原实现单层剥壳 ⇒ 双层 `{apiResult:{apiResult:{…}}}` 时整块渲染成「暂无数据」，
+  //   而立项报告（后端三层剥壳）照样出数 ⇒ 同一笔付费数据两个页面两种结论。
+  const apiResult = unwrapApiResult(root)
   if (reportRows && reportRows.length) return formatReportRows(reportRows, apiResult)
   
   if (!apiResult || typeof apiResult !== 'object') return '<p>暂无数据</p>'
