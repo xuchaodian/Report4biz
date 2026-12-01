@@ -214,9 +214,16 @@ export function buildCircleWkt(lng, lat, radius) {
 export { checkIfDataIsEmpty }
 
 /**
- * 获取Token
+ * 获取Token（诊断用）
+ *
+ * 🔴 v1.13.438：**必须登录**。原先无鉴权 ⇒ 任何人 `curl /api/smartsteps/token`
+ *   就能拿到真实联通 token，再直接拿去调上游 —— 等于把我们的付费额度公开出去。
+ *   本项目**没有任何调用方**（前端/脚本都不用它），加 authenticate 零影响；
+ *   留着是为了接正式 Key 时手动验通（`curl -H "Authorization: Bearer …"`）。
+ *   ⛔ 不要把 token 打印进日志（本文件另有 `console.log('获取到Token:', …slice(0,20))`，
+ *      只截前 20 字符，可接受；⛔ 别整串打）。
  */
-router.get('/token', async (req, res) => {
+router.get('/token', authenticate, async (req, res) => {
   try {
     const token = await getAuthorization()
     res.json({ token, cached: tokenCache.has('smartsteps_token') })

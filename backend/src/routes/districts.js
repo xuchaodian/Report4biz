@@ -7,6 +7,7 @@ import { checkQuota, buildGateError } from '../utils/quotaGate.js'
 import { getGeoObject } from '../models/geoStore.js'
 import { normalizeDistrictProps, dstr } from '../utils/districtProps.js'
 import { parsePopulation1001 } from '../utils/unicomPopulation.js'
+import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
 import { readableUserIds } from '../utils/visibleScope.js'
 // v1.13.297：几何判定抽到 utils/geoPoint.js（门店体检落圈要同一套算法，⛔ 不许复制第二份射线法）
 import { pointInFeature, geometryBBox } from '../utils/geoPoint.js'
@@ -280,6 +281,26 @@ router.post('/refresh', authenticate, async (req, res) => {
     } catch (e) {
       console.error('[Districts] 联通多边形人口查询失败:', e)
       return res.status(502).json({ success: false, message: '人口数据服务暂不可用，请稍后重试' })
+    }
+
+    // 🔴 v1.13.438：**扣费前必须先判空** —— 本端点原先是 4 个扣减点里唯一没有这道检查的
+    //   （`/query`、`/population`、`resale` 都走 checkIfDataIsEmpty）。
+    //   `queryUnicomPolygon` 只在上游「code≠200 或 data 为空对象」时抛错，
+    //   而「code=200 + 1001 字段全 0」是**合法返回**（该商圈该月确实没人）⇒ 旧实现照扣 1 次。
+    //   双重伤害：① 白扣配额；② 把空数据写进 district_cache ⇒ 之后命中缓存返回
+    //   「联通人口 0」，且只要不换月份就**永远不会重新取数**。
+    //   方向性与 unicomEmpty.js 一致：拿不准就往「无数据」判（宁可少收一次，不可白扣）。
+    if (checkIfDataIsEmpty(result)) {
+      console.log(`[Districts] ${city}/${name} ${cityMonth} 上游无数据 ⇒ 不扣配额、不写缓存`)
+      return res.json({
+        success: true,
+        fromCache: false,
+        quotaUsed: 0,
+        dataMonth: cityMonth,
+        totalPopulation: 0,
+        population: null,
+        message: '该商圈所选月份暂无人口数据，本次未消耗配额'
+      })
     }
 
     // 4. 扣配额 + 缓存（同事务，杜绝"扣了配额没缓存 / 有缓存没扣"不一致，v1.13.106）
