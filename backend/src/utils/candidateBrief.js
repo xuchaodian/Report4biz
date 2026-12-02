@@ -484,6 +484,11 @@ export function buildBriefModel(input = {}) {
     nearestName: String(own.nearestName || ''),
     nearestCode: String(own.nearestCode || ''),
     withinR: Number(own.withinR) || 0,
+    // v1.13.448：**当前档位半径内**的同品牌门店数（只给「多半径对比」那一行用）。
+    // 🔴 与 `withinR` 是两件事：`withinR` 永远按 2km 算、喂给 `buildVerdict` 的 hold 判定；
+    //    这里是「用户当前选的那一档有多大就有多少家」，跟着对比表的列走。
+    //    ⛔ 别合并成一个字段 —— 合并 = hold 结论随半径漂移。
+    inRadius: Number.isFinite(Number(own.inRadius)) ? Number(own.inRadius) : 0,
     saturated: false
   }
   ownOut.nearestText = ownOut.nearestM === null ? '' : `${ownOut.nearestM} m`
@@ -619,6 +624,7 @@ export function buildCompareRow(m = {}, purchasedRadii = []) {
   const radiusM = Number(m.point?.radius) || 0
   const pop = m.population || {}
   const comp = m.competition || {}
+  const own = m.own || {}
   const have = (Array.isArray(purchasedRadii) ? purchasedRadii : [])
     .map(Number)
     .filter((n) => Number.isFinite(n) && n > 0)
@@ -635,6 +641,19 @@ export function buildCompareRow(m = {}, purchasedRadii = []) {
     competition: {
       count: Number.isFinite(comp.count) ? comp.count : null,
       level: comp.level ? { key: comp.level.key, label: comp.level.label } : null
+    },
+    /**
+     * 半径内自家门店（v1.13.448）——业主 2026-12-02：「在多半径对比里列出来更直观」。
+     *
+     * ⚠️ 它**不参与** `verdict`：判定结论按铁律只看「同品牌 2km 内 ≥2 家」（`own.withinR`），
+     *    不随对比档位变。两者并列展示时前端必须写明这一点，否则会出现
+     *    「3km 那列 3 家、1km 那列 0 家，结论却一样」的观感矛盾。
+     * `hasBrand=false`（点位没填品牌）⇒ 这里数的是**全部自有门店**，
+     *    与第三节标题「自有门店（全部品牌 · 已开业）」同一口径。
+     */
+    own: {
+      hasBrand: !!own.hasBrand,
+      count: Number.isFinite(Number(own.inRadius)) ? Number(own.inRadius) : null
     },
     verdict: m.verdict ? { level: m.verdict.level, title: m.verdict.title } : null,
     // ⚠️ v1.13.407 删掉了 `unicom`（原「这一档在联通能不能原样取」）：

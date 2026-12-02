@@ -210,6 +210,17 @@
                 </td>
               </tr>
               <tr>
+                <!-- v1.13.448（业主 2026-12-02）：多半径对比里直接看各档圆内自家门店数。
+                     ⚠️ 它**不进**「判定结论」：结论按铁律只看同品牌 2km 内 ≥2 家（`own.withinR`），
+                        不随档位变；口径说明写在下面脚注那一句里，否则「3km 有 3 家、1km 有 0 家、
+                        结论却一样」会被当成算错。 -->
+                <th scope="row">半径内自有</th>
+                <td v-for="r in compareRows" :key="r.radiusM" :class="{ 'is-main': r.isMain }">
+                  <template v-if="r.own && r.own.count !== null">{{ r.own.count }} 家</template>
+                  <span v-else class="bf-cmp-na">—</span>
+                </td>
+              </tr>
+              <tr>
                 <th scope="row">判定结论</th>
                 <td v-for="r in compareRows" :key="r.radiusM" :class="{ 'is-main': r.isMain }">
                   <span v-if="r.verdict" class="bf-cmp-tag" :class="'is-' + r.verdict.level">
@@ -244,6 +255,7 @@
           <p class="bf-cmp-foot">
             同一圆心各档的免费估算，用来看该按哪个圆向联通取数。
             人口按圆内网格加权，圆超出本市网格范围的部分不计（该档人口会偏低）。
+            「自有」＝同品牌门店（未填品牌时为全部自有），判定结论里的饱和固定按 2km、不随档位变。
             数据来自站内本地 1km 网格 + 竞品库，本次分析 0 消耗。
           </p>
         </div>
@@ -801,7 +813,7 @@ onMounted(load)
   font-size: 12.5px; table-layout: fixed;
 }
 .bf-cmp-t th, .bf-cmp-t td {
-  border-bottom: 1px solid #e6e8eb; padding: 7px 8px;
+  border-bottom: 1px solid #e6e8eb; padding: 5px 8px;
   text-align: left; vertical-align: middle; word-break: break-word;
 }
 .bf-cmp-t thead th { border-bottom: 1px solid #c9ced6; padding-bottom: 5px; }

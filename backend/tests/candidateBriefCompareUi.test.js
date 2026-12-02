@@ -197,3 +197,44 @@ describe('成本口径归位（v1.13.406 · 脚注不谈钱）', () => {
     expect(src).not.toContain('互不替代')
   })
 })
+
+/**
+ * 半径内自有门店（v1.13.448）—— 业主 2026-12-02 要求在多半径对比里直接看到。
+ *
+ * 🔴 这一批真正危险的不是功能，是**纸面高度**：
+ *    表格 +1 行在 padding 7px 时是 +32px，而 407 实测纸面已 1477px、
+ *    一页上限 1496px（285mm ÷ 72% 可读下限）⇒ 顶出去就变成「正文一张 + 白纸尾巴」。
+ *    实测结论：**padding 7→5 时整块净 +6px**（chrome headless 量 offsetHeight：
+ *    5 行 padding7=262 → 6 行 padding5=268），脚注 140 字仍是 2 行 39px。
+ *    ⛔ 改回 7px 或再加表格行之前，先重新量一次。
+ */
+describe('半径内自有门店（v1.13.448）', () => {
+  const CMP_CELL_CSS = (() => {
+    const at = CSS.indexOf('.bf-cmp-t th, .bf-cmp-t td')
+    if (at < 0) return ''
+    const end = CSS.indexOf('}', at)
+    return end > at ? CSS.slice(at, end) : ''
+  })()
+
+  it('切片自检（空串会让下面几条假绿）', () => {
+    expect(CMP_CELL_CSS.length).toBeGreaterThan(40)
+    expect(CMP_CELL_CSS).toContain('border-bottom')
+  })
+
+  it('🔴 对比表有「半径内自有」行，值只读 r.own.count（⛔ 前端自己数门店）', () => {
+    expect(TPL).toContain('半径内自有')
+    expect(TPL).toContain('r.own.count')
+    // 前端不许自己按半径数自有门店（那会和后端的 sameBrandEffectiveCount 分叉）
+    expect(TPL).not.toMatch(/sameBrandEffectiveCount|countWithin\(/)
+  })
+
+  it('🔴 单元格 padding 必须是 5px（7px 会把纸面顶到 ~1507px，PDF 多一张白纸）', () => {
+    expect(CMP_CELL_CSS).toContain('padding: 5px 8px')
+    expect(CSS).not.toContain('padding: 7px 8px')
+  })
+
+  it('口径说明写在脚注里（⛔ 另起段落：独立 <p> 要多占 39px，纸面会超）', () => {
+    expect(TPL).toContain('同品牌门店（未填品牌时为全部自有）')
+    expect(TPL).not.toContain('bf-cmp-own-note')
+  })
+})

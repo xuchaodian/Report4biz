@@ -729,7 +729,15 @@ router.get('/brief', authenticate, (req, res) => {
           nearestM: near ? Math.round(near.m) : null,
           nearestName: str(near?.store?.name),
           nearestCode: str(near?.store?.store_code),
+          // ⛔⛔ `withinR` 恒按 **2km**（SATURATION_DEFAULT.radiusM）算，不许改成按 `r`：
+          //   它是 `buildVerdict` 里 hold 的唯一依据（「同品牌 2km 内 ≥2 家 ⇒ 先别急着深入」）。
+          //   跟着对比档位变，会让同一个点位在不同半径下拿到不同「结论」，同一点位的结论
+          //   取决于用户当前选了哪一档 —— 那不叫对比，那叫自相矛盾。
           withinR,
+          // v1.13.448：**当前这一档半径内**的同品牌门店数（只给「多半径对比」用）。
+          //   与 `withinR` 同一个 `sameBrandEffectiveCount`（同址双店型合并计 1 家），
+          //   ⛔ 别在这里另写一套「按距离数点」—— 两处口径一旦分叉，表里和第三节对不上。
+          inRadius: ownPool.length ? sameBrandEffectiveCount(ownIndex, point.lng, point.lat, r) : 0,
           radiusM: SATURATION_DEFAULT.radiusM,
           maxOwn: SATURATION_DEFAULT.maxOwn
         },

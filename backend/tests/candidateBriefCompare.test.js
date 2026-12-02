@@ -399,3 +399,56 @@ describe('E. 边界：未评 / 已购 / 0 消耗', () => {
     expect(r.raw).not.toMatch(/NaN|Infinity/)
   })
 })
+
+/**
+ * F. 半径内自有门店（v1.13.448）
+ *
+ * 业主 2026-12-02：「多半径对比里能不能也列出半径内自家门店（同品牌）？
+ * 虽然下面『三、自有门店』也有，但在对比表里看更直观。」
+ *
+ * 🔴 这一行最容易犯的错是**把它接到 `own.withinR` 上**（那是固定 2km、喂给
+ *    `buildVerdict` 的 hold 判定）。接了之后，同一个点位在不同半径下会拿到不同「结论」，
+ *    判定就不再是「按 2km 看有没有内耗」，而是「看你此刻选了哪一档」。
+ * ⛔ 所以两个字段必须同时存在且互不影响：`withinR`（2km，判定用）／`inRadius`（当前档，展示用）。
+ */
+describe('F. 半径内自有门店（v1.13.448）', () => {
+  const mkOpen = (brand, km) => {
+    getDb().prepare(
+      `INSERT INTO markers (user_id, store_code, name, brand, store_type, city, district, address,
+                            latitude, longitude, store_status, merged_into)
+       VALUES (?, NULL, ?, ?, '已开业', ?, '测试区', '测试路', ?, ?, '', NULL)`
+    ).run(userId, `${brand}-${km}km店`, brand, CITY, PT.lat + km * DEG_1KM, PT.lng)
+  }
+
+  it('B 组：缺 own ⇒ count 是 null（⛔ 兜成 0）；inRadius=0 ⇒ count 是 0（0 家是有效值）', () => {
+    const noOwn = buildCompareRow({ point: { radius: 1000 }, population: {}, competition: {} }, [])
+    expect(noOwn.own.count).toBe(null)
+    expect(noOwn.own.hasBrand).toBe(false)
+
+    const zero = buildCompareRow(
+      { point: { radius: 1000 }, population: {}, competition: {}, own: { hasBrand: true, withinR: 2, inRadius: 0 } },
+      []
+    )
+    expect(zero.own.count).toBe(0)
+    expect(zero.own.hasBrand).toBe(true)
+  })
+
+  it('🔴 各档按档位算，且 brief.own.withinR 仍固定按 2km（判定不被主半径污染）', async () => {
+    seedGrid()
+    const mid = insertCandidateMarker({ brand: '食其家' })  // 候选点位：store_type=重点候选，不计入自有
+    mkOpen('食其家', 0.6)   // 2km 内
+    mkOpen('食其家', 2.4)   // 2km 外、3km 内
+
+    const r = await call('GET', `/api/candidates/brief?markerId=${mid}&radius=3000`)
+    expect(r.status, r.raw).toBe(200)
+
+    const byR = Object.fromEntries(r.body.compare.rows.map((x) => [x.radiusM, x.own.count]))
+    expect(byR[1000], '1km 内只有 0.6km 那家').toBe(1)
+    expect(byR[3000], '3km 内两家都在').toBe(2)
+    expect(byR[5000]).toBe(2)
+
+    // 🔴 同一个响应里：判定侧仍只数 2km 内的 1 家，展示侧 3km 列是 2 家 —— 两者不同才是对的
+    expect(r.body.brief.own.withinR).toBe(1)
+    expect(r.body.compare.rows.find((x) => x.isMain).radiusM).toBe(3000)
+  })
+})
