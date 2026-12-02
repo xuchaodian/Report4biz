@@ -389,6 +389,41 @@ const calculatePotential = {
   }
 }
 
+// ===== 功能导航（v1.13.443）=====
+// 单一工具覆盖 9 项「系统已开发、但提示词里没提」的功能入口。
+// ⚠️ 抽成一个工具而不是 9 个：工具定义整段每次调用都要随 prompt 计费，9 个会把成本翻几倍。
+// 🔴 admin 功能（智能选址）照列，但前端只用真实 router 跳转，权限交给既有路由守卫 —— AI 不绕过门禁。
+export const NAVIGATE_FEATURE_PATHS = Object.freeze({
+  '门店体检': '/store-checkup',
+  '候选点位': '/candidates',
+  '智能选址': '/site-select',
+  '城市洞察': '/market-map',
+  '商圈洞察': '/district-insight',
+  '销售预测': '/sales-forecast',
+  '品牌管理': '/brands',
+  '基础数据': '/shapefiles',
+  '数据同步': '/data-sync'
+})
+
+const navigateToFeature = {
+  type: 'function',
+  function: {
+    name: 'navigate_to_feature',
+    description: '打开系统的功能页面（只做导航，不查数据、不扣配额）。用户说「打开XX」「带我去XX」「XX在哪」且明确是让我带路时用。可选：门店体检、候选点位、智能选址、城市洞察、商圈洞察、销售预测、品牌管理、基础数据、数据同步。',
+    parameters: {
+      type: 'object',
+      required: ['feature'],
+      properties: {
+        feature: {
+          type: 'string',
+          enum: Object.keys(NAVIGATE_FEATURE_PATHS),
+          description: '要打开的页面名称，必须从枚举里选'
+        }
+      }
+    }
+  }
+}
+
 // ===== 汇总导出 =====
 
 /**
@@ -419,7 +454,8 @@ export const tools = [
   queryCityData,
   queryMallTenants,
   compareMallTenants,
-  calculatePotential
+  calculatePotential,
+  navigateToFeature
 ]
 
 /**

@@ -206,6 +206,7 @@ router.post('/chat', authenticate, async (req, res) => {
 - 商场餐饮商户：query_mall_tenants（用户提到商场商户、餐厅时调用）
 - 商场商户对比：compare_mall_tenants（用户提到商场商户对比时调用）
 - 开店余地分析：calculate_potential（用户提到开店余地时调用）
+- 打开功能页：navigate_to_feature（用户明确说「打开XX」「带我去XX」且是在问入口时调用；只导航、不扣配额。可选页面见工具枚举。⛔ 用户只是问「XX在哪/怎么用」时，优先按操作指引回答，不要一上来就跳走）
 
 当前用户数据概览：
 ${context ? JSON.stringify(context, null, 2) : '暂无'}

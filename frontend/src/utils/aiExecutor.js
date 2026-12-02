@@ -1,5 +1,23 @@
 import { authHeaders } from './authHeaders.js'
 
+/**
+ * v1.13.443：AI「打开功能页」白名单。
+ * ⚠️ 与 backend/src/ai/tools.js 的 NAVIGATE_FEATURE_PATHS 必须逐项一致 ——
+ *    由 backend/tests/aiNavigationGuard.test.js 钉住，⛔ 不要只改其中一边。
+ * 🔴 只做路由跳转；admin 权限交给 router.meta.requiresAdmin 守卫，AI 不绕过门禁。
+ */
+export const NAVIGATE_FEATURE_PATHS = Object.freeze({
+  '门店体检': '/store-checkup',
+  '候选点位': '/candidates',
+  '智能选址': '/site-select',
+  '城市洞察': '/market-map',
+  '商圈洞察': '/district-insight',
+  '销售预测': '/sales-forecast',
+  '品牌管理': '/brands',
+  '基础数据': '/shapefiles',
+  '数据同步': '/data-sync'
+})
+
 // POI搜索接口（后端代理）
 // ⚠️ v1.13.290：`/api/poi/*` 整组已挂 authenticate ⇒ 这里必须带 token，否则 401
 async function callPoiApi(endpoint, params) {
@@ -563,6 +581,20 @@ export async function executeTool(name, args, ctx) {
       return { success: true, message: parts.join('\n') }
     }
 
+    // ===== v1.13.443：打开功能页（只导航，不查数据、不扣配额）=====
+    case 'navigate_to_feature': {
+      const path = NAVIGATE_FEATURE_PATHS[args.feature]
+      if (!path) {
+        return { success: false, message: `未知页面：${args.feature || '(空)'}` }
+      }
+      // 🔴 用 MapView 传入的真实 router；⛔ 不要走那类没人注册的 window 全局假钩子
+      if (typeof ctx.router?.push !== 'function') {
+        return { success: false, message: '当前环境无法跳转页面，请稍后再试' }
+      }
+      ctx.router.push(path)
+      return { success: true, message: `已打开「${args.feature}」页面` }
+    }
+
     default:
       return { success: false, message: `未知工具：${name}` }
   }
@@ -685,6 +717,9 @@ export function getActionDescription(name, args) {
     }
     case 'generate_report': {
       return '生成业务简报'
+    }
+    case 'navigate_to_feature': {
+      return `打开功能页：${args.feature || '(未指定)'}`
     }
     default:
       return name

@@ -160,19 +160,18 @@ describe('C. 🔴 反例：真指令与无关问题**绝不能**命中（误伤�
     '怎么在购物中心里添加门店',
     '怎么导入竞品门店',
     '怎么上传竞品数据',
-    '怎么做销售预测',
-    '怎么查看销售预测',
+    // v1.13.443：「怎么做/怎么查看销售预测」已有专属 sales-forecast 条目，移到 K 组正例。
     // 其它模块（不该被任一新条目抢答）
     '怎么查看门店排名',
     '怎么使用相似店',
-    '怎么设置品牌图标',
+    // v1.13.443：「怎么设置品牌图标」已有专属 brand-icons 条目，移到下方 K 组正例。
     '怎么购买门店',
     '怎么删除门店',
     '怎么导出竞品数据',
     '怎么导出shp矢量文件',
-    // 2026-11-11：立项报告 / 候选点位 ≠ 购买履历导出，含「生成」+「报告」也不能被抢答
-    '怎么生成立项报告',
-    '立项报告怎么生成',
+    // 2026-11-11：立项报告 / 候选点位 ≠ 购买履历导出。
+    // v1.13.443：前两条已有专属 candidates 条目（命中正确条目，移到 K 组正例）；
+    //   含「导出/PDF」的这两条仍必须放行给 AI —— 那是「导出候选报表」动作，不是问入口。
     '如何生成立项报告PDF',
     '怎么导出候选点位报表'
   ]
@@ -337,11 +336,80 @@ describe('F. 返回结构完整性（前端模板依赖这些字段）', () => {
 
   it('listFaqs() 供快捷问句使用，且生成的问题自身能命中', () => {
     const list = listFaqs()
-    expect(list.length).toBeGreaterThanOrEqual(6)
+    expect(list.length).toBeGreaterThanOrEqual(15)
     for (const item of list) {
       expect(matchFaq(item.question)?.id, `「${item.question}」应命中 ${item.id}`).toBe(item.id)
     }
     // 问句不重复
     expect(new Set(list.map(i => i.question)).size).toBe(list.length)
+  })
+})
+
+/** v1.13.443（2026-12-02）：9 项决策类功能的入口指引。
+ *  背景：AI 助手提示词 + 20 工具只覆盖「地图操作 + 数据查询」，门店体检 / 候选点位 /
+ *  智能选址 / 城市洞察 / 商圈洞察 / 销售预测 / 品牌图标 / 基础数据 / 数据同步 全无提及。
+ *  补静态 FAQ（零 token、零幻觉），判据仍是疑问形态 + topic 分组 + 排除词。
+ */
+describe('K. v1.13.443 新增 9 项功能指引（正例）', () => {
+  const cases = {
+    'store-checkup': ['怎么给门店做体检', '门店信号灯在哪看', '如何查同品牌蚕食', '门店健康度怎么看'],
+    'candidates': ['候选点位在哪看', '怎么生成立项报告', '立项报告怎么生成', '候选门店怎么推进阶段'],
+    'site-select': ['智能选址入口在哪', '智能选址怎么用', '怎么打开自动选址'],
+    'city-insight': ['城市洞察在哪看', '城市宏观数据在哪里', '怎么打开城市看板'],
+    'district-insight': ['商圈洞察在哪看', '商圈评分在哪里', '怎么打开商圈分析'],
+    'sales-forecast': ['销售预测在哪看', '怎么做销售预测', '怎么查看销售预测', '回本测算在哪'],
+    'brand-icons': ['设置图标在哪', '怎么设置品牌图标', '品牌图标怎么改'],
+    'base-data': ['基础数据在哪上传', '人口网格怎么上传', '怎么管理商圈图层', 'shapefile在哪上传'],
+    'data-sync': ['数据同步在哪', '怎么从集团同步数据', '子公司怎么完成知情确认']
+  }
+  for (const [id, questions] of Object.entries(cases)) {
+    for (const q of questions) {
+      it(`命中 ${id}：${q}`, () => {
+        const r = matchFaq(q)
+        expect(r, `「${q}」应命中`).toBeTruthy()
+        expect(r.id, `「${q}」不该被 ${r.id} 抢答`).toBe(id)
+      })
+    }
+  }
+
+  it('🔴 新增条目的路径必须与真实源码一致（防第二次幻觉）', () => {
+    const get = (q) => {
+      const r = matchFaq(q)
+      return [r.title, ...r.steps, r.note].join(' ')
+    }
+    // DataView.vue:34「门店体检」独立按钮 + 体检页「重新计算」「分析品牌」
+    const check = get('怎么给门店做体检')
+    expect(check).toContain('我的门店'); expect(check).toContain('门店体检'); expect(check).toContain('重新计算')
+    // CandidateView.vue: 重点候选/一般候选 + 标状态 / 推进记录 / 立项报告
+    const cand = get('候选点位在哪看')
+    expect(cand).toContain('候选点位'); expect(cand).toContain('重点候选'); expect(cand).toContain('立项报告')
+    // SiteSelectView.vue: 仅管理员 + 付费确认前明示
+    const site = get('智能选址入口在哪')
+    expect(site).toContain('智能选址'); expect(site).toContain('管理员'); expect(site).toContain('配额')
+    // MainLayout.vue:75-113 选址工作台下拉里的城市/商圈洞察 + 销售预测 VIP
+    expect(get('城市洞察在哪看')).toContain('选址工作台')
+    expect(get('商圈洞察在哪看')).toContain('数据口径')
+    expect(get('销售预测在哪看')).toContain('VIP')
+    // MainLayout.vue:155 个人下拉「设置图标」；个人中心是「公司 Logo」，两者不能混
+    const icons = get('设置图标在哪')
+    expect(icons).toContain('设置图标'); expect(icons).toContain('公司 Logo')
+    // ShapefileView.vue: 拖拽 ZIP + 四页签；WGS84→GCJ-02
+    const base = get('基础数据在哪上传')
+    expect(base).toContain('ZIP'); expect(base).toContain('WGS84'); expect(base).toContain('城市数据')
+    // DataSyncView.vue + MainLayout.vue:180 仅集团成员可见、知情确认不可代签
+    const sync = get('数据同步在哪')
+    expect(sync).toContain('知情确认'); expect(sync).toContain('从集团同步')
+  })
+
+  it('🔴 新条目不得互相抢答（每组只回自己那条）', () => {
+    // 「免费门店体检」是官网链路，不应命中登录后的 store-checkup
+    expect(matchFaq('怎么做免费门店体检')).toBeNull()
+    // 「导入竞品数据」是数据动作，不是基础数据图层上传
+    expect(matchFaq('怎么导入竞品数据')).toBeNull()
+    // 「上传公司Logo」归个人中心，不是品牌图标
+    expect(matchFaq('怎么上传公司logo')?.id).toBe('account-settings')
+    // 「城市数据怎么看」命中城市洞察看板是合理的；但基础数据页签的问法必须归 base-data
+    expect(matchFaq('城市数据怎么看')?.id).toBe('city-insight')
+    expect(matchFaq('基础数据里的城市数据页签在哪')?.id).toBe('base-data')
   })
 })

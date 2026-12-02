@@ -72,3 +72,5 @@ homepage/_pairs.tsv
 homepage/_unique_zh.json
 homepage/i18n_keys.py
 dist.new*/
+# v1.13.448：dist.new443 已存在旧产物，改用 dist.v1443 作新构建出口（同样不入库）
+dist.v*/

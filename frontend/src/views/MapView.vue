@@ -10752,6 +10752,7 @@ const handleAiExecute = async (toolCall) => {
   try {
     const result = await executeTool(toolCall.name, toolCall.args, {
       map,
+      router, // v1.13.443：navigate_to_feature 用真实 router 跳转，⛔ 不靠 window.__navigateToData 假钩子
       markerStore, competitorStore, brandStoreStore, shoppingCenterStore,
       showCompetitorLayer, showBrandStoreLayer, showShoppingCenterLayer, showBusinessLayer,
       showHeatmap, showCluster,
