@@ -18,6 +18,14 @@ export const NAVIGATE_FEATURE_PATHS = Object.freeze({
   '数据同步': '/data-sync'
 })
 
+/**
+ * v1.13.449：AI 助手从地图页跳「数据管理」的真实路由。
+ * 🔴 compare_stores / store_ranking 原来调的是全库无人注册的 window 导航假钩子 —— 假动作；
+ *    现在统一走 MapView 传入的 ctx.router.push(DATA_VIEW_PATH)，
+ *    DataView.onMounted 消费 __pendingCompareStores / __pendingStoreRanking 并打开对应弹窗。
+ */
+const DATA_VIEW_PATH = '/data'
+
 // POI搜索接口（后端代理）
 // ⚠️ v1.13.290：`/api/poi/*` 整组已挂 authenticate ⇒ 这里必须带 token，否则 401
 async function callPoiApi(endpoint, params) {
@@ -492,35 +500,33 @@ export async function executeTool(name, args, ctx) {
         }
       }
 
-      // 将匹配的门店ID存入全局变量，然后跳转到数据管理页面
-      const storeIds = matchedStores.map(s => s.id)
-      if (typeof window.__pendingStoreCompare === 'function') {
-        window.__pendingStoreCompare(storeIds, radius)
-      } else {
-        // 如果没有全局函数，通过路由跳转传递
-        window.__pendingCompareStores = { storeIds, radius }
-        // 使用router导航 - 通过window暴露
-        if (typeof window.__navigateToData === 'function') {
-          window.__navigateToData()
-        }
+      // v1.13.449：⛔ 原来先找同样没人注册的 window 回调、再调那个 window 导航假钩子
+      //   ＝纯假动作，弹窗永远打不开。
+      //   真实链路：写 pending → 用 MapView 传入的真实 router 跳 /data →
+      //   DataView.onMounted 读 __pendingCompareStores 并打开对比弹窗。
+      // 🔴 先判 router 再写 pending，跳不了就不留脏状态。
+      if (typeof ctx.router?.push !== 'function') {
+        return { success: false, message: '当前环境无法跳转页面，请稍后再试' }
       }
-
+      window.__pendingCompareStores = { storeIds: matchedStores.map(s => s.id), radius }
+      ctx.router.push(DATA_VIEW_PATH)
       return {
         success: true,
-        message: `已准备好 ${matchedStores.length} 家门店：${matchedStores.map(s => s.name).join('、')}。正在前往数据管理页面...`
+        message: `已打开数据管理页，正在对比 ${matchedStores.length} 家门店：${matchedStores.map(s => s.name).join('、')}`
       }
     }
 
     // ===== 门店排名 =====
     case 'store_ranking': {
       const { radius = 2 } = args
-      window.__pendingStoreRanking = { radius }
-      if (typeof window.__navigateToData === 'function') {
-        window.__navigateToData()
+      if (typeof ctx.router?.push !== 'function') {
+        return { success: false, message: '当前环境无法跳转页面，请稍后再试' }
       }
+      window.__pendingStoreRanking = { radius }
+      ctx.router.push(DATA_VIEW_PATH)
       return {
         success: true,
-        message: `正在前往数据管理页面查看门店排名（半径 ${radius} 公里）...`
+        message: `已打开数据管理页，正在查看门店排名（半径 ${radius} 公里）`
       }
     }
 
