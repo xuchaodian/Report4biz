@@ -74,8 +74,10 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
     // 保护使用（禁用非 admin 选项 + 提示）。后端 PUT 的校验才是权威，两处口径必须一致。
     const adminCount = db.prepare(`SELECT COUNT(*) AS c FROM users WHERE role = 'admin'`).get()?.c || 0
 
-    // 计算已分配的配额总和（不包括管理员）
-    const allocatedResult = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users WHERE role != 'admin'`).get()
+    // 计算已分配的配额总和（v1.13.446 起**含 admin**）
+    // **admin 也计入已分配** —— 闸门不再对 admin 例外，它手里的额度是真实占用的池。
+    //   仍排除 admin 会让「可用 = 总配额 − 已分配」虚高，进而允许超额分配。
+    const allocatedResult = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users`).get()
     const allocatedQuota = allocatedResult?.total || 0
 
     // 获取初始总配额与权威剩余配额（v1.13.103 B2：直接读 remaining_quota 列——
@@ -129,8 +131,10 @@ router.put('/quota', authenticate, requireAdmin, (req, res) => {
     const currentInitial = currentQuota?.initial_quota || 0
     const currentRemaining = currentQuota?.remaining_quota || 0
 
-    // 计算已分配的配额总和（不包括管理员）
-    const allocatedResult = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users WHERE role != 'admin'`).get()
+    // 计算已分配的配额总和（v1.13.446 起**含 admin**）
+    // **admin 也计入已分配** —— 闸门不再对 admin 例外，它手里的额度是真实占用的池。
+    //   仍排除 admin 会让「可用 = 总配额 − 已分配」虚高，进而允许超额分配。
+    const allocatedResult = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users`).get()
     const allocatedQuota = allocatedResult?.total || 0
 
     // 计算新的 remaining_quota
@@ -650,7 +654,9 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
     }
 
     // 返回更新后的配额信息（含 API 页占用与全池口径，前端整体赋值需全字段）
-    const allocatedResult = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users WHERE role != 'admin'`).get()
+    // v1.13.446：**admin 也计入已分配** —— 闸门不再对 admin 例外，它手里的额度是真实占用的池。
+    //   仍排除 admin 会让「可用 = 总配额 − 已分配」虚高，进而允许超额分配。
+    const allocatedResult = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users`).get()
     const allocatedQuota = allocatedResult?.total || 0
     const quotaRecord = db.prepare(`SELECT initial_quota, remaining_quota FROM admin_quota WHERE id = 1`).get()
     const initialQuota = quotaRecord?.initial_quota || 0

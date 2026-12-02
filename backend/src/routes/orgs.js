@@ -427,14 +427,15 @@ router.get('/quota/overview', authenticate, requireAdmin, (req, res) => {
     const remaining = getPoolRemaining(db)
     const allocatable = getAllocatable(db)
 
-    // 一次性取全量非 admin 账号的额度与消耗（避免逐组织 N+1）
+    // 一次性取全量账号的额度与消耗（避免逐组织 N+1）
+    // v1.13.446：**含 admin** —— admin 也受额度约束，它的额度同样是"已分配"，
+    //   否则 reconcile（allocatedUsers == Σ组织 + 平台直配）会因两边口径不同而恒假。
     const acctRows = db.prepare(`
       SELECT u.id, u.username, u.company, u.role, u.quota,
              COALESCE(pu.used, 0) AS used
         FROM users u
         LEFT JOIN (SELECT user_id, SUM(quota_used) AS used FROM purchases
                     WHERE status = 'active' GROUP BY user_id) pu ON pu.user_id = u.id
-       WHERE u.role != 'admin'
     `).all() || []
     const acctById = new Map(acctRows.map(r => [r.id, r]))
 

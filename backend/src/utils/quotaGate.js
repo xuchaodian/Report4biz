@@ -7,17 +7,25 @@
 //       分配出去的数字没有任何约束力 → 需求实质上没落地。
 //
 // 本文件把散落的"只查 admin_quota"逻辑收敛为一次调用，并把
-// "成员授权额度"纳入校验。
+// "账号授权额度"纳入校验。
 //
-// ★ 兼容开关（关键决策 P8）：**仅对 org_members 中的成员启用**。
-//   非组织账号（存量 youshi / xucd 等）行为与改动前**逐字一致**，
-//   避免"历史 users.quota 远小于历史消耗"的账号突然配额耗尽。
+// ★ v1.13.446 规则变更（业主 2026-12-01 拍板）：**所有账号都不许透支**，
+//   分配多少次就只能用多少次 —— 原先「仅对 org_members 启用」的兼容开关（P8）已废止：
+//   · 非组织账号、集团总部、平台 admin 一律按 `users.quota − Σ已消耗` 卡；
+//   · 唯一例外是第三方 API Key（扣 `api_keys.balance`，另有独立余额闸门，见 resale.js）；
+//   · `org_members.quota_gate_disabled = 1` 仍是应急放行阀，但只对组织成员有意义。
+//
+//   ⚠️ 上线顺序（反过来会造成"客户当场不能购买"）：
+//     ① 先设池 `admin_quota.remaining_quota`（否则连分配都过不去，见 users.js 池校验）
+//     ② 再逐个分配 `users.quota`（admin 自己也要，因为已无例外）
+//     ③ 最后发版
+//   ⚠️ 判据仍是 `users.quota − Σ(active 的 quota_used)`，不是 `users.quota` 本身。
 //
 // ★ 顺序铁律：本闸门必须先于 P1.5 配额分配上线（§11）。
 //   否则会出现"集团分了额度、子公司照样烧全局池"的错误窗口期。
 // ============================================================================
 
-import { getPoolRemaining, getOwnQuota, isOrgMember } from './quotaPool.js'
+import { getPoolRemaining, getOwnQuota, isOrgMember, isQuotaGateDisabled } from './quotaPool.js'
 
 /**
  * 调用上游前的统一配额校验。
@@ -46,23 +54,29 @@ export function checkQuota(db, userId, need = 1, { role, isApiKey = false } = {}
     return { ok: false, reason: 'pool_exhausted', pool, need }
   }
 
-  // ② 平台 admin / 集团 owner 不走授权闸门（额度由池兜底）
-  // ③ 第三方 API Key 无用户身份（另走 api_keys.balance 双轨扣减）→ 仅池校验
-  if (role === 'admin' || isApiKey || !userId) {
+  // ② 第三方 API Key 无用户身份（另走 api_keys.balance 双轨扣减）→ 仅池校验
+  //    ⚠️ v1.13.446：`role === 'admin'` 的**放行分支已删除**，admin 也要有额度。
+  //       `role` 参数保留仅为兼容既有调用点签名，本函数不再据它放行任何账号。
+  if (isApiKey || !userId) {
     return { ok: true, pool }
   }
 
-  // ④ ★ 仅「组织成员」启用授权闸门 —— 非组织账号保持现状（兼容开关 P8）
-  if (!isOrgMember(db, userId)) {
-    return { ok: true, pool, isOrgMember: false }
+  // ③ 应急放行阀：组织成员被显式设了 quota_gate_disabled=1 ⇒ 跳过授权额度校验
+  //    （物理池已在①查过）。v1.13.446 起这是**唯一**的放行后门，不再有"非组织账号自动放行"。
+  if (isQuotaGateDisabled(db, userId)) {
+    return { ok: true, pool, gateDisabled: true }
   }
 
+  // ④ 其余所有账号一律按「授权余额」卡：org 成员、普通客户、集团总部、平台 admin 无差别
+  //    `isOrgMember` 退化为**纯展示标记**，只用于文案分流（集团成员找集团管理员，
+  //    普通账号找平台管理员），不再参与放行判断。
+  const isOrg = isOrgMember(db, userId)
   const own = getOwnQuota(db, userId)
   if (own < need) {
-    return { ok: false, reason: 'own_exhausted', own, need, pool, isOrgMember: true }
+    return { ok: false, reason: 'own_exhausted', own, need, pool, isOrgMember: isOrg }
   }
 
-  return { ok: true, own, pool, isOrgMember: true }
+  return { ok: true, own, pool, isOrgMember: isOrg }
 }
 
 /**
@@ -79,12 +93,15 @@ export function buildGateError(gate, { service = '联通人口数据', ownStatus
   // v1.13.217：**两个分支都显式给出 code** —— 前端据此分流（⛔ 不靠 message 字符串匹配）。
   //   文案口径见 workbuddy过程文件/Report4biz_联通配额采购引导设计_20261013.md §4.1
   if (gate.reason === 'own_exhausted') {
+    // v1.13.446：所有账号都不许透支 ⇒ 文案不能只写「请联系集团管理员」。
+    //   集团成员 → 找集团管理员（免费，主出口）；普通客户/总部/admin → 找平台管理员分配。
+    const tail = gate.isOrgMember
+      ? '请联系集团管理员分配；若集团额度亦已用尽，可提交采购申请。'
+      : '请联系管理员分配配额，或提交采购申请。'
     return {
       status: ownStatus,
       body: {
-        // 集团成员的主出口是「找集团管理员再分配」（免费）；采购是**附加**出口。
-        message: `本账号「${service}」可用次数不足（需要 ${gate.need} 次，当前可用 ${gate.own} 次）。` +
-          '请联系集团管理员分配；若集团额度亦已用尽，可提交采购申请。',
+        message: `本账号「${service}」可用次数不足（需要 ${gate.need} 次，当前可用 ${gate.own} 次）。` + tail,
         code: 'own_quota_exhausted',
         own: gate.own,
         need: gate.need

@@ -93,9 +93,9 @@ beforeAll(async () => {
 
   const { getDb } = await import('../src/models/database.js')
   db = getDb()
-  // admin：checkQuota 直接放行账号额度，只校验物理池 ⇒ 这里只喂池子
+  // v1.13.446：闸门对所有账号生效（含 admin）⇒ 账号额度与物理池都要喂
   uid = Number(db.prepare(`INSERT INTO users (username, email, password, role, quota) VALUES (?, ?, ?, ?, ?)`)
-    .run('radius_rec_admin', 'radius_rec@test.local', 'x', 'admin', 0).lastInsertRowid)
+    .run('radius_rec_admin', 'radius_rec@test.local', 'x', 'admin', 100).lastInsertRowid)
   db.prepare(`UPDATE admin_quota SET remaining_quota = 5 WHERE id = 1`).run()
 
   const express = (await import('express')).default

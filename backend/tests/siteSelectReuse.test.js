@@ -122,7 +122,7 @@ beforeAll(async () => {
 
   const db = getDb()
   const u = db.prepare(`INSERT INTO users (username, email, password, role, quota) VALUES (?, ?, ?, ?, ?)`)
-    .run('reuse_admin', 'reuse_admin@test.local', 'x', 'admin', 0)
+    .run('reuse_admin', 'reuse_admin@test.local', 'x', 'admin', 100)
   userId = Number(u.lastInsertRowid)
   token = jwtSign({ id: userId, username: 'reuse_admin', role: 'admin' })
 

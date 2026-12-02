@@ -22,7 +22,9 @@
 export function getPoolInfo(db) {
   const quotaRecord = db.prepare(`SELECT initial_quota FROM admin_quota WHERE id = 1`).get()
   const poolTotal = quotaRecord?.initial_quota || 0
-  const allocatedUsers = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users WHERE role != 'admin'`).get()?.total || 0
+  // v1.13.446：admin 也计入「已分配」—— 闸门不再对 admin 例外，它手里的额度是真实占用的池。
+  //   仍排除 admin 会让 available 虚高，从而允许超额分配（超额部分没有上游额度支撑）。
+  const allocatedUsers = db.prepare(`SELECT COALESCE(SUM(quota), 0) as total FROM users`).get()?.total || 0
   const allocatedApi = db.prepare(`SELECT COALESCE(SUM(balance), 0) as total FROM api_keys WHERE COALESCE(mock, 0) = 0`).get()?.total || 0
   const mockBalance = db.prepare(`SELECT COALESCE(SUM(balance), 0) as total FROM api_keys WHERE COALESCE(mock, 0) = 1`).get()?.total || 0
   const occupied = allocatedUsers + allocatedApi
@@ -51,7 +53,8 @@ export function getPoolRemaining(db) {
  *     poolTotal − occupied,                ← 现有口径（「发了多少」）
  *     remaining − Σ非admin未消耗授权         ← 物理口径（「池里还剩多少」）
  *   ))
- * 其中「未消耗授权」= max(0, users.quota − Σ active quota_used)，按非 admin 账号合计。
+ * 其中「未消耗授权」= max(0, users.quota − Σ active quota_used)，按**全部账号**合计
+ *   （v1.13.446 起含 admin：admin 也受额度约束，它未花掉的授权同样占着池）。
  * ★ 一级分配（pool_grant）只允许扣这个数 —— 从结构上杜绝超卖，而不是靠接口层 if。
  *   两个口径取 min()：未消耗时两式相等、无行为变化；已消耗后物理口径更严。
  */
@@ -66,7 +69,6 @@ export function getAllocatable(db) {
       FROM users u
       LEFT JOIN (SELECT user_id, SUM(quota_used) AS used FROM purchases
                   WHERE status = 'active' GROUP BY user_id) pu ON pu.user_id = u.id
-     WHERE u.role != 'admin'
   `).get()?.n || 0
   return Math.max(0, Math.min(pool.available, remaining - unconsumed))
 }
@@ -117,6 +119,28 @@ export function isOrgMember(db, userId) {
     return !!row
   } catch (e) {
     // org_members 表尚未建立（老库首启窗口）→ 视为非成员
+    return false
+  }
+}
+
+/**
+ * 该账号是否被**显式放行**（`org_members.quota_gate_disabled = 1`）。
+ *
+ * v1.13.446 起闸门对**所有账号**生效，`isOrgMember` 退化为展示标记；
+ * 这个开关若还只是把 isOrgMember 判成 false，就等于失效 —— 所以单独抽出来，
+ * 作为「应急放行阀」直接跳过授权额度校验（物理池仍然照查）。
+ * ⚠️ 只对组织成员有意义（普通账号在 org_members 里没有行，恒为 false）。
+ */
+export function isQuotaGateDisabled(db, userId) {
+  if (!userId) return false
+  try {
+    const row = db.prepare(`
+      SELECT 1 AS ok FROM org_members
+      WHERE user_id = ? AND COALESCE(quota_gate_disabled, 0) <> 0
+      LIMIT 1
+    `).get(userId)
+    return !!row
+  } catch (e) {
     return false
   }
 }
