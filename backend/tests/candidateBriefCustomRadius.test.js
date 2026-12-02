@@ -10,7 +10,7 @@
  *      （EP 的 `allow-create` **必须**配 `filterable`，单写一个静默无效）
  *   ③ 输入解析成**米**：`2`/`1.5`/`2km`/`2公里`/`2千米` ⇒ 2000/1500/2000/2000/2000；
  *      `800m`/`800米` ⇒ 800；其余一律 NaN（⛔ 不许"猜单位"）
- *   ④ 区间 0.35~5km 与后端 `UNICOM_RADIUS_RANGE_KM` **同源**（漂移即红）
+ *   ④ 区间 0.32~5km 与后端 `UNICOM_RADIUS_RANGE_KM` **同源**（漂移即红）
  *   ⑤ 越界/看不懂 ⇒ `ElMessage.warning` ＋ **回退**（⛔ 只提示不回写 ⇒ 框里会留个不存在的半径）
  *   ⑥ 半径没变就不重新取数（`/brief` 每次解析整城网格，重庆约 1.5s）
  *   ⑦ 手动输入同样**不写回**点位的评估半径（`bf-bar-note` 那句话必须还在）
@@ -99,7 +99,7 @@ describe('初步分析 · 设置分析半径（v1.13.411）', () => {
     }
   })
 
-  it('④ 区间与后端 UNICOM_RADIUS_RANGE_KM 同源（0.35~5km）', () => {
+  it('④ 区间与后端 UNICOM_RADIUS_RANGE_KM 同源（0.32~5km）', () => {
     expect(CUSTOM_RADIUS_MIN_M).toBe(UNICOM_RADIUS_RANGE_KM.min * 1000)
     expect(CUSTOM_RADIUS_MAX_M).toBe(UNICOM_RADIUS_RANGE_KM.max * 1000)
     // 上界＝联通最大档：再大的圆买不到数据，报告口径不该先跑出去
@@ -124,7 +124,7 @@ describe('初步分析 · 设置分析半径（v1.13.411）', () => {
 
   it('⑦ 手动输入同样不写回点位半径（提示句还在）', () => {
     expect(code).toContain('不会写回点位的评估半径')
-    expect(code, '手动输入也必须说明区间').toMatch(/手动输入 0\.35~5 公里/)
+    expect(code, '手动输入也必须说明区间').toMatch(/手动输入 0\.32~5 公里/)
   })
 
   it('⑧ 按钮名是「刷新」，⛔ 不再叫「重新分析」', () => {

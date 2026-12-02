@@ -296,16 +296,32 @@ describe('B. 前端弹窗：填几个半径就买几个圆（409）', () => {
     expect(src).not.toMatch(/本次取数只查第一个非 0 的半径/)
   })
 
-  it('半径下限 0.35（门店弹窗与地图面板同源，⛔ 不许再出现 0.31）', () => {
-    expect(src).toContain(':min="0.35"')
-    expect(src).toContain('0.35~5 公里')
-    expect(src).not.toContain(':min="0.31"')
-    const panel = read('frontend/src/components/SmartstepsPanel.vue')
-    expect(panel).toContain(':min="0.35"')
-    expect(panel).toContain('0.35~5 公里')
-    // 批量购买弹窗同样走 /query，下限也得是 0.35（老值 0.1 会被后端面积校验 400）
-    const batch = read('frontend/src/components/BatchSmartstepsDialog.vue')
-    expect(batch).toContain(':min="0.35"')
+  /**
+   * v1.13.447：区间统一为 **0.32~5 公里**（业主 2026-12-02 拍板）。
+   *
+   * 依据仍是联通面积硬约束 0.3~80 km² ⇒ 半径 0.309~5.046km；0.32 ⇒ 0.3217 km² 留 0.02 余量。
+   * 🔴 三处入口必须同源 —— 批量弹窗 447 之前写的是 `:max="10"`，选 6~10km 会逐个被后端
+   *    `area > 80` 判 400（5km=78.54 ✓ / 5.1km=81.7 ✗），且它是逐圆循环下单，
+   *    表现出来是「前面成功扣费、后面全失败」，用户以为系统坏了。
+   */
+  it('半径区间 0.32~5 公里（三处入口同源；⛔ 不许 0.31/0.35 下限、⛔ 不许 :max="10"）', () => {
+    const entries = [
+      ['门店弹窗', 'frontend/src/components/StoreSmartstepsDialog.vue'],
+      ['地图面板', 'frontend/src/components/SmartstepsPanel.vue'],
+      ['批量购买', 'frontend/src/components/BatchSmartstepsDialog.vue']
+    ]
+    for (const [label, file] of entries) {
+      const s = read(file)
+      expect(s, `${label} 下限应为 0.32`).toContain(':min="0.32"')
+      expect(s, `${label} 上限应为 5`).toContain(':max="5"')
+      // 提示文案必须写范围（427 之前批量弹窗只有「单位: 公里」，用户看不到界限）
+      expect(s, `${label} 缺「半径范围: 0.32~5 公里」提示`).toContain('半径范围: 0.32~5 公里')
+      expect(s, `${label} 不许回退 0.31`).not.toContain(':min="0.31"')
+      expect(s, `${label} 不许回退 0.35`).not.toContain(':min="0.35"')
+      expect(s, `${label} 不许出现超过面积上限的 10 公里`).not.toContain(':max="10"')
+    }
+    // 门店弹窗预填也要按新下限 clamp（初步分析带 0.2km 进来不许原样透传）
+    expect(src).toContain('Math.max(0.32,')
   })
 
   it('getRadiiDisplay / primaryRadiusText 无残留（别罗列半径冒充「都查了」）', () => {

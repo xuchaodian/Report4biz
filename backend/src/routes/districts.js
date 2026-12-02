@@ -573,7 +573,7 @@ router.get('/competitors-in-circle', authenticate, (req, res) => {
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
       return res.status(400).json({ message: '缺少有效坐标，无法统计半径内竞品' })
     }
-    // 半径：报告档位实测区间 0.35~5km，给到 50m~50km 的宽松上下限（⛔ 不写死 1/3/5km）
+    // 半径：报告档位实测区间 0.32~5km，给到 50m~50km 的宽松上下限（⛔ 不写死 1/3/5km）
     const raw = Number(q.radius)
     const radiusM = Number.isFinite(raw) && raw > 0
       ? Math.min(50000, Math.max(50, Math.round(raw)))

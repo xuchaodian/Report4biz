@@ -30,7 +30,7 @@
       <el-form-item label="半径1">
         <el-input-number
           v-model="queryForm.radius1"
-          :min="0.35"
+          :min="0.32"
           :max="5"
           :step="0.01"
           :precision="2"
@@ -80,7 +80,7 @@
     </el-form>
 
     <div class="query-info">
-      <span>单位: 公里 ｜ 半径范围: 0.35~5 公里 ｜ 数据月份以联通已产出月份为准（通常滞后1~2个月）</span>
+      <span>单位: 公里 ｜ 半径范围: 0.32~5 公里 ｜ 数据月份以联通已产出月份为准（通常滞后1~2个月）</span>
       <!-- v1.13.409：4 个框各对应一个圆，填几个就买几个（一圆一次、各扣 1 次）。
            老文案是 408 的「只查第一个非 0 的半径」—— 那时后端一次只发一个圆，
            后来改成前端逐圆下单（与 BatchSmartstepsDialog 同一套路），必须同步改口。 -->
@@ -1568,7 +1568,7 @@ const handleDataInsight = async () => {
 function applyPresetRadius() {
   const m = Number(props.presetRadius)
   if (!Number.isFinite(m) || m <= 0) return
-  queryForm.value.radius1 = Math.min(5, Math.max(0.35, Math.round(m / 10) / 100))
+  queryForm.value.radius1 = Math.min(5, Math.max(0.32, Math.round(m / 10) / 100))
 }
 
 // 监听store变化

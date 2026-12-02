@@ -203,7 +203,7 @@
           <div class="cd-info-wide"><dt>地址</dt><dd>{{ detail.address || '—' }}</dd></div>
           <div><dt>坐标</dt><dd>{{ fmtLatLng(detail.latitude) }}, {{ fmtLatLng(detail.longitude) }}</dd></div>
           <!-- 414：删掉「评估半径」行。半径不是这个点位的固有属性，而是「初步分析」里逐次设置的分析口径
-               （0.35~5 公里、换档不写回）；在这里显示一个恒为 1000 的数，反而让人以为它是个固定参数。
+               （0.32~5 公里、换档不写回）；在这里显示一个恒为 1000 的数，反而让人以为它是个固定参数。
                点位自身的默认半径仍可在「编辑评估半径」对话框里改。 -->
           <div><dt>面积</dt><dd>{{ detail.area ? detail.area + ' ㎡' : '—' }}</dd></div>
           <div><dt>月租金</dt><dd>{{ detail.rent ? detail.rent + ' 元' : '—' }}</dd></div>

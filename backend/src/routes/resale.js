@@ -617,7 +617,7 @@ router.post('/', requireApiKey, async (req, res) => {
   const radiusKm = Number(radius) / 1000
   const area = Math.PI * radiusKm * radiusKm
   if (area < 0.3 || area > 80) {
-    return res.status(400).json({ code: 400, message: `圆形面积 ${area.toFixed(2)} km² 超出允许范围（0.3~80 km²）` })
+    return res.status(400).json({ code: 400, message: `圆形面积 ${area.toFixed(2)} km² 超出允许范围（0.3~80 km²），请调整半径（建议 0.32~5.0 公里）` })
   }
 
   const db = getDb()

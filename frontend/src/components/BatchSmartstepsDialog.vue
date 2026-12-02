@@ -24,10 +24,10 @@
       <el-form-item label="半径1">
         <el-input-number
           v-model="queryForm.radius1"
-          :min="0.35"
-          :max="10"
-          :step="0.1"
-          :precision="1"
+          :min="0.32"
+          :max="5"
+          :step="0.01"
+          :precision="2"
           style="width: 100%;"
         />
       </el-form-item>
@@ -35,9 +35,9 @@
         <el-input-number
           v-model="queryForm.radius2"
           :min="0"
-          :max="10"
-          :step="0.1"
-          :precision="1"
+          :max="5"
+          :step="0.01"
+          :precision="2"
           style="width: 100%;"
         />
       </el-form-item>
@@ -45,9 +45,9 @@
         <el-input-number
           v-model="queryForm.radius3"
           :min="0"
-          :max="10"
-          :step="0.1"
-          :precision="1"
+          :max="5"
+          :step="0.01"
+          :precision="2"
           style="width: 100%;"
         />
       </el-form-item>
@@ -64,7 +64,11 @@
     </el-form>
 
     <div class="query-info">
-      <span>单位: 公里 ｜ 数据月份以联通已产出月份为准（通常滞后1~2个月）</span>
+      <span>单位: 公里 ｜ 半径范围: 0.32~5 公里 ｜ 数据月份以联通已产出月份为准（通常滞后1~2个月）</span>
+      <!-- v1.13.447：批量与门店/自由圈选同口径（一圆一次）。
+           上界原是 10 公里 —— 但后端面积校验 0.3~80 km² ⇒ 半径上限 5.046km，
+           选 6~10 公里的圆一律 400；而下限靠 el-input-number 挡，前端原先没有任何面积预校验。 -->
+      <span class="query-info-tip">每家店按填写的每个半径各买 1 次（一圆一次、各扣 1 次）；不需要的框请留空或填 0</span>
     </div>
 
     <div class="quota-section">
@@ -382,6 +386,11 @@ watch(() => props.visible, (val) => {
   font-size: 12px;
   color: #666;
   margin-bottom: 15px;
+}
+.query-info-tip {
+  display: block;
+  margin-top: 4px;
+  color: #646a73;
 }
 .quota-section {
   padding: 10px 0;
