@@ -463,12 +463,16 @@ const fmtPop = (pop) => {
   if (pop['5000']) parts.push('5km ' + w(pop['5000']))
   return parts.join(' / ')
 }
-// 格式化点位环境：竞品500 X家/我的门店500 X家/写字楼 500/1k/3k X家/大学 1k/3k X家/医院 X/地铁500 X站/购物中心500 X家
+// 格式化点位环境：竞品500 X家/同品牌500 X家（老响应回退「我的门店500」）/写字楼 …
 const fmtPoints = (p) => {
   if (!p) return ''
   const parts = []
   parts.push(`竞品500m ${p.competitors500 || 0}家`)
-  if (p.myStores500) parts.push(`我的门店500m ${p.myStores500}家`)
+  // v1.13.451：自有门店已按**同品牌**收窄（跨品牌同址不算蚕食）⇒ 文案同步改口。
+  // 0 家也要显示 —— 「同品牌500m 0家」＝ 无内部蚕食，本身是有信息量的结论；
+  // 而 myScope 缺失（旧响应）时退回老文案与老条件，⛔ 不让老数据凭空多出一段。
+  if (p.myScope === 'brand') parts.push(`同品牌500m ${p.myStores500 || 0}家`)
+  else if (p.myStores500) parts.push(`我的门店500m ${p.myStores500}家`)
   if (p.offices) parts.push(`写字楼 ${[500, 1000, 3000].filter(r => p.offices[r] != null).map(r => (r >= 1000 ? r / 1000 + 'km' : r + 'm') + ' ' + p.offices[r] + '栋').join('/')}`)
   if (p.universities) parts.push(`大学 ${[1000, 3000].filter(r => p.universities[r] != null).map(r => r / 1000 + 'km ' + p.universities[r] + '所').join('/')}`)
   if (p.hospitals) parts.push(`医院 ${[1000, 3000].filter(r => p.hospitals[r] != null).map(r => r / 1000 + 'km ' + p.hospitals[r] + '家').join('/')}`)
@@ -477,7 +481,7 @@ const fmtPoints = (p) => {
   return parts.join('；')
 }
 // 特征归因展示：面积 58% · 商圈人口 20% · 竞争 12% ...
-const FEATURE_CN = { logArea: '面积', deliveryRatio: '外卖占比', dLive: '商圈居住', dWork: '商圈工作', dVisit: '商圈客流', dRich: '高消费人群', pop1km: '1km人口', pop3km: '3km人口', pop5km: '5km人口', comp500: '竞品500m', my500: '我的门店500m', yearCode: '年份', mallCode: '商场类型', tradeCode: '商圈类型', uniPop: '联通人口', uniMale: '联通男性', uniFemale: '联通女性', uniGuest: '联通客流', uniRich: '联通富裕', uniSpend: '联通消费', hasUnicom: '联通画像' }
+const FEATURE_CN = { logArea: '面积', deliveryRatio: '外卖占比', dLive: '商圈居住', dWork: '商圈工作', dVisit: '商圈客流', dRich: '高消费人群', pop1km: '1km人口', pop3km: '3km人口', pop5km: '5km人口', comp500: '竞品500m', my500: '同品牌500m', yearCode: '年份', mallCode: '商场类型', tradeCode: '商圈类型', uniPop: '联通人口', uniMale: '联通男性', uniFemale: '联通女性', uniGuest: '联通客流', uniRich: '联通富裕', uniSpend: '联通消费', hasUnicom: '联通画像' }
 const fmtImportance = (imp) => {
   const total = imp.reduce((s, i) => s + (i.gain || 0), 0) || 1
   return imp.slice(0, 4).map(i => (FEATURE_CN[i.feature] || i.feature) + ' ' + Math.round((i.gain / total) * 100) + '%').join(' · ')

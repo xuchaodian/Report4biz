@@ -105,8 +105,11 @@ describe('A. 三态语义（与 competitorScope.js 严格一致）', () => {
     const r = near('滨寿司')
     expect(r.scoped).toBe(true)
     expect(r.comp).toBe(2)
-    // 我的门店仍是本账号全量（⛔ 竞品收窄不能连带收窄自家门店）
-    expect(r.my).toBe(2)
+    // v1.13.451：自有门店同样按**同品牌**收窄 —— 圈内只有「滨寿司·A」，
+    // 同账号的「食其家·B」(24m) 不算（跨品牌不蚕食）。
+    // ⚠️ 这里没传 excludeStoreId，所以 A 自己仍被计入（1 家），与训练侧口径的区别见下面 D6。
+    expect(r.my).toBe(1)
+    expect(r.myScoped).toBe(true)
   })
 
   it('A2 未配置 ⇒ 全量（老行为不变，⛔ 不许把未配置当成空集）', () => {
@@ -227,11 +230,23 @@ describe('D. 调用点守卫（源码级：本批次最容易漏的就是某个�
     expect(calls.length).toBeGreaterThanOrEqual(4)
     for (const c of calls) {
       // calcRadiusPoints 内部转发 myBrand 是对的；其余必须显式取该店自己的品牌
-      expect(c, `漏传品牌：${c}`).toMatch(/,\s*(m|ref|cand)\.brand\)$|,\s*myBrand\)$/)
+      // v1.13.451：训练/参照多带一个 `{ excludeStoreId: ... }`，故不再要求以 `)` 紧邻收尾
+      expect(c, `漏传品牌：${c}`).toMatch(/,\s*(m|ref|cand)\.brand\b|,\s*myBrand\b/)
     }
     const pts = SRC.match(/calcRadiusPoints\([^)]*\)/g) || []
     // 1 处定义（参数名 myBrand）+ 1 处调用（cand.brand）
     expect(pts.some(p => /cand\.brand\)$/.test(p))).toBe(true)
+  })
+
+  it('D6 训练与参照店必须排除自身（否则每家店白送 +1 家自有门店）', () => {
+    // 训练集：样本店 = markers 行 ⇒ 必须传自己的 id
+    expect(SRC).toMatch(/countNearby\(db, m\.latitude, m\.longitude[^)]*m\.brand,\s*\{\s*excludeStoreId:\s*m\.id\s*\}\)/)
+    // 参照店：ref 是转换对象，id 字段叫 storeId
+    expect(SRC).toMatch(/countNearby\(db, ref\.lat, ref\.lng[^)]*ref\.brand,\s*\{\s*excludeStoreId:\s*ref\.storeId\s*\}\)/)
+    // 候选点位不在 markers 里 ⇒ ⛔ 不许传（传了就永不算"周边已有同品牌店"）
+    const candCalls = SRC.match(/countNearby\(db, cand\.latitude[^)]*\)/g) || []
+    expect(candCalls.length).toBe(2)
+    for (const c of candCalls) expect(c).not.toContain('excludeStoreId')
   })
 
   it('D4 L3 缓存 key 必须含口径指纹', () => {

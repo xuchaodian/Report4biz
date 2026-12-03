@@ -344,12 +344,14 @@ async function amapCount(lng, lat, radius, kw) {
 // 🔴 v1.13.436：竞品数**必须**按本店品牌的竞品映射收窄（训练与推理同口径），
 //    DB 侧计数统一走 utils/forecastNearby.js::countNearby —— ⛔ 这里不许再写一份 SELECT。
 async function calcRadiusPoints(db, lat, lng, userId, isAdmin, myBrand) {
-  const out = { competitors500: 0, myStores500: 0, compScope: 'all', scopeBrand: null, offices: {}, universities: {}, hospitals: {}, metro500: null, malls500: null }
+  const out = { competitors500: 0, myStores500: 0, compScope: 'all', myScope: 'all', scopeBrand: null, offices: {}, universities: {}, hospitals: {}, metro500: null, malls500: null }
   if (!lat || !lng) return out
   const nb = countNearby(db, lat, lng, 500, userId, isAdmin, myBrand)
   out.competitors500 = nb.comp
   out.myStores500 = nb.my
   out.compScope = nb.scoped ? 'mapped' : 'all'
+  // v1.13.451：自有门店已按同品牌收窄（前端据此把「我的门店500m」换成「同品牌500m」）
+  out.myScope = nb.myScoped ? 'brand' : 'all'
   out.scopeBrand = nb.scoped ? String(myBrand || '').trim() : null
   // 高德 POI（串行 + 300ms 间隔防 QPS 超限）
   try {
@@ -541,7 +543,9 @@ function buildTrainingSet(db, userId, isAdmin) {
     // 🔴 v1.13.436：**训练口径 = 这家样本店自己的品牌**。
     //    ⛔ 不能传账号级并集：一家滨寿司店的 comp500 里混进食其家的竞品，
     //    等于给「竞争密度 → 坪效」这条关系灌噪声（训练与推理必须同口径）。
-    const nearby = countNearby(db, m.latitude, m.longitude, 500, userId, isAdmin, m.brand)
+    // 🔴 v1.13.451：自有门店（my500）同样按同品牌收窄，并**排除自身** ——
+    //    原先每家店都把自己算进 my500（0m ≤ 500m 恒成立），每家白送一个 +1。
+    const nearby = countNearby(db, m.latitude, m.longitude, 500, userId, isAdmin, m.brand, { excludeStoreId: m.id })
     const dr = rec.dr != null && rec.dr !== '' ? Number(rec.dr) : (DELIVERY_RATIO_MAP[m.brand] ?? DELIVERY_RATIO_FALLBACK)
     rows.push({
       store: m, year: rec.year, area: rec.area, salesAmount: rec.amount, deliveryRatio: dr,
@@ -598,7 +602,8 @@ function buildXForRef(db, ref, userId, isAdmin, profileIds = null) {
   const dv = ref.district ? districtProfileVector(ref.district) : [0, 0, 0, 0]
   const pop = calcRadiusPopulation(db, ref.lat, ref.lng, ref.city)
   // 🔴 v1.13.436：与 buildTrainingSet 同一口径 —— 用**该参照店自己的品牌**
-  const nearby = countNearby(db, ref.lat, ref.lng, 500, userId, isAdmin, ref.brand)
+  // 🔴 v1.13.451：同品牌 + 排除自身（ref.storeId = markers.id），与训练样本逐字节同构
+  const nearby = countNearby(db, ref.lat, ref.lng, 500, userId, isAdmin, ref.brand, { excludeStoreId: ref.storeId })
   const dr = ref.deliveryRatio != null ? ref.deliveryRatio : (DELIVERY_RATIO_MAP[ref.brand] ?? DELIVERY_RATIO_FALLBACK)
   return buildX(ref, ref.area, dr, dv, pop, nearby, ref.year, 0, 0, unicomVector(db, ref.name, profileIds))
 }
@@ -800,6 +805,8 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         if (l3Use) {
           const dv = candDistrict ? districtProfileVector(candDistrict) : [0, 0, 0, 0]
           // 🔴 推理口径：候选店品牌（与训练集的「样本店品牌」同源）
+          // v1.13.451：候选点位**不传 excludeStoreId** —— 它不在 markers 里，「周边已有同品牌店」
+          //   正是要数的东西（复盘某已开店时会把该店自己算 1 家，误差恒为 1，可接受）。
           const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin, cand.brand)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
           const candX = buildX(cand, candArea, dr, dv, candPop, nearby, new Date().getFullYear(), 0, 0, unicomVector(db, cand.name, profileIds))
@@ -854,6 +861,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         if (cv.mape < 0.35) {
           const model = ridgeFitStd(trainSet.map(r => r.X), trainSet.map(r => r.y), 1)
           const dv = candDistrict ? districtProfileVector(candDistrict) : [0, 0, 0, 0]
+          // v1.13.451：同 L3 推理 —— 候选点位不排自身（见上方说明）
           const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin, cand.brand)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
           const candX = buildX(cand, candArea, dr, dv, candPop, nearby, new Date().getFullYear(), 0, 0, unicomVector(db, cand.name, profileIds))

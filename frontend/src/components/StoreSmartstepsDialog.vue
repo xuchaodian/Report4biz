@@ -276,8 +276,8 @@
       <div class="dialog-header-flex">
         <span><AppIcon class="icon-text"><DataAnalysis /></AppIcon>查询结果详情 - {{ currentDetail?.store_name || storeInfo?.name || '' }}</span>
         <div class="dialog-header-actions">
-          <el-button type="success" size="small" class="btn-ai-advice" :loading="aiAdviceLoading" @click="handleAiAdvice">
-            <AppIcon class="icon-text"><Cpu v-if="isVipUser" /><Lock v-else /></AppIcon>{{ isVipUser ? 'AI 选址建议' : 'AI 选址建议（VIP）' }}
+          <el-button type="success" size="small" class="btn-ai-advice" :loading="aiAdviceLoading" @click="handleAiAdvice()">
+            <AppIcon class="icon-text"><Cpu v-if="isVipUser" /><Lock v-else /></AppIcon>{{ isVipUser ? (aiAdviceHasText ? '重新生成 AI 建议' : 'AI 选址建议') : 'AI 选址建议（VIP）' }}
           </el-button>
           <el-button type="primary" size="small" class="btn-insight" @click="handleDataInsight">
             <AppIcon v-if="!insightLoading" class="icon-text"><Refresh v-if="insights.length > 0" /><Tickets v-else /></AppIcon>{{ insightLoading ? '分析中...' : (insights.length > 0 ? '重新分析' : '数据洞察') }}
@@ -307,6 +307,8 @@
         <div class="ai-advice-meta" v-if="aiAdviceBrand">
           <el-tag size="small" type="success">{{ aiAdviceBrand }}</el-tag>
           <el-tag v-if="aiAdviceCategory" size="small" type="warning">{{ aiAdviceCategory }}</el-tag>
+          <el-tag v-if="aiAdviceFromCache" size="small" type="info">本地缓存 · 未扣 AI 次数</el-tag>
+          <span v-if="aiAdviceFromCache && aiAdviceTs" class="ai-advice-cache-time">{{ formatDate(aiAdviceTs) }} 生成</span>
         </div>
         <div class="ai-advice-content">{{ aiAdvice }}</div>
       </div>
@@ -361,6 +363,8 @@ import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // 各内联一份，改一处会漂移）。未收录品牌会先弹框让用户补业态，避免让模型瞎猜还照扣 Token。
 import { resolveBrandCategory } from '@/utils/storeBrand.js'
 import { promptCategoryIfUnmapped } from '@/utils/storeBrandPrompt.js'
+// v1.13.451：同一订单的 AI 建议本地复用（按 uid + 订单 id 存），避免重复点击重复计费
+import { readCachedAdvice, writeCachedAdvice } from '@/utils/aiAdviceCache'
 
 const userStore = useUserStore()
 // VIP 用户（管理员视为 VIP；VIP 试用 trial 同权）
@@ -473,6 +477,18 @@ const aiAdvice = ref('')
 const aiAdviceLoading = ref(false)
 const aiAdviceBrand = ref('')
 const aiAdviceCategory = ref('')
+// v1.13.451：本次展示的建议是否来自本地缓存（true ⇒ 未产生任何 AI 调用费用）
+const aiAdviceFromCache = ref(false)
+const aiAdviceTs = ref(0)
+/**
+ * 是否已有「可用」建议 —— 决定按钮文案是「AI 选址建议」还是「重新生成」。
+ * ⚠️ 必须排除占位文案：「🧠 思考中」正在跑、「⚠️ 失败」要重试，
+ *    这两种都不能算"已有建议"，否则按钮写着「重新生成」但点了也没东西可再生成。
+ */
+const aiAdviceHasText = computed(() => {
+  const t = String(aiAdvice.value || '')
+  return !!t && !t.startsWith('🧠') && !t.startsWith('⚠️')
+})
 // 品牌 → 业态 的映射表与提取函数已抽到 utils/storeBrand.js（v1.13.329）
 // 🔴 原先这里与 MyAccountView.vue 各有一份、内容重复 ⇒ 改一处会漂移。
 //    业务口径：按**门店品牌**识别业态，⛔ 不读账户公司名（同公司可有不同业态的品牌）。
@@ -582,6 +598,35 @@ const handleAiAdvice = async () => {
     return
   }
   if (aiAdviceLoading.value) return
+
+  // ① 品牌与业态（v1.13.329）—— 与购买履历详情弹窗共用同一份解析逻辑（utils/storeBrand.js）
+  //    **按门店品牌识别，⛔ 不用账户公司名**（同公司可能经营业态完全不同的品牌）。
+  //    纯本地查表，不花钱，所以放在缓存判定之前 —— 缓存 key 要带品牌才能判命中。
+  const storeName = props.store?.name || currentDetail.value?.store_name || ''
+  const city = currentDetail.value?.city || props.store?.city || ''
+  const { brand, category, mapped } = resolveBrandCategory(storeName, city)
+
+  // ② v1.13.451 缓存复用：**先看本地有没有这一单的建议**。
+  //    · 打开订单时 loadPurchaseDetail 已把缓存填进 aiAdvice ⇒ 这里的「已有内容」意味着
+  //      用户是按了「重新生成」，必须真调一次（否则按钮成了假动作）；
+  //    · 没有内容时先查缓存：命中就直接展示，**0 次 AI 调用、0 元、0 数据外发**，
+  //      因此也不能弹「数据外发」知情框（根本没发出去）。
+  const purchaseId = currentDetail.value?.id ?? null
+  const regenerate = !!aiAdvice.value
+  if (!regenerate && purchaseId != null) {
+    const cached = readCachedAdvice(purchaseId, brand)
+    if (cached) {
+      aiAdvice.value = cached.text
+      aiAdviceBrand.value = cached.brand || brand
+      aiAdviceCategory.value = cached.category || category
+      aiAdviceFromCache.value = true
+      aiAdviceTs.value = cached.ts || 0
+      ElMessage.success('已复用本单此前生成的 AI 建议（未重复消耗 AI 次数）')
+      return
+    }
+  }
+
+  // ③ 到这里才确定要真调模型 ⇒ 才需要外发知情与开关校验
   // 4C-D4：数据外发知情与开关校验
   if (!aiEgressAllowed.value) {
     ElMessage.warning('已关闭「允许发送数据至第三方 AI」，可在详情页重新开启后再试')
@@ -589,15 +634,10 @@ const handleAiAdvice = async () => {
   }
   if (!(await ensureAiEgressConsent())) return
 
-  // ① 品牌与业态（v1.13.329）—— 与购买履历详情弹窗共用同一份解析逻辑（utils/storeBrand.js）
-  //    **按门店品牌识别，⛔ 不用账户公司名**（同公司可能经营业态完全不同的品牌）。
-  //    白名单未命中 ⇒ 先让用户补业态；取消就中止、不扣 AI 额度。
-  //    ⚠️ 必须在 `aiAdviceLoading = true` 之前：确认弹框阻塞时会一直转圈。
-  const storeName = props.store?.name || currentDetail.value?.store_name || ''
-  const city = currentDetail.value?.city || props.store?.city || ''
-  const { brand, category, mapped } = resolveBrandCategory(storeName, city)
   let finalCategory = category
   if (!mapped) {
+    // 白名单未命中 ⇒ 先让用户补业态；取消就中止、不扣 AI 额度。
+    // ⚠️ 必须在 `aiAdviceLoading = true` 之前：确认弹框阻塞时会一直转圈。
     finalCategory = await promptCategoryIfUnmapped(brand)
     if (!finalCategory) return
   }
@@ -605,6 +645,8 @@ const handleAiAdvice = async () => {
   aiAdviceCategory.value = finalCategory
 
   aiAdviceLoading.value = true
+  aiAdviceFromCache.value = false
+  aiAdviceTs.value = 0
   aiAdvice.value = ''
   try {
     let data = resultData.value
@@ -669,6 +711,15 @@ const handleAiAdvice = async () => {
         }
       }
       if (!gotFirst) aiAdvice.value = '（AI 未返回内容）'
+    }
+    // v1.13.451：真拿到内容才记本地 —— 下次打开同一单直接复用，省一次调用。
+    // 🔴 占位文案（未返回内容）绝不入缓存：否则下次打开会显示一句"AI 未返回内容"，
+    //    还得靠用户手动点「重新生成」，等于把失败固化成了结论。
+    const finalText = String(aiAdvice.value || '').trim()
+    if (finalText && !finalText.startsWith('（AI 未返回内容）') && !finalText.startsWith('🧠')) {
+      if (writeCachedAdvice(purchaseId, { text: finalText, brand, category: finalCategory })) {
+        aiAdviceTs.value = Date.now()
+      }
     }
   } catch (e) {
     console.error('AI 选址建议失败:', e)
@@ -881,12 +932,31 @@ async function loadPurchaseDetail(id) {
   resultData.value = null
   chartList.value = []
   insights.value = []
+  // v1.13.451：换订单必须先清掉上一单的 AI 建议。
+  // 🔴 原实现完全不清 ⇒ 从 A 单切到 B 单，弹窗里继续显示 A 的人口分析结论，
+  //    用户没有理由怀疑它，会直接当成 B 单的结论（比不显示更糟）。
+  aiAdvice.value = ''
+  aiAdviceBrand.value = ''
+  aiAdviceCategory.value = ''
+  aiAdviceFromCache.value = false
+  aiAdviceTs.value = 0
 
   try {
     const { data } = await axios.get(`/api/purchase/${id}`)
     currentDetail.value = data
     resultData.value = data.result_data
     chartList.value = buildChartListFrom(data.result_data)
+    // v1.13.451：同一单此前生成过建议 ⇒ 打开即展示，不再让用户为同一份数据付第二次钱。
+    // 判据带品牌：门店改了品牌/业态口径时旧结论不可信，宁可让用户重新生成。
+    const cachedBrand = resolveBrandCategory(data.store_name || props.store?.name || '', data.city || props.store?.city || '').brand
+    const cached = readCachedAdvice(data.id, cachedBrand)
+    if (cached) {
+      aiAdvice.value = cached.text
+      aiAdviceBrand.value = cached.brand || cachedBrand
+      aiAdviceCategory.value = cached.category || ''
+      aiAdviceFromCache.value = true
+      aiAdviceTs.value = cached.ts || 0
+    }
   } catch (e) {
     console.error('加载详情失败:', e)
     ElMessage.error('加载详情失败: ' + (e.response?.data?.message || e.message))
@@ -2027,6 +2097,12 @@ watch(() => props.store, (newStore) => {
   display: flex;
   gap: 6px;
   margin-bottom: 8px;
+}
+/* v1.13.451：缓存生成时间（与 tag 同一行右侧，弱化处理） */
+.ai-advice-cache-time {
+  align-self: center;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 .ai-advice-content {
   font-size: 13px;

@@ -57,13 +57,33 @@ export function compScopeForStore(db, userId, myBrand) {
 
 /**
  * 半径内的竞品数与自有门店数。
+ *
+ * ── v1.13.451 自有门店（`my`）也收窄到**同品牌** ──────────────────────────
+ * 业主口径（2026-12-03）：「不同业态的自有品牌完全不涉及互相蚕食，比如日式牛肉饭快餐
+ *   与寿司即使开在隔壁也不会蚕食」。这与 storeDedup.js 的既有铁律同源 ——
+ *   **去重与蚕食都只在同一品牌内判定**（跨品牌同址既不算重复，也不算蚕食）。
+ *   原实现按 user_id 全量取 markers ⇒ 滨寿司店的 my500 里混进食其家门店，
+ *   等于给「自家门店密度 → 坪效」这条关系灌反向噪声（同行道竞品已经按映射收窄了，
+ *   自有侧却还在全量，两边口径不对称）。
+ *
+ * 🔴 另修一处既有偏差：`my` **原先把自己算成 1 家**（0m ≤ R 恒成立）。
+ *   训练集里每家店都自带 +1 常数，虽然线性模型能吸收，但「本店周边同品牌门店数」
+ *   的业务语义应该是**别家**；参照店影响模拟里更是直接错位。
+ *   ⇒ 训练/参照店调用时传 `opts.excludeStoreId` 排除自身；候选点位（不在 markers 里）
+ *     不传，口径保持「该点位周边已有几家同品牌店」。
+ *
  * @param {string} [myBrand] 该门店的自有品牌（训练=样本店品牌，推理=候选店品牌）
- * @returns {{comp:number, my:number, scoped:boolean, compBrands:null|string[]}}
+ * @param {{excludeStoreId?: number}} [opts] excludeStoreId=自身 markers.id（训练/参照店必须传）
+ * @returns {{comp:number, my:number, scoped:boolean, compBrands:null|string[], myScoped:boolean}}
+ *   myScoped=true ⇒ my 已按同品牌收窄；false ⇒ 未传品牌，退回老行为（全量自有门店）
  */
-export function countNearby(db, lat, lng, radius, userId, isAdmin, myBrand) {
+export function countNearby(db, lat, lng, radius, userId, isAdmin, myBrand, opts = {}) {
   const { compBrands, scoped } = compScopeForStore(db, userId, myBrand)
+  // 自有品牌归一化键：空 ⇒ 无法判同品牌 ⇒ 保持全量（宁可算多，不可算错）
+  const myBrandKey = normalizeBrand(myBrand)
+  const excludeStoreId = opts && opts.excludeStoreId != null ? Number(opts.excludeStoreId) : null
   if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) {
-    return { comp: 0, my: 0, scoped, compBrands }
+    return { comp: 0, my: 0, scoped, compBrands, myScoped: !!myBrandKey }
   }
   const dist = makeDist(Number(lat), Number(lng))
   const R = Number(radius)
@@ -79,21 +99,30 @@ export function countNearby(db, lat, lng, radius, userId, isAdmin, myBrand) {
     params.push(...w.params)
     const comps = db.prepare(compSql).all(...params)
 
-    const my = db.prepare(
+    // 自有门店：按 user_id 取该账号的门店（admin 取全库），再在 JS 侧做
+    // ① 同品牌收窄 ② 排除自身 —— 两者都是「语义过滤」，SQL 里做不了（品牌要归一化）。
+    // 🔴 品牌列必须一起 SELECT：收窄判据是 normalizeBrand 之后的字符串，不是 SQL 的 =。
+    const myRows = db.prepare(
       isAdmin
-        ? `SELECT latitude, longitude FROM markers WHERE merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
-        : `SELECT latitude, longitude FROM markers WHERE user_id = ? AND merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
+        ? `SELECT id, brand, latitude, longitude FROM markers WHERE merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
+        : `SELECT id, brand, latitude, longitude FROM markers WHERE user_id = ? AND merged_into IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL`
     ).all(...(isAdmin ? [] : [Number(userId)]))
+    const my = myRows.filter(x => {
+      if (excludeStoreId != null && Number(x.id) === excludeStoreId) return false
+      if (myBrandKey && normalizeBrand(x.brand) !== myBrandKey) return false
+      return dist(x.latitude, x.longitude) <= R
+    })
 
     return {
       comp: comps.filter(x => dist(x.latitude, x.longitude) <= R).length,
-      my: my.filter(x => dist(x.latitude, x.longitude) <= R).length,
+      my: my.length,
       scoped,
-      compBrands
+      compBrands,
+      myScoped: !!myBrandKey
     }
   } catch (e) {
     console.error('[forecastNearby] 半径统计失败:', e.message)
-    return { comp: 0, my: 0, scoped, compBrands }
+    return { comp: 0, my: 0, scoped, compBrands, myScoped: !!myBrandKey }
   }
 }
 
