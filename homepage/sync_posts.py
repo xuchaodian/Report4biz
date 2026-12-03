@@ -46,7 +46,9 @@ def meta(htm, *keys):
         if not m:
             m = re.search(r'<meta[^>]+content="([^"]*)"[^>]+(?:property|name)="%s"' % re.escape(k), htm, re.I)
         if m and m.group(1).strip():
-            return html.unescape(m.group(1).strip())
+            # 微信部分文章的 meta 把 & 写成字面量 \x26（如 \x26quot;），
+            #   直接 unescape 会留下乱码 ⇒ 先还原成 & 再解实体。
+            return html.unescape(m.group(1).strip().replace('\\x26', '&'))
     return ""
 
 

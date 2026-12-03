@@ -1,8 +1,16 @@
 {
   "account": "选址赢家Online",
   "cadence": "每周三更新",
-  "updated": "2026-11-21",
+  "updated": "2026-12-03",
   "posts": [
+    {
+      "id": "6IvQD8LNMHOIrnvT",
+      "title": "销售额预测 × AI：开店决策，正在从\"艺术\"变成\"科学\"",
+      "date": "2026-12-02",
+      "summary": "前言一家店能卖多少，终于不用靠\"老师傅的感觉\"了门店开发的核心命题，只有一个 — 在这里开店，能实现多少销售额",
+      "cover": "/assets/posts/6IvQD8LNMHOIrnvT.jpg",
+      "url": "https://mp.weixin.qq.com/s/6IvQD8LNMHOIrnvTuqQhZg"
+    },
     {
       "id": "NAU1ED5FvErJJNfm",
       "title": "相关不等于因果：连锁企业最该警惕的分析错觉",
@@ -23,7 +31,7 @@
       "id": "pjoX_G46khYWanYH",
       "title": "用哈夫模型实现竞争态势可视化",
       "date": "2026-11-04",
-      "summary": "前言只看人口选点位，为什么还会踩坑在门店开发工作中，掌握候选位置周边的\\x26quot;商圈人口\\x26quot;是最基础的流程。",
+      "summary": "前言只看人口选点位，为什么还会踩坑在门店开发工作中，掌握候选位置周边的\"商圈人口\"是最基础的流程。",
       "cover": "/assets/posts/pjoX_G46khYWanYH.jpg",
       "url": "https://mp.weixin.qq.com/s/pjoX_G46khYWanYHZwInXw"
     },
@@ -71,7 +79,7 @@
       "id": "BKfqkym3Z2kUeuVj",
       "title": "什么是销售预测？",
       "date": "2026-09-22",
-      "summary": "前言比预测模型更重要的 \\x26quot;数据处理\\x26quot;在零售、餐饮连锁企业中，新店选址的「销售预测」是一项关乎数十万至数百万元投",
+      "summary": "前言比预测模型更重要的 \"数据处理\"在零售、餐饮连锁企业中，新店选址的「销售预测」是一项关乎数十万至数百万元投",
       "cover": "/assets/posts/BKfqkym3Z2kUeuVj.jpg",
       "url": "https://mp.weixin.qq.com/s/BKfqkym3Z2kUeuVjBntmlA"
     },
