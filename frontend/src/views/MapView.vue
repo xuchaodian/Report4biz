@@ -75,6 +75,26 @@
       @clear-drawings="clearDrawings"
     />
 
+    <!-- 全显示 / 聚合 切换（v1.13.454）：右下角、全屏按钮正上方
+         为什么放这里：聚合与否是「怎么看这张图」的高频操作，原先只有「显示门店」抽屉里
+         那个「聚合显示」（而且语义不同，是跨图层统一聚合），抽屉默认收起根本没人找得到。
+         与全屏按钮同一列、同一套蓝，形成「视图控制」一族。
+         🔴 同样必须 absolute + bottom（理由见下方 .map-nav-toggle 注释）。
+         ⚠️ 数值推导：全屏按钮 bottom:183 + 自身高 34 + 间距 8 = **225**。
+            以后改全屏按钮的位置/高度，这一行要同步改，否则两个按钮会叠在一起。 -->
+    <button
+      class="map-nav-toggle map-points-toggle"
+      type="button"
+      :aria-pressed="showAllPoints"
+      :title="showAllPoints
+        ? '当前：全显示（逐点渲染）· 点击改为聚合显示'
+        : '当前：聚合显示 · 点击展开全部点位'"
+      @click="toggleShowAllPoints"
+    >
+      <el-icon><View v-if="showAllPoints" /><Grid v-else /></el-icon>
+      <span>{{ showAllPoints ? '全显示' : '聚合' }}</span>
+    </button>
+
     <!-- 全屏切换（v1.13.326）：右下角、缩放控件「+ −」正上方
          🔴 与缩放/图层切换共用同一个坐标参考系（.map-view 是 relative）⇒
             用 absolute + bottom 定位，顶栏收起（地图变高）时它自动跟着往上贴，
@@ -2579,14 +2599,22 @@ const showCompetitorLayer = ref(boolPref(_layerPrefs.competitor, false))  // 竞
 const showBrandStoreLayer = ref(boolPref(_layerPrefs.brand, false))       // 品牌门店图层（默认隐藏）
 const brandPopVisible = ref(false)      // v1.13.196：「显示品牌」浮层受控可见（首次打开开关时主动弹出）
 const showShoppingCenterLayer = ref(boolPref(_layerPrefs.center, false))  // 购物中心图层（默认隐藏）
+// v1.13.454：「全显示 / 聚合」二态开关（右下角，全屏按钮正上方）
+//   聚合（默认）＝各图层沿用自适应策略（我的门店恒聚合；竞品/品牌/购物中心 >500 才聚合）
+//   全显示＝所有已开启图层统一换成 L.layerGroup() 逐点渲染，一家一家都看得见（密集区查重时用）
+//   ⚠️ 与抽屉里那个「聚合显示」（showCluster＝跨图层统一聚合）**互斥**：
+//      统一聚合本质仍是聚合，开全显示时会被自动关掉。
+//   ⚠️ 默认必须是 false：全显示在密集城区会明显拖慢拖动，不能当默认档。
+const showAllPoints = ref(boolPref(_layerPrefs.pointsAll, false))
 // 任一开关变化 ⇒ 整体落盘（结构简单、读取一次到位）
-watch([showBusinessLayer, showCompetitorLayer, showBrandStoreLayer, showShoppingCenterLayer], () => {
+watch([showBusinessLayer, showCompetitorLayer, showBrandStoreLayer, showShoppingCenterLayer, showAllPoints], () => {
   try {
     localStorage.setItem(LAYER_PREF_KEY(), JSON.stringify({
       business: showBusinessLayer.value,
       competitor: showCompetitorLayer.value,
       brand: showBrandStoreLayer.value,
       center: showShoppingCenterLayer.value,
+      pointsAll: showAllPoints.value,
     }))
   } catch (_) { /* 配额满 / 隐私模式：静默降级，不影响使用 */ }
 })
@@ -7050,6 +7078,28 @@ const loadBaseMap = () => {
 // 监控底图切换
 watch(baseMapType, loadBaseMap)
 
+/**
+ * 按当前显示模式创建点位图层宿主（v1.13.454）
+ *
+ * · 全显示模式（`showAllPoints`）：一律 `L.layerGroup()` —— 逐点渲染，点了就看得见。
+ * · 聚合模式：沿用原有自适应策略 —— `count > 500` 才聚合；少量点本来就该逐点，
+ *   聚成气泡反而多一次点击才能看到是哪家店。
+ *
+ * 🔴 为什么把阈值策略收进一个函数：原先是 **6 处**各写一遍
+ *    `dataToShow.length > 500 ? cluster : layerGroup`。加「全显示」若逐处改，
+ *    必然漏掉一两处，症状是「切了全显示，某个图层还是气泡」——而且只在特定开关组合下复现，
+ *    极难排查。⛔ 以后新增点位图层也必须走本函数，不要再就地写三元表达式。
+ *
+ * @param {number} count 该图层本次要渲染的点数
+ * @returns {L.LayerGroup|L.MarkerClusterGroup}
+ */
+function createPointLayerHost(count) {
+  if (showAllPoints.value) return L.layerGroup()
+  return count > 500
+    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
+    : L.layerGroup()
+}
+
 // 加载点位
 const loadMarkers = async (skipFetch = false) => {
   // 确保地图已初始化
@@ -7087,13 +7137,16 @@ const loadMarkers = async (skipFetch = false) => {
   // 原 L.layerGroup() 默认逐点渲染 1904 家门店，日常拖动地图卡顿；
   // 聚合配置对齐竞品/品牌图层（chunkedLoading 分帧 + spiderfy），
   // popup/拖拽编辑等原事件全部保留，拖拽需在单点展开（高 zoom）时操作）
-  businessLayer = L.markerClusterGroup({
-    chunkedLoading: true,
-    spiderfyOnMaxZoom: true,
-    showCoverageOnHover: false,
-    maxClusterRadius: 50,
-    disableClusteringAtZoom: 17
-  })
+  // v1.13.454：全显示模式改回 L.layerGroup()（用户显式选择才走这条路，见 showAllPoints 说明）
+  businessLayer = showAllPoints.value
+    ? L.layerGroup()
+    : L.markerClusterGroup({
+        chunkedLoading: true,
+        spiderfyOnMaxZoom: true,
+        showCoverageOnHover: false,
+        maxClusterRadius: 50,
+        disableClusteringAtZoom: 17
+      })
   myStoreMarkerMap = {}  // 重建时清空映射
 
   console.log('开始创建标记点, 数量:', dataToShow.length)
@@ -7320,13 +7373,17 @@ const reloadBusinessLayer = () => {
     ? markerStore.markers
     : markerStore.markers.filter(m => visibleIds.includes(m.id))
 
-  businessLayer = L.markerClusterGroup({
-    chunkedLoading: true,
-    spiderfyOnMaxZoom: true,
-    showCoverageOnHover: false,
-    maxClusterRadius: 50,
-    disableClusteringAtZoom: 17
-  })
+  // v1.13.454：全显示模式下这里也必须换成 L.layerGroup() ——
+  //   否则「切了全显示 → 门店筛选/可见集一变 → 又退回气泡」，用户会以为按钮失灵。
+  businessLayer = showAllPoints.value
+    ? L.layerGroup()
+    : L.markerClusterGroup({
+        chunkedLoading: true,
+        spiderfyOnMaxZoom: true,
+        showCoverageOnHover: false,
+        maxClusterRadius: 50,
+        disableClusteringAtZoom: 17
+      })
   myStoreMarkerMap = {}  // 重建时清空映射
   dataToShow.forEach(markerData => {
     const isClosed = isStoreClosed(markerData.store_status)
@@ -7426,9 +7483,7 @@ const loadCompetitors = async (skipFetch = false) => {
     : competitorStore.activeCompetitors.filter(c => visibleIds.includes(c.id))
 
   // 创建竞品图层（超过 500 条自动聚合，避免大量 marker 导致卡顿）
-  competitorLayer = dataToShow.length > 500
-    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
-    : L.layerGroup()
+  competitorLayer = createPointLayerHost(dataToShow.length)
 
   // 竞品品牌颜色映射（避免暗色系，使用鲜艳颜色）
   const brandColors = {
@@ -7539,9 +7594,7 @@ const reloadCompetitorLayer = () => {
   const wasOnMap = map.hasLayer(competitorLayer)
   if (competitorLayer) { try { map.removeLayer(competitorLayer) } catch(e) {} }
 
-  competitorLayer = dataToShow.length > 500
-    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
-    : L.layerGroup()
+  competitorLayer = createPointLayerHost(dataToShow.length)
   const brandColors = {
     '大米先生': '#e6a23c', '谷田稻香': '#f56c6c', '吉野家': '#409eff',
     '老乡鸡': '#67c23a', '米村拌饭': '#9c27b0', '其他': '#ff9800'
@@ -7685,9 +7738,7 @@ const loadBrandStores = async (skipFetch = false) => {
   // v1.13.193：可见域走 store 的单一口径（visibleIds ∩ 图层品牌勾选）
   const dataToShow = brandStoreStore.visibleStores
 
-  brandStoreLayer = dataToShow.length > 500
-    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
-    : L.layerGroup()
+  brandStoreLayer = createPointLayerHost(dataToShow.length)
   brandMarkerMap = {}  // 清空映射表
 
   dataToShow.forEach(store => {
@@ -7764,9 +7815,7 @@ const reloadBrandStoreLayer = () => {
   const wasOnMap = map.hasLayer(brandStoreLayer)
   if (brandStoreLayer) { try { map.removeLayer(brandStoreLayer) } catch(e) {} }
 
-  brandStoreLayer = dataToShow.length > 500
-    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
-    : L.layerGroup()
+  brandStoreLayer = createPointLayerHost(dataToShow.length)
   brandMarkerMap = {}
 
   dataToShow.forEach(store => {
@@ -7871,9 +7920,7 @@ const loadShoppingCenters = async (skipFetch = false) => {
     ? shoppingCenterStore.shoppingCenters
     : shoppingCenterStore.shoppingCenters.filter(s => visibleIds.includes(s.id))
 
-  shoppingCenterLayer = dataToShow.length > 500
-    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
-    : L.layerGroup()
+  shoppingCenterLayer = createPointLayerHost(dataToShow.length)
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
@@ -7952,9 +7999,7 @@ const reloadShoppingCenterLayer = () => {
   const wasOnMap = map.hasLayer(shoppingCenterLayer)
   if (shoppingCenterLayer) { try { map.removeLayer(shoppingCenterLayer) } catch(e) {} }
 
-  shoppingCenterLayer = dataToShow.length > 500
-    ? L.markerClusterGroup({ chunkedLoading: true, spiderfyOnMaxZoom: true, showCoverageOnHover: false, maxClusterRadius: 50 })
-    : L.layerGroup()
+  shoppingCenterLayer = createPointLayerHost(dataToShow.length)
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
@@ -8788,6 +8833,133 @@ const toggleCluster = () => {
   // 无论开启还是关闭聚合，都需要更新图层显示
   console.log('[toggleCluster] 调用updateLayerDisplay')
   updateLayerDisplay()
+}
+
+// ============================================================================
+// 「全显示 / 聚合」切换（v1.13.454）
+// ----------------------------------------------------------------------------
+// 与上方 toggleCluster（统一聚合）不是一回事：
+//   toggleCluster  = 把**多个图层**合并成一个聚合组（跨类型，气泡混在一起）
+//   toggleShowAllPoints = 把**每个图层**的聚合宿主换成 L.layerGroup，逐点渲染，一个点都不合并
+// 业主需求原话：「让用户可以根据需要选择全显示或聚合」。
+//
+// 🔴 阈值为什么是 5000：生产实测点量 —— 我的门店 3085 / 竞品 16676 / 品牌门店 35685 /
+//    购物中心 7208，全开约 6.2 万。leaflet 逐点渲染在 3k 量级还能拖得动（v1.13.103 之前
+//    就是 1904 家逐点跑的），上万点开始明显掉帧，6 万点基本卡死。
+//    所以不是禁止，而是**让用户看见代价再决定**（业主选了「作用于所有已开启图层」）。
+// ============================================================================
+const ALL_POINTS_WARN_THRESHOLD = 5000
+
+/**
+ * 统计当前**已开启**图层的点数，供切换前的风险提示使用。
+ * ⚠️ 这里取的是"将要渲染的点数"（经 visibleIds 筛选后），不是库里总数 ——
+ *    品牌门店库里 3.5 万，用户只筛了 20 个品牌时不该报 3.5 万吓人。
+ */
+const countPointsForAllMode = () => {
+  const parts = []
+  let total = 0
+  const push = (label, n) => {
+    const v = Number(n) || 0
+    if (v > 0) { parts.push(`${label} ${v.toLocaleString()}`); total += v }
+  }
+  // ⚠️ 空数组 ≠ 全显：各 load 函数里是 `visibleIds == null ? all : filter(ids)`
+  //    ⇒ `[]` 表示「一个都不可见」，必须报 0，⛔ 不能因为 length 为 0 就回退成总数。
+  const effective = (vis, arr) => {
+    if (Array.isArray(vis)) return vis.length
+    return Array.isArray(arr) ? arr.length : 0
+  }
+
+  if (showBusinessLayer.value) push('我的门店', effective(markerStore.visibleIds, markerStore.markers))
+  if (showCompetitorLayer.value) push('竞品', effective(competitorStore.visibleIds, competitorStore.activeCompetitors))
+  if (showBrandStoreLayer.value) {
+    push('品牌门店', Array.isArray(brandStoreStore.visibleStores)
+      ? brandStoreStore.visibleStores.length
+      : effective(null, brandStoreStore.brandStores))
+  }
+  if (showShoppingCenterLayer.value) push('购物中心', effective(shoppingCenterStore.visibleIds, shoppingCenterStore.shoppingCenters))
+  return { total, parts }
+}
+
+/**
+ * 就地换容器的重建（v1.13.454）—— 只把已有 marker 搬进新宿主，**不重建 marker、不重新取数**
+ *
+ * 🔴 为什么不去走「重跑 loadXXX」那条路：
+ *   ① 会重新 new 一遍几千个 marker + 重绑 popup / drag 事件，切一次模式要几百毫秒；
+ *   ② 更要命的是**守卫冲突**：`tests/mapFirstPaintPrefetchGuard.test.js` 钉死了
+ *      「购物中心图层**全文件 0 处**传 skipFetch」「竞品 / 品牌门店各**恰好 1 处**」——
+ *      那条规则是为防「数据还没到就 skipFetch ⇒ 渲染 0 条且无后续触发点」。
+ *      重建路径本来就不需要取数，搬容器才是正解，⛔ 别为了省事去动那条边界。
+ *      （⚠️ 连注释里都别写出那些调用的字面量 —— 那条守卫是按字符串计数，写进注释就多算一处。）
+ *   ③ marker 对象复用 ⇒ `myStoreMarkerMap` / 各 MarkerMap 里的引用继续有效（无需重建映射）。
+ *
+ * @param {L.LayerGroup|L.MarkerClusterGroup} oldLayer 现有图层
+ * @returns {L.LayerGroup|L.MarkerClusterGroup} 换好容器的新图层（原显隐状态被保留）
+ */
+const rehostLayer = (oldLayer) => {
+  if (!oldLayer || !map) return oldLayer
+  const children = typeof oldLayer.getLayers === 'function' ? oldLayer.getLayers() : []
+  if (!children.length) return oldLayer   // 空图层不用换（下次 load 天然用新模式）
+  const next = createPointLayerHost(children.length)
+  const wasOnMap = map.hasLayer(oldLayer)
+  if (wasOnMap) {
+    try { map.removeLayer(oldLayer) } catch (e) { /* 已移除 */ }
+  }
+  // ⚠️ 直接 next.addLayer(child)：Leaflet 的 marker 不记录"父 group"，
+  //    同一个 marker 可以先后属于多个 group，只要当刻只有新 group 在图上即可。
+  children.forEach((child) => {
+    try { next.addLayer(child) } catch (e) { /* 单个 marker 异常不拖垮整层 */ }
+  })
+  if (wasOnMap) {
+    try { map.addLayer(next) } catch (e) { /* ignore */ }
+  }
+  return next
+}
+
+/**
+ * 就地重建所有已加载的点位图层 —— 让 createPointLayerHost 按新模式重新选宿主。
+ * 只处理「已经建好的图层」：没开的、没数据的层不动（它们下次 load 时天然用新模式）。
+ */
+const rebuildPointLayers = () => {
+  if (businessLayer) businessLayer = rehostLayer(businessLayer)
+  if (competitorLayer) competitorLayer = rehostLayer(competitorLayer)
+  if (brandStoreLayer) brandStoreLayer = rehostLayer(brandStoreLayer)
+  if (shoppingCenterLayer) shoppingCenterLayer = rehostLayer(shoppingCenterLayer)
+  updateLayerDisplay()
+}
+
+const toggleShowAllPoints = async () => {
+  if (!map) return
+  const next = !showAllPoints.value
+
+  if (next) {
+    const { total, parts } = countPointsForAllMode()
+    if (total > ALL_POINTS_WARN_THRESHOLD) {
+      try {
+        await ElMessageBox.confirm(
+          `当前已开启图层共 <b>${total.toLocaleString()}</b> 个点位（${parts.join('、')}）。`
+          + '全部逐点渲染会明显拖慢地图拖动，建议先在「显示门店」里关掉暂时不看的图层。'
+          + '<br/><br/>仍要展开全部点位吗？',
+          '全部展开可能卡顿',
+          {
+            confirmButtonText: '仍要展开',
+            cancelButtonText: '取消',
+            type: 'warning',
+            dangerouslyUseHTMLString: true
+          }
+        )
+      } catch (e) { return }   // 取消 ⇒ 保持原状，⛔ 不要"先切了再说"
+    }
+    // 与「统一聚合」「热力图」互斥：两者都是把点合并/铺满的渲染，与逐点显示不能共存
+    if (showCluster.value) showCluster.value = false
+    if (showHeatmap.value) {
+      showHeatmap.value = false
+      try { if (heatmapLayer && map.hasLayer(heatmapLayer)) map.removeLayer(heatmapLayer) } catch (e) {}
+    }
+  }
+
+  showAllPoints.value = next
+  rebuildPointLayers()
+  ElMessage.success(next ? '已切换为全显示：点位逐个渲染，一家一家都看得见' : '已切换为聚合显示')
 }
 
 // 门店商圈：点击切换显示
@@ -12976,6 +13148,28 @@ function getHeatmapCellStyle(nums, idx) {
 .map-nav-toggle .el-icon {
   font-size: 15px;
   flex-shrink: 0;
+}
+
+/* ===== 全显示 / 聚合（v1.13.454）：叠在全屏按钮正上方 =====
+   复用 .map-nav-toggle 的配色/圆角/热区，只改纵向位置。
+   ⚠️ 225 = 全屏按钮 bottom(183) + 高(34) + 间距(8)。
+   ⛔ 不要用 transform 上移来代替 bottom —— 顶栏收起时容器高度变化，
+      只有 absolute+bottom 才能跟着缩放控件走。 */
+.map-points-toggle {
+  bottom: 225px;
+}
+/* 全显示是"非默认、有性能代价"的状态 ⇒ 用描边式（白底蓝字）与全屏按钮区分开，
+   避免两个实心蓝按钮并排让人分不清哪个是当前激活状态。 */
+.map-points-toggle[aria-pressed="true"] {
+  color: var(--brand-primary);
+  background: #fff;
+  border: 1px solid var(--brand-primary);
+  box-shadow: 0 2px 10px rgba(var(--el-color-primary-rgb), 0.28);
+}
+.map-points-toggle[aria-pressed="true"]:hover {
+  filter: none;
+  background: rgba(var(--el-color-primary-rgb), 0.06);
+  box-shadow: 0 4px 14px rgba(var(--el-color-primary-rgb), 0.36);
 }
 
 /* ===== 整城网格分级图例（v1.13.266）===== */
