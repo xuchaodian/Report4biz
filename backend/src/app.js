@@ -6,6 +6,8 @@ import { dirname, join } from 'path'
 
 import authRoutes from './routes/auth.js'
 import markerRoutes from './routes/markers.js'
+// v1.13.455：「我的门店」列表字段偏好（改名/隐藏/排序，纯显示层）
+import markerFieldRoutes from './routes/markerFields.js'
 import competitorRoutes from './routes/competitors.js'
 // 竞品期次快照（开关店监测）：必须先于 competitorRoutes 注册（/api/competitors 的 GET /:id 会吞掉 snapshots）
 import competitorSnapshotRoutes from './routes/competitorSnapshots.js'
@@ -121,6 +123,8 @@ async function start() {
     // API路由
     app.use('/api/auth', authRoutes)
     app.use('/api/markers', markerRoutes)
+    // ⚠️ 独立前缀：若挂在 /api/markers 下，'/:id' 动态段会把 '/prefs' 吞成 id（见 vip-applications 同款说明）
+    app.use('/api/marker-fields', markerFieldRoutes)
     app.use('/api/competitors/snapshots', competitorSnapshotRoutes)
     app.use('/api/competitors', competitorRoutes)
     app.use('/api/users', userRoutes)

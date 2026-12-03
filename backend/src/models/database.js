@@ -604,6 +604,30 @@ export async function initDatabase() {
     // 索引可能已存在
   }
 
+  // ===== 「我的门店」列表字段偏好（v1.13.455）=====
+  // 用户在列表里改字段**显示名 / 隐藏 / 排序**，只影响"看得见什么"：
+  //   ⛔ 不动 markers 表结构（43 列一个不增），
+  //   ⛔ 不影响导入（后端仍按固定列名 row.xxx 取值），
+  //   ⛔ 不影响任何算法（体检 / 销售预测 / 开点余地 / AI 全按真实列名读）。
+  //
+  // 🔴 为什么 field_key 存**真实列名**而不是自定义编号：
+  //    这样"改名"永远只是换 label —— 不会出现「配置里的 key 与库里列名对不上」这种
+  //    改一次配置就整列空白的事故。前端定义的虚字段（如 population＝联通人口年月）
+  //    也用固定 key，但后端不校验白名单（只影响自己，且 43 列会持续演进，硬编码必漂移）。
+  try {
+    db.run(`
+      CREATE TABLE IF NOT EXISTS marker_field_prefs (
+        user_id INTEGER NOT NULL,
+        field_key TEXT NOT NULL,
+        label TEXT,
+        visible INTEGER DEFAULT 1,
+        sort_order INTEGER,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, field_key)
+      )
+    `)
+  } catch (e) { /* 表已存在 */ }
+
   // ===== markers 建表语句漂移补齐（v1.13.121 · 批次 D）=====
   // ⚠️ 生产 markers 有 41 列，而上面的 CREATE TABLE 只列了 36 列 ——
   //    frontage / store_area / store_status / mall_type / trade_area_type 是历史上

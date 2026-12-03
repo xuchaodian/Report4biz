@@ -104,6 +104,12 @@
         <el-option v-for="m in mallTypeList" :key="m" :label="m" :value="m" />
       </el-select>
 
+      <!-- v1.13.455：字段设置入口。放在筛选区末尾（跟"共 N 条"挨着），
+           因为它改的是"这张表怎么看"，属于视图控制而不是数据操作 -->
+      <el-button plain @click="openFieldDialog">
+        <el-icon><EditPen /></el-icon>字段设置
+      </el-button>
+
       <span class="统计">共 {{ filteredMarkers.length }} 条数据</span>
       <el-button v-if="hasActiveFilters" type="warning" plain @click="handleClearFilters">
         <el-icon><Close /></el-icon>清除筛选
@@ -130,14 +136,25 @@
              （EP i18n key el.table.selectAllLabel ⇒ 中文 locale 下为「选择所有行」）。
              补 label 既不显示也不生效。 -->
         <el-table-column type="selection" width="45" reserve-selection :selectable="(row) => !isLocked(row)" />
-        <el-table-column prop="store_code" label="编号" width="90" />
-        <el-table-column prop="brand" label="品牌" width="100" />
-        <el-table-column prop="name" label="门店名称" min-width="240">
+        <!-- v1.13.455：列由 STORE_LIST_FIELDS × 该账号的字段设置动态生成。
+             ⛔ 别再往这里手写 <el-table-column> —— 手写列不受「字段设置」控制，
+                用户改完显示名/藏完列会发现自己那列还在，或改名没生效。
+             渲染方式按 field.render 分支（name / population / typeTag / area），
+             其余走 cellText（dash:true 的字段空值显示「-」，与改造前的静态列一致）。 -->
+        <el-table-column
+          v-for="f in visibleListFields"
+          :key="f.key"
+          :prop="f.render === 'population' ? undefined : f.key"
+          :label="f.label"
+          :width="f.width"
+          :min-width="f.minWidth"
+          :align="f.align || 'left'"
+          :show-overflow-tooltip="!!f.overflow"
+        >
           <template #default="{ row }">
-            <!-- 不用 show-overflow-tooltip：它会给 .cell 加 overflow:hidden，
-                 名称一长就把后面的星级与「集团下发」标签整块裁掉。改成 flex +
-                 名称自身省略号化，星级/标签始终可见（名称全称靠 title 悬停）。 -->
-            <div class="cell-wrap">
+            <!-- 门店名称：不用 show-overflow-tooltip（会给 .cell 加 overflow:hidden，
+                 名称一长就把星级与「集团下发」标签整块裁掉）⇒ flex + 自身省略号 -->
+            <div v-if="f.render === 'name'" class="cell-wrap">
               <span class="cell-name" :title="row.name">{{ row.name }}</span>
               <span v-if="getStoreStars(row.name) > 0" class="store-stars">
                 {{ '⭐'.repeat(getStoreStars(row.name)) }}
@@ -146,45 +163,29 @@
                 集团下发
               </el-tag>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="联通人口" width="110" align="center">
-          <template #default="{ row }">
-            <template v-if="getStoreLatestMonth(row.name)">
-              <el-tooltip :content="isStoreMonthExpired(row.name) ? '数据距今超过12个月，建议更新' : '最近一次购买联通人口的数据年月'" placement="top">
-                <span :style="isStoreMonthExpired(row.name) ? { cursor: 'pointer' } : { cursor: 'pointer' }">
-                  <span v-if="isStoreMonthExpired(row.name)" style="margin-right: 2px; color: #f56c6c;">⏰</span>{{ getStoreLatestMonth(row.name) }}
-                </span>
-              </el-tooltip>
+
+            <!-- 联通人口：显示最近一次购买的数据年月，超过 12 个月加 ⏰ 提醒 -->
+            <template v-else-if="f.render === 'population'">
+              <template v-if="getStoreLatestMonth(row.name)">
+                <el-tooltip :content="isStoreMonthExpired(row.name) ? '数据距今超过12个月，建议更新' : '最近一次购买联通人口的数据年月'" placement="top">
+                  <span style="cursor: pointer;">
+                    <span v-if="isStoreMonthExpired(row.name)" style="margin-right: 2px; color: #f56c6c;">⏰</span>{{ getStoreLatestMonth(row.name) }}
+                  </span>
+                </el-tooltip>
+              </template>
+              <span v-else style="color: #c0c4cc;">-</span>
             </template>
-            <span v-else style="color: #c0c4cc;">-</span>
+
+            <el-tag v-else-if="f.render === 'typeTag'" :type="getStoreTypeTag(row.store_type)">
+              {{ row.store_type || '-' }}
+            </el-tag>
+
+            <template v-else-if="f.render === 'area'">{{ row.store_area ? row.store_area + '㎡' : '-' }}</template>
+
+            <template v-else>{{ cellText(row, f) }}</template>
           </template>
         </el-table-column>
-        <el-table-column prop="store_type" label="类型" width="100" align="center">
-          <template #default="{ row }">
-            <el-tag :type="getStoreTypeTag(row.store_type)">{{ row.store_type || '-' }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="city" label="城市" width="90" />
-        <el-table-column prop="district" label="区县" width="90" />
-        <el-table-column prop="store_status" label="门店状态" width="90" align="center">
-          <template #default="{ row }">{{ row.store_status || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="store_area" label="面积" width="80" align="right">
-          <template #default="{ row }">{{ row.store_area ? row.store_area + '㎡' : '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="seats" label="座位" width="70" align="right">
-          <template #default="{ row }">{{ row.seats || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="mall_type" label="商场类型" width="100" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.mall_type || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="trade_area_type" label="商圈类型" width="100" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.trade_area_type || '-' }}</template>
-        </el-table-column>
-        <el-table-column prop="store_category" label="门店区分" width="100" align="center">
-          <template #default="{ row }">{{ row.store_category || '-' }}</template>
-        </el-table-column>
+
         <!-- v1.13.362（361-A）：触控目标 20×20 → 44×44。
              class-name="op-cell" 供样式块按指针类型定位这一列（EP 会把该 class 加到 td 上）；
              :width 在触屏下收窄到 164（3×2 网格），桌面端仍是 220 —— 见 script 里 actionColWidth。
@@ -898,6 +899,70 @@
       </template>
     </el-dialog>
 
+    <!-- 字段设置（v1.13.455）：改显示名 / 隐藏 / 排序。
+         🔴 只改"怎么显示" —— 不动表结构、不改导入、不进算法（见 utils/storeFields.js 头注释） -->
+    <!-- ⚠️ top="6vh" + 表格 max-height=360：13 个字段在 1080p 下正好一屏放完；
+         不加这两个值时，小窗口（如笔记本 768 高）会把底部「保存」挤出视口，
+         用户以为按钮没了（实测踩到过一次）。 -->
+    <el-dialog v-model="fieldDialogVisible" title="字段设置" width="620px" top="6vh" class="dialog-fancy">
+      <div class="field-tip">
+        这里只改<b>怎么显示</b>：改中文名、隐藏暂时不看的列、调整顺序。
+        不影响导入，也不影响体检 / 销售预测 / 开点余地的计算 —— 那些按字段本身取值，改名不会让它们认不出。
+      </div>
+      <el-table :data="fieldDraft" size="small" border max-height="360" row-key="key">
+        <el-table-column label="显示" width="64" align="center">
+          <template #default="{ row }">
+            <el-checkbox
+              v-model="row.visible"
+              :disabled="row.locked"
+              :aria-label="`显示「${defaultLabelOf(row.key)}」这一列`"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="字段" width="130">
+          <template #default="{ row }">
+            <span>{{ defaultLabelOf(row.key) }}</span>
+            <el-tag v-if="row.locked" size="small" type="info" effect="plain" class="field-lock">必显</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="显示名称" min-width="200">
+          <template #default="{ row }">
+            <el-input
+              v-model="row.label"
+              size="small"
+              maxlength="20"
+              :placeholder="defaultLabelOf(row.key)"
+              :aria-label="`「${defaultLabelOf(row.key)}」的显示名称`"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column label="顺序" width="106" align="center">
+          <template #default="{ $index }">
+            <!-- 锁定列（门店名称）不参与换位：动它就等于把"认店"那一列挪走，
+                 所以它自己和它相邻的那一项都禁用按钮（⛔ 不要只禁自己——
+                 那样点相邻行仍会把锁定列挤走） -->
+            <el-button
+              link
+              :disabled="$index === 0 || !!fieldDraft[$index]?.locked || !!fieldDraft[$index - 1]?.locked"
+              :aria-label="`把「${defaultLabelOf(fieldDraft[$index]?.key)}」上移`"
+              @click="moveDraft($index, -1)"
+            >↑</el-button>
+            <el-button
+              link
+              :disabled="$index === fieldDraft.length - 1 || !!fieldDraft[$index]?.locked || !!fieldDraft[$index + 1]?.locked"
+              :aria-label="`把「${defaultLabelOf(fieldDraft[$index]?.key)}」下移`"
+              @click="moveDraft($index, 1)"
+            >↓</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="resetFieldDraft">恢复默认</el-button>
+        <el-button @click="fieldDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="fieldSaving" @click="saveFieldPrefs">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 批量补门店区分（v1.13.294） -->
     <BatchCategoryDialog
       v-model="categoryDialogVisible"
@@ -931,6 +996,8 @@ import { brandAllowed } from '@/utils/brandScope.js'
 import { get1001Dict, pick1001 } from '@/utils/smartsteps1001'
 import { SALES_BAND_OPTIONS, bandLabel } from '@/utils/salesBand'
 import { downloadStoreTemplate, downloadSalesTemplate } from '@/utils/importTemplates.js'
+// v1.13.455：列表字段设置（改名/隐藏/排序）—— 仅显示层，不进算法
+import { STORE_LIST_FIELDS, mergeFieldPrefs, buildPrefsPayload, moveField } from '@/utils/storeFields.js'
 import { DELIVERY_RATIO_MAP } from '@/utils/storeBrand'
 
 import { useMarkerStore } from '@/stores/marker'
@@ -1068,6 +1135,80 @@ const uploadRef = ref(null)
 const uploadFile = ref(null)
 const tableRef = ref(null)
 const selectedRows = ref([])
+
+// ============================================================================
+// 列表字段设置（v1.13.455）：改显示名 / 隐藏 / 排序
+// ----------------------------------------------------------------------------
+// 🔴 边界（别越界）：这里只改「怎么显示」。不动 markers 表结构、不改导入、
+//    不影响体检 / 销售预测 / 开点余地 / AI —— 那些按真实列名取值，
+//    把「门店状态」改叫「营业情况」，算法读的还是 store_status。
+// 配置按账号存（`marker_field_prefs` 表），因为字段显示习惯是个人偏好。
+// ============================================================================
+const fieldPrefs = ref([])                 // 后端返回的偏好（只含改过的字段）
+const fieldDialogVisible = ref(false)
+const fieldDraft = ref([])                 // 弹窗里编辑中的**完整**字段列表（含隐藏项）
+const fieldSaving = ref(false)
+
+/** 合并后的**全部**字段（含 visible:false），设置弹窗要用完整列表 */
+const mergedFields = computed(() => mergeFieldPrefs(fieldPrefs.value))
+/** 列表实际渲染的列（已按顺序、已过滤隐藏） */
+const visibleListFields = computed(() => mergedFields.value.filter((f) => f.visible))
+
+/** 单元格文本：dash 字段空值显示「-」，其余原样（与改造前静态列的行为逐列对齐） */
+const cellText = (row, field) => {
+  const v = row?.[field.key]
+  if (v === null || v === undefined || v === '') return field.dash ? '-' : ''
+  return v
+}
+
+/** 取某字段的**默认**显示名（设置弹窗里"原名字"那一列用，不能跟着输入框变） */
+const defaultLabelOf = (key) => STORE_LIST_FIELDS.find((f) => f.key === key)?.label || key
+
+const loadFieldPrefs = async () => {
+  try {
+    const res = await axios.get('/api/marker-fields/prefs')
+    fieldPrefs.value = res.data?.fields || []
+  } catch (e) {
+    // 🔴 读不到就用全默认：字段设置是"锦上添花"，⛔ 绝不能因为它失败把整个列表挡住
+    console.warn('[字段设置] 读取失败，回落到默认列:', e.message)
+    fieldPrefs.value = []
+  }
+}
+
+const openFieldDialog = () => {
+  // 深拷贝一份草稿：改坏了点「取消」不该污染正在渲染的列
+  fieldDraft.value = mergedFields.value.map((f) => ({ ...f }))
+  fieldDialogVisible.value = true
+}
+
+const moveDraft = (index, delta) => {
+  fieldDraft.value = moveField(fieldDraft.value, index, delta)
+}
+
+/** 恢复默认：草稿回到全默认（仍未落库，点保存才生效） */
+const resetFieldDraft = () => {
+  fieldDraft.value = mergeFieldPrefs([])
+}
+
+const saveFieldPrefs = async () => {
+  fieldSaving.value = true
+  try {
+    // 只提交与默认有差异的项（存差异 ⇒ 默认中文名将来改了老用户能跟着走）
+    const payload = buildPrefsPayload(fieldDraft.value)
+    await axios.put('/api/marker-fields/prefs', { fields: payload })
+    // 直接用提交的快照回填，不回读接口（省一次请求；mergeFieldPrefs 会把 '' 回落成默认名）
+    fieldPrefs.value = payload
+    fieldDialogVisible.value = false
+    ElMessage.success(payload.length ? '字段设置已保存' : '已恢复默认字段设置')
+    await nextTick()
+    // 列宽变了要让 EP 重新算一次布局，否则表头与内容可能错位
+    try { tableRef.value?.doLayout?.() } catch (e) { /* 非致命 */ }
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '保存字段设置失败')
+  } finally {
+    fieldSaving.value = false
+  }
+}
 
 // ★ 集团下发镜像行（sync_readonly=1）：由集团账号统一维护，本账号只读（规则 4）。
 //   前端置灰 + tooltip；后端 blockedBySyncLock 仍会 403 兜底（双拦截）。
@@ -2076,6 +2217,8 @@ watch(geocodeDialogVisible, (val) => {
 
 onMounted(async () => {
   console.log('🏪 DataView 已加载！', new Date().toISOString())
+  // v1.13.455：字段设置与门店数据**并行**拉取（互不依赖），失败也不挡列表
+  loadFieldPrefs()
   loadAllSales()
   await markerStore.fetchMarkers()
   console.log('✅ 门店列表加载完成，准备获取购买次数', markerStore.markers.length, '条')
@@ -2747,6 +2890,20 @@ const resetRanking = () => {
 </script>
 
 <style lang="scss" scoped>
+/* 字段设置弹窗（v1.13.455） */
+.field-tip {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary, #606266);
+  background: var(--el-color-info-light-9, #f4f4f5);
+  border-radius: 6px;
+}
+.field-lock {
+  margin-left: 6px;
+}
+
 .data-view {
   height: 100%;
   padding: 20px;
