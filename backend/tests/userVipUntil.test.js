@@ -182,9 +182,26 @@ describe('D/E. PUT 的权值刷新语义', () => {
     expect(await vipUntilOf(id)).toBeNull()
   })
 
-  it('E1 保留 vip 角色再次保存 ⇒ 按「自保存之日起 1 年」续期', async () => {
+  // v1.13.453：语义反转 —— 原 E1「保留 vip 角色再次保存 ⇒ 按自保存之日起续期」正是缺陷本身
+  //   （前端每次保存都带 role ⇒ 改邮箱/配额也会白送一年）。现在默认不动，续期必须显式 renew_vip。
+  //   详细矩阵见 tests/userVipRenew.test.js。
+  it('E1 保留 vip 角色再次保存（⛔ 未勾续期）⇒ 到期日原样不动', async () => {
     const { id } = await createUser('vip')
-    const r = await PUT(`/api/users/${id}`, adminToken, { role: 'vip' })
+    const before = await vipUntilOf(id)
+    // 把到期日改成 10 天后，模拟「一个还剩 10 天的 VIP」
+    const db = getDb()
+    const inTenDays = iso(10)
+    db.prepare('UPDATE users SET vip_until = ? WHERE id = ?').run(inTenDays, id)
+    const r = await PUT(`/api/users/${id}`, adminToken, { role: 'vip', email: `e_${uniq()}@t.local` })
+    expect(r.status).toBe(200)
+    expect(await vipUntilOf(id)).toBe(inTenDays)
+    expect(before).toBeTruthy()
+  })
+
+  it('E2 显式 renew_vip=true ⇒ 按当前角色自今日起重算', async () => {
+    const { id } = await createUser('vip')
+    getDb().prepare('UPDATE users SET vip_until = ? WHERE id = ?').run(iso(10), id)
+    const r = await PUT(`/api/users/${id}`, adminToken, { role: 'vip', renew_vip: true })
     expect(r.status).toBe(200)
     expect(await vipUntilOf(id)).toBe(iso(DAYS_VIP))
   })

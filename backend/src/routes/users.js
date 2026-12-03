@@ -469,7 +469,10 @@ router.put('/me', authenticate, (req, res) => {
 // 更新用户
 router.put('/:id', authenticate, requireAdmin, (req, res) => {
   try {
-    const { email, password, role, vip_until, company, quota } = req.body
+    // v1.13.453：`vip_until` 原在这里被解构却**从未使用**（死参数），已移除；
+    //   到期日只由服务端 `calcVipUntil` 计算，前端不得直接写入（防越权续期）。
+    // `renew_vip` = 管理员在编辑弹窗里显式勾选「顺延到期日」，见下方 VIP 段说明。
+    const { email, password, role, renew_vip, company, quota } = req.body
     const userId = req.params.id
 
     const db = getDb()
@@ -544,14 +547,43 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
       params.push(company)
     }
 
-    // VIP 到期：设为 VIP → 自保存日起算自动续期 1 年；设为 VIP 试用 → 自保存日起算 30 天；
-    // 未传 role 则保持既有权值不动；改为其他角色 → 清除。
-    // v1.13.158：改用文件顶部的 calcVipUntil，与 POST 共用同一份口径（原先两处各写一遍，已分叉过一次）
+    // VIP 到期日：**只在「该变」的时候才写**（v1.13.453 由「无条件重算」改为显式续期）
+    //
+    // 缺陷背景（自 v1.13.158 起潜伏，至 451 批审计发现）：
+    //   原实现只要 `finalRole ∈ {vip, trial}` 就无条件 `vip_until = calcVipUntil(finalRole)`，
+    //   而 `calcVipUntil` 是「**今天** + N 天」。前端「用户管理 → 编辑」每次保存都会带上
+    //   `role: form.role` ⇒ 管理员改邮箱／公司／配额／备注这些**与权益无关**的字段时，
+    //   到期日被静默重置为「今天 +365 / +30 天」。
+    //   ⇒ trial 账号只要被编辑一次就**永久试用**、vip 账号被编辑一次就**永久 VIP**，
+    //     界面上完全看不出来，审计里也没有记录（原审计只 diff role/quota/email/company）。
+    //   v1.13.446 起管理员频繁给子公司调配额，这条路径会被高频踩到，必须止血。
+    //
+    // 现在的写入条件（三条，缺一不写）：
+    //   ① role 真的变了（user→vip、vip→trial …）⇒ 按新角色自今日起算
+    //   ② 显式勾选 renew_vip（管理员在弹窗里主动要续期）⇒ 按**当前**角色自今日起算
+    //   ③ 该行 role 是 vip/trial 但 vip_until 为空（历史脏数据）⇒ 补写一次
+    //      🔴 为什么补 ③：app.js 的 trial 到期降级 SQL 是
+    //         `WHERE role='trial' AND vip_until IS NOT NULL AND vip_until < ?`
+    //         ⇒ vip_until 为 NULL 的 trial **永远匹配不到**，账号永久白嫖；
+    //         ai.js 的门禁也把 `!vip_until` 视为有效。故凡 role ∈ {vip,trial} 的行
+    //         vip_until 必须非空（tests/userVipUntil.test.js 的 G1 全库不变量）。
+    //   其余情况（只改邮箱/公司/配额/密码、或 vip→vip 原样保存）**一律不碰 vip_until**。
+    //   语义等价于「把隐式续期变成显式动作」，⛔ 不要把 renew 判断挪到前端就完事 ——
+    //   后端才是权威（前端不传 role 也能改邮箱，这时更要守住）。
     const finalRole = role !== undefined ? role : existingUser.role
+    const roleChanged = role !== undefined && role !== existingUser.role
+    const wantRenew = renew_vip === true || renew_vip === 1 || renew_vip === '1'
+    // 供审计 diff 用：默认等于原值（＝本次没动）
+    let vipUntilNext = existingUser.vip_until ?? null
     if (finalRole === 'vip' || finalRole === 'trial') {
-      updates.push('vip_until = ?')
-      params.push(calcVipUntil(finalRole))
+      if (roleChanged || wantRenew || !existingUser.vip_until) {
+        vipUntilNext = calcVipUntil(finalRole)
+        updates.push('vip_until = ?')
+        params.push(vipUntilNext)
+      }
     } else if (role !== undefined) {
+      // 改为非 VIP 角色 ⇒ 清除到期日，不留残留权值
+      vipUntilNext = null
       updates.push('vip_until = ?')
       params.push(null)
     }
@@ -579,7 +611,7 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
     //   提权（user→vip/trial、vip→admin …）⇒ 不 bump。
     // 为什么提权不 bump：提权不会多放行任何东西，而 bump 会把对方当场踢下线；
     //   前端判据走 GET /auth/me（**读库**）⇒ 提权后刷新页面即可见，无需重登。
-    const roleChanged = role !== undefined && role !== existingUser.role
+    // `roleChanged` 已在 VIP 段定义（v1.13.453），此处复用，⛔ 勿重复声明
     const roleDowngrade = roleChanged && isPrivilegeDowngrade(existingUser.role, role)
     const revokeAllSessions = !!password || roleDowngrade
     // 改的是**自己** ⇒ bump 会把自己当场踢下线，故按新角色/新版本号回签一枚替换
@@ -635,8 +667,11 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
           quota: quotaChanged ? newQuota : existingUser.quota,
           email: email || existingUser.email,
           company: company !== undefined ? company : existingUser.company,
+          // v1.13.453：到期日必须进审计 —— 否则「谁把某人的 VIP 续到了哪天」无从追溯，
+          //   而这正是上一版静默续期能长期不被发现的原因。
+          vip_until: vipUntilNext,
         },
-        ['role', 'quota', 'email', 'company']
+        ['role', 'quota', 'email', 'company', 'vip_until']
       )
       if (password) auditDetail.password = { changed: true }
       writeAudit({

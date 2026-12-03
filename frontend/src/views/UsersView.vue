@@ -319,10 +319,30 @@
             该账号是系统唯一的管理员，不能改为其他角色（否则下次登录将无法再进入后台）。如需降级，请先新建一个管理员。
           </div>
         </el-form-item>
+        <!-- v1.13.453：到期日改为**显式续期**。
+             背景：原先后端只要角色是 vip/trial 就无条件把 vip_until 重置为「今天 + N 天」，
+             而编辑弹窗每次保存都带 role ⇒ 改邮箱/公司/配额也会把 trial 变永久试用、vip 变永久 VIP。
+             现在三分支：①新建/角色变更 ⇒ 自动按新角色起算（无需勾选）；②角色未变 ⇒ 默认不动，
+             想续期必须勾「顺延到期日」；③改成普通用户/管理员 ⇒ 到期日自动清除。 -->
         <el-form-item v-if="form.role === 'vip' || form.role === 'trial'" label="VIP到期">
           <div style="width: 100%;">
-            <div class="quota-tip" style="color: #e6a23c;">{{ form.role === 'trial' ? 'VIP 试用自保存之日起 30 天，到期后自动恢复为普通用户' : '自保存之日起自动续期 1 年（管理员未将其改为普通用户则持续有效）' }}</div>
-            <div v-if="form.vipUntilText" style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">当前 VIP 到期：{{ form.vipUntilText }}</div>
+            <!-- ① 新建，或角色刚被改成 vip/trial：后端会自动重算，给一句说明即可 -->
+            <div v-if="!isEdit || vipRoleChanged" class="quota-tip" style="color: #e6a23c;">
+              {{ form.role === 'trial'
+                ? '保存后自今日起计算 30 天（VIP 试用），到期自动恢复为普通用户'
+                : '保存后自今日起计算 1 年' }}
+            </div>
+            <!-- ② 本来就是 vip/trial 且没改角色：默认不动到期日，续期需显式勾选 -->
+            <template v-else>
+              <el-checkbox v-model="form.renew_vip">
+                {{ form.role === 'trial' ? '顺延到期日（自今日起再 +30 天）' : '顺延到期日（自今日起再 +1 年）' }}
+              </el-checkbox>
+              <div class="quota-tip">
+                <span v-if="form.vipUntilText">当前到期：{{ form.vipUntilText }}</span>
+                <span v-else style="color: #e6a23c;">当前无到期日（历史数据，保存后按上框规则补齐）</span>
+                <span style="color: var(--text-secondary);">　·　不勾选则本次保存不改变到期日</span>
+              </div>
+            </template>
           </div>
         </el-form-item>
         <el-form-item v-if="isEdit" label="剩余次数">
@@ -927,8 +947,37 @@ const form = reactive({
   quota: 0,
   usedQuota: 0,
   remaining: 0,
-  vipUntilText: null
+  vipUntilText: null,
+  // v1.13.453：显式「顺延到期日」勾选。默认 false ⇒ 保存不会改变到期日。
+  //   ⚠️ 这个名字与后端 PUT /api/users/:id 的 body 字段一一对应，⛔ 别改名。
+  renew_vip: false
 })
+
+/**
+ * v1.13.453：编辑时的**原角色**快照。
+ *
+ * 为什么需要：到期日过去是「只要角色是 vip/trial 就无条件重算」，于是改邮箱/配额
+ * 这类无关操作也会把 trial 变成永久试用。现在后端只在「角色真的变了」或「显式
+ * 勾选续期」时才写 vip_until，前端要用它区分这两种情形来决定显示哪个提示。
+ */
+const originalRole = ref('')
+
+/**
+ * v1.13.453：本次保存是否「把角色改成 vip/trial」。
+ * 是 ⇒ 后端必定按新角色重算到期日，此时不该再显示「顺延」勾选（勾了也是同一个结果，纯噪声）。
+ */
+const vipRoleChanged = computed(() =>
+  isEdit.value && originalRole.value !== form.role && ['vip', 'trial'].includes(form.role)
+)
+
+/**
+ * v1.13.453：是否显示「顺延到期日」勾选。
+ * 只有「编辑一个本来就是 vip/trial 的账号、且没改角色」时才显示 —— 这时候保存
+ * **不会**再动到期日，想续期必须显式勾。
+ */
+const showRenewOption = computed(() =>
+  isEdit.value && originalRole.value === form.role && ['vip', 'trial'].includes(form.role)
+)
 
 
 const rules = {
@@ -1459,8 +1508,10 @@ const showAddDialog = () => {
     company: '',
     password: '',
     role: 'user',
-    quota: 0
+    quota: 0,
+    renew_vip: false
   })
+  originalRole.value = ''
   dialogVisible.value = true
 }
 
@@ -1479,8 +1530,12 @@ const handleEdit = (row) => {
     quota: row.quota || 0,
     usedQuota: row.usedQuota || 0,
     remaining: editRemaining,
-    vipUntilText: formatVipUntil(row.vip_until)
+    vipUntilText: formatVipUntil(row.vip_until),
+    // v1.13.453：每次打开都复位为「不续期」。⛔ 别沿用上一次的勾选 ——
+    //   那会让「上次勾过续期」变成隐形默认值，下一次点保存就白送一年。
+    renew_vip: false
   })
+  originalRole.value = row.role || ''
   originalRemaining.value = editRemaining
   dialogVisible.value = true
 }
@@ -1523,7 +1578,12 @@ const handleSave = async () => {
       //       不依赖 usedQuota 快照，也不受并发消费影响。口径 A 见 utils/quotaPool.js:85。
       const totalQuota = (form.quota || 0) + ((form.remaining || 0) - originalRemaining.value)
       const updateData = { email: form.email, role: form.role, company: form.company, quota: totalQuota }
-      // VIP 到期时间由后端自动计算（设为 VIP → 自保存日起续期 1 年；改为非 VIP → 清除）
+      // v1.13.453：到期日**不再由「保存」隐式刷新**。
+      //   只有显式勾了「顺延到期日」才把 renew_vip 发过去；角色变更时后端会按新角色
+      //   自动重算（这时勾选框本来就没显示），所以这里加 !vipRoleChanged 双保险。
+      if (form.renew_vip && !vipRoleChanged.value) {
+        updateData.renew_vip = true
+      }
       if (form.password) {
         updateData.password = form.password
       }
