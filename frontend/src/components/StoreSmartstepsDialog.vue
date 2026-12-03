@@ -343,7 +343,7 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import { captureMapToCanvas, captureMapOnlyCanvas, captureShoppingCenterMap } from '@/utils/mapCapture'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Loading, Tickets, Document, DocumentCopy, Cpu, Lock, Refresh, DataAnalysis } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
@@ -365,6 +365,8 @@ import { resolveBrandCategory } from '@/utils/storeBrand.js'
 import { promptCategoryIfUnmapped } from '@/utils/storeBrandPrompt.js'
 // v1.13.451：同一订单的 AI 建议本地复用（按 uid + 订单 id 存），避免重复点击重复计费
 import { readCachedAdvice, writeCachedAdvice } from '@/utils/aiAdviceCache'
+// v1.13.452：AI 数据外发知情与开关（与购买履历详情共用同一份实现）
+import { useAiEgressAllowed, ensureAiEgressConsent } from '@/utils/aiEgress'
 
 const userStore = useUserStore()
 // VIP 用户（管理员视为 VIP；VIP 试用 trial 同权）
@@ -565,27 +567,10 @@ function buildDataSummary(data) {
   } catch (e) { /* 提炼失败忽略 */ }
   return lines.length > 0 ? lines.join('；') : ''
 }
-// 4C-D4：第三方 AI 数据外发知情与开关（持久化到 localStorage）
-const AI_EGRESS_ALLOWED_KEY = 'aiEgressAllowed_v1'
-const AI_EGRESS_NOTICE_KEY = 'aiEgressNoticeSeen_v1'
-const aiEgressAllowed = ref(localStorage.getItem(AI_EGRESS_ALLOWED_KEY) !== '0')
-watch(aiEgressAllowed, (v) => { localStorage.setItem(AI_EGRESS_ALLOWED_KEY, v ? '1' : '0') })
-
-// 首次点击时的数据外发知情确认（仅提示一次，之后由开关控制）
-async function ensureAiEgressConsent() {
-  if (localStorage.getItem(AI_EGRESS_NOTICE_KEY) === '1') return true
-  try {
-    await ElMessageBox.confirm(
-      'AI 选址建议会将本单的联通人口数据摘要（人口结构/客流/消费/教育/行业等，不含个人明细）与周边环境要素发送至第三方大模型服务（火山方舟）用于生成分析，该行为会被系统留痕。是否继续？',
-      '数据外发提示',
-      { confirmButtonText: '同意并继续', cancelButtonText: '取消', type: 'warning', distinguishCancelAndClose: true }
-    )
-    localStorage.setItem(AI_EGRESS_NOTICE_KEY, '1')
-    return true
-  } catch (e) {
-    return false
-  }
-}
+// 4C-D4：第三方 AI 数据外发知情与开关
+// v1.13.452：实现收敛到 utils/aiEgress.js —— 购买履历入口（MyAccountView）原先完全没做，
+//   同一个键、同一句文案、同一套"只问一次"逻辑，两处必须共用（⛔ 别在本组件再写一份）。
+const { aiEgressAllowed } = useAiEgressAllowed()
 
 // 处理 AI 选址建议
 const handleAiAdvice = async () => {

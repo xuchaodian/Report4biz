@@ -669,6 +669,13 @@
         :description="currentDetail.source_note"
         style="margin-bottom:10px;"
       />
+      <!-- v1.13.452：AI 数据外发开关（唯一实现见 utils/aiEgress.js）。
+           🔴 刻意放在 pdfContentRef **外面** —— 开关进 PDF 会变成一个无意义的控件。
+           与本弹窗的「AI 选址建议」按钮成对出现：关掉它按钮就调不动模型。 -->
+      <div v-if="!detailLoading && currentDetail" class="ai-egress-bar">
+        <el-switch v-model="aiEgressAllowed" size="small" />
+        <span class="ai-egress-text">允许将本单数据发送至第三方 AI（火山方舟）用于生成建议</span>
+      </div>
       <div v-if="detailLoading" class="detail-loading">
         <el-icon class="is-loading"><Loading /></el-icon>
         <span>加载中...</span>
@@ -856,6 +863,8 @@ import { resolveBrandCategory } from '@/utils/storeBrand.js'
 import { promptCategoryIfUnmapped } from '@/utils/storeBrandPrompt.js'
 // v1.13.451：同一订单的 AI 建议本地复用（与 StoreSmartstepsDialog 同一份实现）
 import { readCachedAdvice, writeCachedAdvice } from '@/utils/aiAdviceCache'
+// v1.13.452：AI 数据外发知情与开关（原先本入口完全没有 ⇒ 开关形同虚设，见 utils/aiEgress.js）
+import { useAiEgressAllowed, ensureAiEgressConsent } from '@/utils/aiEgress'
 import QuotaPurchaseDialog from '@/components/QuotaPurchaseDialog.vue'
 // v1.13.321：两步验证设置卡片
 import TwoFactorCard from '@/components/TwoFactorCard.vue'
@@ -2148,6 +2157,8 @@ const aiAdviceHasText = computed(() => {
   const t = String(aiAdvice.value || '')
   return !!t && !t.startsWith('🧠') && !t.startsWith('⚠️')
 })
+// v1.13.452：数据外发开关（与门店弹窗共用 localStorage 键，「关了就是关了」）
+const { aiEgressAllowed } = useAiEgressAllowed()
 // 品牌 → 业态 的映射表与提取函数已抽到 utils/storeBrand.js（v1.13.329）
 // 🔴 原先这里与 StoreSmartstepsDialog.vue 各有一份、内容重复 ⇒ 改一处会漂移。
 //    业务口径：按**门店品牌**识别业态，⛔ 不读账户公司名（同公司可有不同业态的品牌）。
@@ -2261,6 +2272,15 @@ const handleAiAdvice = async () => {
       return
     }
   }
+
+  // ③ v1.13.452：到这里才确定要真调模型 ⇒ 校验外发开关与知情确认。
+  //    🔴 这一段原先在本入口**完全缺失**：用户在门店弹窗关掉开关后，从购买履历照样能发。
+  //    放在缓存判定之后 —— 命中缓存没有任何外发，不该被开关拦下、更不该弹知情框。
+  if (!aiEgressAllowed.value) {
+    ElMessage.warning('已关闭「允许发送数据至第三方 AI」，可在详情页重新开启后再试')
+    return
+  }
+  if (!(await ensureAiEgressConsent())) return
 
   let finalCategory = category
   if (!mapped) {
@@ -3203,6 +3223,21 @@ const handleExportExcel = async () => {
   gap: 8px;
   padding: 40px;
   color: #666;
+}
+
+/* v1.13.452：AI 数据外发开关条（在 pdfContentRef 之外，⛔ 不会进导出 PDF） */
+.ai-egress-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  background: #f5f7fa;
+  border-radius: 6px;
+}
+.ai-egress-text {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .detail-content {
