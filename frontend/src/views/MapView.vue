@@ -7100,6 +7100,31 @@ function createPointLayerHost(count) {
     : L.layerGroup()
 }
 
+/**
+ * 「我的门店」图层的宿主（v1.13.456）
+ *
+ * 🔴 与 `createPointLayerHost` 的关键区别：**不看点数，聚合模式下无条件聚合**。
+ *    · 本图层从 v1.13.103 起就是无条件 cluster（原 1904 家逐点渲染卡顿才改的），
+ *      「>500 才聚合」那条自适应只适用于竞品 / 品牌门店 / 购物中心（少量点时逐点更直观）。
+ *    · 454 的 bug 正是把本图层也塞进了 `createPointLayerHost` ⇒ **≤500 家门店的账号**
+ *      从「全显示」切回「聚合」时，宿主被建成 `L.layerGroup()` ⇒ 地图上不聚合，
+ *      而刷新走 `loadMarkers` 又是无条件 cluster ⇒ 表现为「要刷新一次才聚合」。
+ *    · `disableClusteringAtZoom: 17` 必须保留：首屏就是这个配置（17 级起逐点显示），
+ *      换宿主时若丢掉它，切一次模式后高缩放下的行为就和首屏不一致。
+ *
+ * ⛔ 不要再把这段三元表达式抄回 `loadMarkers` / `reloadBusinessLayer`（曾经三处各写一遍）。
+ */
+function createBusinessLayerHost() {
+  if (showAllPoints.value) return L.layerGroup()
+  return L.markerClusterGroup({
+    chunkedLoading: true,
+    spiderfyOnMaxZoom: true,
+    showCoverageOnHover: false,
+    maxClusterRadius: 50,
+    disableClusteringAtZoom: 17
+  })
+}
+
 // 加载点位
 const loadMarkers = async (skipFetch = false) => {
   // 确保地图已初始化
@@ -7138,15 +7163,8 @@ const loadMarkers = async (skipFetch = false) => {
   // 聚合配置对齐竞品/品牌图层（chunkedLoading 分帧 + spiderfy），
   // popup/拖拽编辑等原事件全部保留，拖拽需在单点展开（高 zoom）时操作）
   // v1.13.454：全显示模式改回 L.layerGroup()（用户显式选择才走这条路，见 showAllPoints 说明）
-  businessLayer = showAllPoints.value
-    ? L.layerGroup()
-    : L.markerClusterGroup({
-        chunkedLoading: true,
-        spiderfyOnMaxZoom: true,
-        showCoverageOnHover: false,
-        maxClusterRadius: 50,
-        disableClusteringAtZoom: 17
-      })
+  // v1.13.456：改走 createBusinessLayerHost —— 「我的门店」聚合是无条件的，⛔ 不套 >500 阈值
+  businessLayer = createBusinessLayerHost()
   myStoreMarkerMap = {}  // 重建时清空映射
 
   console.log('开始创建标记点, 数量:', dataToShow.length)
@@ -7375,15 +7393,8 @@ const reloadBusinessLayer = () => {
 
   // v1.13.454：全显示模式下这里也必须换成 L.layerGroup() ——
   //   否则「切了全显示 → 门店筛选/可见集一变 → 又退回气泡」，用户会以为按钮失灵。
-  businessLayer = showAllPoints.value
-    ? L.layerGroup()
-    : L.markerClusterGroup({
-        chunkedLoading: true,
-        spiderfyOnMaxZoom: true,
-        showCoverageOnHover: false,
-        maxClusterRadius: 50,
-        disableClusteringAtZoom: 17
-      })
+  // v1.13.456：统一走 createBusinessLayerHost（聚合模式下无条件聚合，不套 >500 阈值）
+  businessLayer = createBusinessLayerHost()
   myStoreMarkerMap = {}  // 重建时清空映射
   dataToShow.forEach(markerData => {
     const isClosed = isStoreClosed(markerData.store_status)
@@ -8893,13 +8904,15 @@ const countPointsForAllMode = () => {
  *   ③ marker 对象复用 ⇒ `myStoreMarkerMap` / 各 MarkerMap 里的引用继续有效（无需重建映射）。
  *
  * @param {L.LayerGroup|L.MarkerClusterGroup} oldLayer 现有图层
+ * @param {boolean} isBusiness 是否「我的门店」图层 —— 它聚合是无条件的，⛔ 不能套 >500 阈值
  * @returns {L.LayerGroup|L.MarkerClusterGroup} 换好容器的新图层（原显隐状态被保留）
  */
-const rehostLayer = (oldLayer) => {
+const rehostLayer = (oldLayer, isBusiness = false) => {
   if (!oldLayer || !map) return oldLayer
   const children = typeof oldLayer.getLayers === 'function' ? oldLayer.getLayers() : []
   if (!children.length) return oldLayer   // 空图层不用换（下次 load 天然用新模式）
-  const next = createPointLayerHost(children.length)
+  // v1.13.456：门店图层走专用工厂（无条件聚合），其余图层才用「>500 才聚合」的自适应
+  const next = isBusiness ? createBusinessLayerHost() : createPointLayerHost(children.length)
   const wasOnMap = map.hasLayer(oldLayer)
   if (wasOnMap) {
     try { map.removeLayer(oldLayer) } catch (e) { /* 已移除 */ }
@@ -8920,7 +8933,7 @@ const rehostLayer = (oldLayer) => {
  * 只处理「已经建好的图层」：没开的、没数据的层不动（它们下次 load 时天然用新模式）。
  */
 const rebuildPointLayers = () => {
-  if (businessLayer) businessLayer = rehostLayer(businessLayer)
+  if (businessLayer) businessLayer = rehostLayer(businessLayer, true)   // 门店：无条件聚合
   if (competitorLayer) competitorLayer = rehostLayer(competitorLayer)
   if (brandStoreLayer) brandStoreLayer = rehostLayer(brandStoreLayer)
   if (shoppingCenterLayer) shoppingCenterLayer = rehostLayer(shoppingCenterLayer)

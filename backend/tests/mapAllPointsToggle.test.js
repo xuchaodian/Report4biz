@@ -40,6 +40,30 @@ function bodyOf(fnName) {
   return ''
 }
 
+/**
+ * 按「前缀」抠函数体：只要前缀还在就能定位，签名改了也不影响。
+ *
+ * 🔴 为什么需要它：`bodyOf('function createBusinessLayerHost()')` 这种**带完整签名**的写法，
+ *    一旦有人给函数加个参数（`(count)`），`indexOf` 就找不到 ⇒ 返回 '' ⇒
+ *    `expect('').not.toMatch(...)` 全部通过 ⇒ **守卫静默变绿**。
+ *    证伪时实测踩到了这一点（往门店工厂里塞回 `count > 500` 后，D1 依然通过）。
+ */
+function fnBody(prefix) {
+  const start = SRC.indexOf(prefix)
+  if (start < 0) return ''
+  const braceStart = SRC.indexOf('{', start)
+  if (braceStart < 0) return ''
+  let depth = 0
+  for (let i = braceStart; i < SRC.length; i++) {
+    if (SRC[i] === '{') depth++
+    else if (SRC[i] === '}') {
+      depth--
+      if (depth === 0) return SRC.slice(braceStart, i + 1)
+    }
+  }
+  return ''
+}
+
 describe('A. 图层宿主必须统一走 createPointLayerHost', () => {
   it('A1 工厂函数存在，且全显示模式返回 L.layerGroup()', () => {
     expect(SRC).toContain('function createPointLayerHost(count)')
@@ -58,11 +82,21 @@ describe('A. 图层宿主必须统一走 createPointLayerHost', () => {
     expect(SRC).not.toMatch(/dataToShow\.length\s*>\s*500\s*\?\s*L\.markerClusterGroup/)
   })
 
-  it('A4 businessLayer 的两处创建点都必须有 showAllPoints 分支', () => {
-    // 出现 `businessLayer = showAllPoints.value` 的次数 = 创建点数量
-    const assigns = SRC.match(/businessLayer = showAllPoints\.value/g) || []
+  it('A4 businessLayer 的两处创建点都必须走专用工厂', () => {
+    // 出现 `businessLayer = createBusinessLayerHost()` 的次数 = 创建点数量
+    const assigns = SRC.match(/businessLayer = createBusinessLayerHost\(\)/g) || []
     expect(assigns.length, 'businessLayer 有两个创建点（初次加载 + 可见集变化重建），漏一个就会"切了又退回去"').toBe(2)
-    expect(SRC).toMatch(/businessLayer = showAllPoints\.value\s*\n\s*\? L\.layerGroup\(\)/)
+  })
+
+  it('A5 门店宿主工厂：聚合模式下无条件聚合，且保留 disableClusteringAtZoom: 17', () => {
+    const body = fnBody('function createBusinessLayerHost')
+    expect(body.length, 'createBusinessLayerHost 函数体没抠到 —— 被改名了？').toBeGreaterThan(20)
+    expect(body).toContain('if (showAllPoints.value) return L.layerGroup()')
+    expect(body).toContain('L.markerClusterGroup(')
+    expect(body).toContain('disableClusteringAtZoom: 17')
+    // 🔴 v1.13.456 的回归点：门店图层**不许**套「>500 才聚合」的自适应阈值，
+    //    否则 ≤500 家门店的账号切回聚合时宿主是 layerGroup ⇒ 不聚合，刷新才恢复。
+    expect(body, '门店图层又套上了 >500 阈值 —— ≤500 家的账号会「切回聚合不聚合」').not.toMatch(/>\s*500/)
   })
 })
 
@@ -86,7 +120,8 @@ describe('B. 切换函数的行为契约', () => {
 
   it('B4 重建走「只换容器」（rehostLayer），⛔ 不重跑 loadXXX、不重新取数', () => {
     const body = bodyOf('const rebuildPointLayers = ()')
-    expect(body).toContain('rehostLayer(businessLayer)')
+    // 门店图层必须显式传 isBusiness=true（否则回落到「>500 才聚合」，小账号切回不聚合）
+    expect(body).toContain('rehostLayer(businessLayer, true)')
     expect(body).toContain('rehostLayer(competitorLayer)')
     expect(body).toContain('rehostLayer(brandStoreLayer)')
     expect(body).toContain('rehostLayer(shoppingCenterLayer)')
@@ -97,10 +132,11 @@ describe('B. 切换函数的行为契约', () => {
     expect(body).not.toMatch(/loadBrandStores\(true\)/)
   })
 
-  it('B4b rehostLayer 在图层为空时原样返回（不白换一个空宿主）', () => {
-    const body = bodyOf('const rehostLayer = (oldLayer)')
-    expect(body).toContain("if (!children.length) return oldLayer")
-    expect(body).toContain('createPointLayerHost(children.length)')
+  it('B4b rehostLayer 空图层原样返回，且按 isBusiness 选不同工厂', () => {
+    const body = bodyOf('const rehostLayer = (oldLayer, isBusiness = false)')
+    expect(body).toContain('if (!children.length) return oldLayer')
+    // 门店走专用工厂；其余图层才用「>500 才聚合」
+    expect(body).toContain('isBusiness ? createBusinessLayerHost() : createPointLayerHost(children.length)')
     // 原显隐状态要保留：在图上才放回去，不在图上就别硬塞
     expect(body).toContain('const wasOnMap = map.hasLayer(oldLayer)')
   })
@@ -141,5 +177,44 @@ describe('C. 按钮与布局', () => {
     const block = SRC.slice(i, i + 300)
     expect(block).toContain('background: #fff')
     expect(block).toContain('border: 1px solid var(--brand-primary)')
+  })
+})
+
+/**
+ * D 组是 v1.13.456 的回归守卫。
+ *
+ * 454 上线后的真实反馈：「点聚合 → 全显示，再点全显示，地图没聚合，要刷新一次才行」。
+ * 根因：`rehostLayer` 用 `createPointLayerHost(children.length)` 选宿主，而那个工厂带
+ * 「>500 才聚合」的自适应阈值 —— **我的门店 ≤500 家时被建成 layerGroup**，于是不聚合；
+ * 刷新走 `loadMarkers` 又是无条件 cluster，所以"刷新一下就好了"。
+ *
+ * 这条 bug 只在**小账号**复现（大账号 3000 家永远 >500，测不出来），
+ * 所以必须用结构化断言钉死：门店图层的聚合是**无条件**的，配置只允许写在一处。
+ */
+describe('D. 门店图层聚合必须无条件（v1.13.456 回归）', () => {
+  it('D1 门店宿主工厂里不许出现「>500」阈值', () => {
+    const body = fnBody('function createBusinessLayerHost')
+    expect(body.length, 'createBusinessLayerHost 函数体没抠到 —— 守卫会假绿').toBeGreaterThan(20)
+    expect(body).not.toMatch(/>\s*500/)
+  })
+
+  it('D2 loadMarkers / reloadBusinessLayer 不得再手写聚合配置（单一真源）', () => {
+    // 注释里常引用旧写法（解释为什么改掉），必须剥离，否则假红
+    const strip = (s) => s.split('\n')
+      .filter((l) => {
+        const t = l.trim()
+        return !(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*'))
+      })
+      .join('\n')
+    for (const fn of ['const loadMarkers = async', 'const reloadBusinessLayer = ()']) {
+      const body = strip(bodyOf(fn))
+      expect(body, `${fn} 里又手写了 L.markerClusterGroup —— 应改调 createBusinessLayerHost()`)
+        .not.toContain('markerClusterGroup')
+      expect(body, `${fn} 没有走 createBusinessLayerHost`).toContain('createBusinessLayerHost()')
+    }
+  })
+
+  it('D3 rehostLayer 的 isBusiness 缺省为 false（其余图层行为不变）', () => {
+    expect(SRC).toContain('const rehostLayer = (oldLayer, isBusiness = false)')
   })
 })
