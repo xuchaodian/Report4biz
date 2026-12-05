@@ -36,6 +36,9 @@ import express from 'express'
 import { getDb } from '../models/database.js'
 import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { fetchPointPopulation } from './smartsteps.js'
+// 🔴 v1.13.457：账期校验走独立 util（⛔ 不从这里引 smartsteps —— 测试会整模块 mock，
+//    命名导出会变成 undefined，校验静默失效）。
+import { checkCityMonth } from '../utils/unicomMonth.js'
 // 🔴 复用判据从零依赖工具文件取，⛔ 不从 smartsteps.js 取：
 //    测试会把 smartsteps 整模块 mock 掉，从那里命名导入会变成 undefined ⇒ B 逻辑静默失效。
 import { REUSE_TOL_M, radiusIncludes, parseRadii } from '../utils/reuseKey.js'
@@ -813,6 +816,20 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
     const parsed = parseParams(req.body)
     if (!parsed.ok) return res.status(400).json({ success: false, code: parsed.code, errors: parsed.errors })
     const p = parsed.params
+
+    // 🔴 v1.13.457：账期闸 —— 空值补最新实测月（UI「默认最新可用」才成立），
+    //    列表外的月直接 400，⚠️ 必须**在 runCoarse / 熔断 / 精算之前**，
+    //    否则会拿无数据月把 30~50 个点白跑一遍。
+    const monthCheck = await checkCityMonth(p.cityMonth)
+    if (!monthCheck.ok) {
+      return res.status(400).json({
+        success: false,
+        code: 'bad_params',
+        errors: [{ field: 'cityMonth', message: monthCheck.message }]
+      })
+    }
+    p.cityMonth = monthCheck.month
+
     const db = getDb()
     const user = req.user
 

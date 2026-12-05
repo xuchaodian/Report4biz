@@ -8,6 +8,8 @@ import { checkQuota, buildGateError } from '../utils/quotaGate.js'
 import { parsePopulation1001 } from '../utils/unicomPopulation.js'
 import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
 import { UNICOM_REPORT_RADII } from '../utils/siteSelectConfig.js'
+// 🔴 v1.13.457：账期只能问上游（免费探测），⛔ 别再在这里写「当前月 − N」的日历推算
+import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth } from '../utils/unicomMonth.js'
 
 const router = express.Router()
 
@@ -237,48 +239,16 @@ router.get('/token', authenticate, async (req, res) => {
  * 联通 getData 数据通常滞后当前约2个月，正式查询前先用 getCityMonth 探测，
  * 避免选中无数据月份导致 60元/次 的无效调用。
  * 返回内部格式: [{ value: 'YYYYMM', label: 'YYYY年M月' }]，最新在前
+ *
+ * 🔴 v1.13.457：探测 + 归一化 + 6h 缓存全部下沉到 `utils/unicomMonth.js`。
+ *    商圈刷新、精算兜底读的是**同一份缓存** —— 不会再出现
+ *    「前端列表只有 9/10 月、后端却在查 11 月」这种前后不一致。
  */
 router.get('/months', authenticate, async (req, res) => {
   try {
-    // 复用 getAuthorization 的 token 缓存（10min）
-    const token = await getAuthorization()
-
-    const response = await fetchWithTimeout(`${SMARTSTEPS_CONFIG.baseUrl}/server/openApi/getCityMonth`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'authorization': token
-      }
-    }, DEFAULT_HTTP_TIMEOUT_MS)
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`查询数据月份失败: ${response.status} ${errorText}`)
-    }
-
-    const apiResponse = await response.json()
-    if (apiResponse.code !== 200) {
-      throw new Error('数据月份响应异常: ' + JSON.stringify(apiResponse))
-    }
-
-    const rawMonths = Array.isArray(apiResponse.data) ? apiResponse.data : []
-    // 归一化：兼容联通返回 "YYYY-MM"（实测）与 "YYYYMM" 两种格式
-    const months = rawMonths
-      .map((m) => {
-        const s = String(m).trim()
-        const match = s.match(/^(\d{4})[-]?(\d{1,2})$/)
-        if (!match) return null
-        const year = match[1]
-        const monthNum = parseInt(match[2], 10)
-        if (monthNum < 1 || monthNum > 12) return null
-        return { value: `${year}${String(monthNum).padStart(2, '0')}`, label: `${year}年${monthNum}月` }
-      })
-      .filter(Boolean)
-      // 去重 + 倒序（最新在前）
-      .sort((a, b) => String(b.value).localeCompare(String(a.value)))
-      .filter((m, i, arr) => i === 0 || m.value !== arr[i - 1].value)
-
-    res.json({ months, raw: rawMonths })
+    const r = await fetchCityMonths({ force: req.query.force === '1' })
+    if (!r.ok) throw new Error(r.error)
+    res.json({ months: r.months, raw: r.raw, cached: r.cached })
   } catch (error) {
     console.error('获取数据月份失败:', error)
     res.status(500).json({ message: error.message })
@@ -404,9 +374,19 @@ router.post('/query', authenticate, async (req, res) => {
     // 初始化缓存表（如果不存在）
     initCacheTable(db)
     
+    // 🔴 v1.13.457：账期必须先过「联通实测月」这道闸（在缓存、配额之前）
+    //    · 传空 ⇒ 补成最新实测月（前端「默认最新可用」才不是空话）
+    //    · 传了上游没出数的月（如 202611）⇒ 400 直接挡掉，别白跑一趟上游
+    //    · 探测失败 ⇒ fail-open 放行，不因免费接口故障挡死付费功能
+    const monthCheck = await checkCityMonth(cityMonth)
+    if (!monthCheck.ok) {
+      return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+    }
+    const effectiveMonth = monthCheck.month
+
     // 先检查是否有缓存数据
     const servicesStr = Array.isArray(services) ? services.sort().join(',') : services
-    const cachedData = findCache(db, centerLng, centerLat, radius, cityMonth, services)
+    const cachedData = findCache(db, centerLng, centerLat, radius, effectiveMonth, services)
     
     if (cachedData) {
       console.log('命中缓存，直接返回数据')
@@ -454,7 +434,7 @@ router.post('/query', authenticate, async (req, res) => {
     // 构建请求 - 根据联通API格式
     const requestBody = {
       codes: Array.isArray(services) ? services.join(',') : services,
-      cityMonth: cityMonth || '',
+      cityMonth: effectiveMonth,
       radius: radius,
       polygons: wkt  // 直接使用point格式
     }
@@ -529,7 +509,7 @@ router.post('/query', authenticate, async (req, res) => {
           //        （面积差 9 倍）。
           //   ⇒ 记录口径必须等于扣费口径：一个圆 = 一次配额 = 一行 purchases。
           JSON.stringify([radius]),
-          cityMonth || '',
+          effectiveMonth,
           actualQuotaUsed,
           recordStatus,
           JSON.stringify({ querySuccess, apiResult: result, refunded: isEmptyData })
@@ -541,7 +521,7 @@ router.post('/query', authenticate, async (req, res) => {
           db.prepare(`UPDATE admin_quota SET remaining_quota = remaining_quota - ? WHERE id = 1`).run(QUOTA_UNIT)
 
           // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）
-          saveToCache(db, centerLng, centerLat, radius, cityMonth, services, result)
+          saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result)
         }
         db.commitTx()
       } catch (txError) {
@@ -639,15 +619,10 @@ function distMeters(lng1, lat1, lng2, lat2) {
   return 2 * R * Math.asin(Math.sqrt(a))
 }
 
-/** 本地推算最新数据月份（兜底用；前端一般会先调免费的 /months 传进来） */
-function latestMonthLocal() {
-  const now = new Date()
-  let m = now.getMonth()      // 0-based，减 1 得"上个月"
-  let y = now.getFullYear()
-  m -= 1
-  if (m < 0) { m += 12; y -= 1 }
-  return `${y}${String(m + 1).padStart(2, '0')}`
-}
+// 🔴 v1.13.457：这里原有的「本地推算最新月（当前月 − 1）」函数**已删除** —— 它算出的 202611
+//    上游根本没有数据，智能选址「默认最新可用」会整轮跑空。
+//    现在唯一口径是 `utils/unicomMonth.js::resolveLatestCityMonth()`：先问 getCityMonth，
+//    问不到才回落「当前月 − 2」（与前端 recentLocalMonths 同口径）。
 
 /**
  * 扣 1 次配额 + 写「本次请求账号」的 purchases —— 缓存命中与真调上游**共用同一段**。
@@ -831,7 +806,7 @@ export async function fetchPointPopulation(db, user, opts = {}) {
             const err = buildGateError(gate)
             return { ok: false, status: err.status, body: err.body }
           }
-          const month = cacheMonth || latestMonthLocal()
+          const month = cacheMonth || await resolveLatestCityMonth()
           const rec = chargeAndRecord(db, user, {
             gate, lng: gLng, lat: gLat, radius, cityMonth: month,
             storeName, storeType, resultData: apiResult, cacheHit: true
@@ -882,7 +857,7 @@ export async function fetchPointPopulation(db, user, opts = {}) {
     return { ok: false, status: err.status, body: err.body }
   }
 
-  const cityMonth = String(opts.cityMonth || '') || latestMonthLocal()
+  const cityMonth = String(opts.cityMonth || '') || await resolveLatestCityMonth()
   let result
   try {
     const token = await getAuthorization()
@@ -945,11 +920,17 @@ router.post('/population', authenticate, async (req, res) => {
   if (!REPORT_RADII.includes(radius)) {
     return res.status(400).json({ message: `半径只支持 ${REPORT_RADII.map((r) => r / 1000 + 'km').join(' / ')}` })
   }
+  // 🔴 v1.13.457：账期先过「联通实测月」闸（空 ⇒ 补最新；列表外 ⇒ 400）
+  const monthCheck = await checkCityMonth(body.cityMonth)
+  if (!monthCheck.ok) {
+    return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+  }
+
   const r = await fetchPointPopulation(getDb(), req.user, {
     lng: body.lng,
     lat: body.lat,
     radius,
-    cityMonth: body.cityMonth,
+    cityMonth: monthCheck.month,
     storeName: body.storeName,
     storeType: 'report',
     probeOnly: !!body.probeOnly

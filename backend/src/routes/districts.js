@@ -2,6 +2,8 @@ import express from 'express'
 import { getDb } from '../models/database.js'
 import { authenticate } from '../middleware/auth.js'
 import { getAuthorization } from './smartsteps.js'
+// 🔴 v1.13.457：账期唯一来源（先问上游 getCityMonth，失败才回落「当前月 − 2」）
+import { resolveLatestCityMonth } from '../utils/unicomMonth.js'
 import { fetchWithTimeout, SLOW_HTTP_TIMEOUT_MS } from '../utils/httpTimeout.js'
 import { checkQuota, buildGateError } from '../utils/quotaGate.js'
 import { getGeoObject } from '../models/geoStore.js'
@@ -185,15 +187,9 @@ async function queryUnicomPolygon(wkt, cityMonth) {
   return api.data
 }
 
-// 计算最新数据月份（当前月-1）
-function getLatestCityMonth() {
-  const now = new Date()
-  let month = now.getMonth()
-  let year = now.getFullYear()
-  month -= 1
-  if (month < 0) { month += 12; year -= 1 }
-  return `${year}${String(month + 1).padStart(2, '0')}`
-}
+// 🔴 v1.13.457：原 `getLatestCityMonth()`（当前月 − 1）已删除 —— 2026-12 起它算出 202611，
+//    上游根本没这个月 ⇒ 「刷新最新数据」永远返回「暂无人口数据」。
+//    现在由调用方用 `resolveLatestCityMonth()`（问上游，失败回落当前月 − 2）算好后传进来。
 
 // 1001 返回中提取总人口（pall_sum）
 function extractPopulation(data) {
@@ -213,7 +209,7 @@ function extractPopulation(data) {
  *
  * @returns {{feature:object, wkt:string, polygonKey:string, cityMonth:string} | null}
  */
-function resolveBoundary(db, city, name, res) {
+function resolveBoundary(db, city, name, res, cityMonth) {
   const files = db.prepare(`SELECT id, name FROM shapefiles WHERE category = 'other' AND name LIKE ?`)
     .all(`%${String(city).replace(/市$/, '')}%`)
   let feature = null
@@ -231,7 +227,6 @@ function resolveBoundary(db, city, name, res) {
   const expanded = expandToMinArea(feature.geometry)
   const wkt = buildPolygonWkt(expanded)
   if (!wkt) return null
-  const cityMonth = getLatestCityMonth()
   const polygonKey = crypto.createHash('md5').update(wkt).digest('hex')
   return { feature, wkt, polygonKey, cityMonth }
 }
@@ -247,9 +242,13 @@ router.post('/refresh', authenticate, async (req, res) => {
     const db = getDb()
     initDistrictCacheTable(db)
 
-    const bound = resolveBoundary(db, city, name, res)
+    // 🔴 v1.13.457：账期必须问上游（免费 getCityMonth，6h 缓存）——
+    //    旧实现算「当前月 − 1」，2026-12 起恒为 202611（上游无此月）⇒ 刷新永远「暂无数据」。
+    const cityMonth = await resolveLatestCityMonth()
+
+    const bound = resolveBoundary(db, city, name, res, cityMonth)
     if (!bound) return res.status(404).json({ message: '商圈不存在' })
-    const { wkt, polygonKey, cityMonth } = bound
+    const { wkt, polygonKey } = bound
 
     // 1. 查缓存（同 WKT + 月份命中 → 免费）
     const cached = db.prepare(`SELECT result_data FROM district_cache WHERE polygon_key = ? AND city_month = ?`).get(polygonKey, cityMonth)
