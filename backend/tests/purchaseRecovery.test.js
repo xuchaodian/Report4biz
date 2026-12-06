@@ -193,12 +193,12 @@ describe('StoreSmartstepsDialog 断线恢复接线（源码守卫）', () => {
 
   it('G1 executeQuery 内必须同时做「网络层判定」与「回查履历」', () => {
     expect(exec.length).toBeGreaterThan(500)
-    expect(exec).toMatch(/isNetworkLayerError\(/)
+    expect(exec).toMatch(/isUncertainPurchaseError\(/)
     expect(exec).toMatch(/recoverLostPurchase\(/)
   })
 
   it('G1b 断线分支必须**先于**通用失败分支（否则先被记成 error，恢复成死代码）', () => {
-    const iNet = exec.indexOf('isNetworkLayerError(')
+    const iNet = exec.indexOf('isUncertainPurchaseError(')
     const iGeneric = exec.indexOf("error: e.response?.data?.message")
     expect(iNet).toBeGreaterThan(-1)
     expect(iGeneric).toBeGreaterThan(-1)

@@ -30,7 +30,10 @@ import path from 'node:path'
 import {
   NETWORK_RECOVERY_WINDOW_MS,
   RECOVERY_RETRY_DELAY_MS,
+  RECOVERY_RETRY_DELAYS_MS,
+  RECOVERY_TOTAL_WAIT_MS,
   isNetworkLayerError,
+  isUncertainPurchaseError,
   matchRecentPurchase,
   attemptRecovery,
   reconcileUncertain,
@@ -190,6 +193,22 @@ describe('B. attemptRecovery 编排', () => {
     expect(RECOVERY_RETRY_DELAY_MS).toBeLessThan(30000)
   })
 
+  it('B8 两次都查不到 ⇒ 最多查三次（0s / 8s / 16s），⛔ 无限重试', async () => {
+    const fetchList = vi.fn().mockResolvedValue([])
+    const waits = []
+    const r = await attemptRecovery({
+      radius: 500,
+      cityMonth: '202610',
+      fetchList,
+      fetchDetail: vi.fn(),
+      now: () => NOW,
+      wait: async (ms) => { waits.push(ms) }
+    })
+    expect(r).toBeNull()
+    expect(fetchList).toHaveBeenCalledTimes(3)
+    expect(waits).toEqual(RECOVERY_RETRY_DELAYS_MS)
+  })
+
   it('B7 默认 wait 是真等（不传 wait 时不报错）', async () => {
     const fetchList = vi.fn().mockResolvedValue([])
     const r = await attemptRecovery({
@@ -262,7 +281,7 @@ describe('D. SmartstepsPanel 源码守卫', () => {
   })
 
   it('D2 逐圆 catch 必须区分网络层失败（断线 ≠ 业务失败）', () => {
-    expect(PANEL_SRC).toMatch(/isNetworkLayerError/)
+    expect(PANEL_SRC).toMatch(/isUncertainPurchaseError/)
   })
 
   it('D3 必须真的调恢复编排 attemptRecovery', () => {
@@ -293,10 +312,10 @@ describe('D. SmartstepsPanel 源码守卫', () => {
    *    所以这里额外钉死：断线判定的条件表达式必须是**裸调用**，⛔ 不许被任何
    *    前置条件短路（`false &&` / `&& false` / `&& !1` 都算）。
    */
-  it('D8 断线判定不得被短路（条件必须就是 isNetworkLayerError(e) 本身）', () => {
-    const m = exec.match(/if\s*\(([^)]*isNetworkLayerError\(e\)[^)]*)\)/)
-    expect(m, '必须存在 if (... isNetworkLayerError(e) ...) 分支').not.toBeNull()
-    expect(m[1].trim()).toBe('isNetworkLayerError(e)')
+  it('D8 断线判定不得被短路（条件必须就是 isUncertainPurchaseError(e) 本身）', () => {
+    const m = exec.match(/if\s*\(([^)]*isUncertainPurchaseError\(e\)[^)]*)\)/)
+    expect(m, '必须存在 if (... isUncertainPurchaseError(e) ...) 分支').not.toBeNull()
+    expect(m[1].trim()).toBe('isUncertainPurchaseError(e)')
   })
 })
 
@@ -323,7 +342,7 @@ describe('E. BatchSmartstepsDialog 源码守卫', () => {
   })
 
   it('E2 必须区分网络层失败', () => {
-    expect(BATCH_SRC).toMatch(/isNetworkLayerError/)
+    expect(BATCH_SRC).toMatch(/isUncertainPurchaseError/)
   })
 
   it('E3 必须有 uncertainCount 计数（断线且查不到 = 未知，不是"接口异常"）', () => {
@@ -355,9 +374,9 @@ describe('E. BatchSmartstepsDialog 源码守卫', () => {
 
   // 与 D8 同因：源码守卫查不出「写了但走不到」，必须钉死条件不被短路
   it('E8 批量断线判定也不得被短路', () => {
-    const m = exec.match(/if\s*\(([^)]*isNetworkLayerError\(e\)[^)]*)\)/)
-    expect(m, '必须在 catch 里判 isNetworkLayerError(e)').not.toBeNull()
-    expect(m[1].trim()).toBe('isNetworkLayerError(e)')
+    const m = exec.match(/if\s*\(([^)]*isUncertainPurchaseError\(e\)[^)]*)\)/)
+    expect(m, '必须在 catch 里判 isUncertainPurchaseError(e)').not.toBeNull()
+    expect(m[1].trim()).toBe('isUncertainPurchaseError(e)')
   })
 })
 
@@ -405,8 +424,9 @@ describe('G. 断线核对期间必须有可见文案', () => {
     expect(t).toMatch(/勿重复下单/)
   })
 
-  it('G3 有等待时才写「约 8 秒」，且秒数随 retryDelay 走（⛔ 写死常量）', () => {
-    expect(recoveryProgressText()).toMatch(/约\s*8\s*秒/)
+  it('G3 有等待时才写秒数，且秒数随传参走（⛔ 写死常量）', () => {
+    // 默认＝单点两次重试的累计等待（460 起 16 秒，覆盖 15 秒级落库）
+    expect(recoveryProgressText()).toMatch(new RegExp(`约\\s*${Math.round(RECOVERY_TOTAL_WAIT_MS / 1000)}\\s*秒`))
     expect(recoveryProgressText(RECOVERY_RETRY_DELAY_MS)).toMatch(/约\s*8\s*秒/)
     // 单店入口只查一次、不等 ⇒ ⛔ 不许出现「秒」（否则用户白等）
     expect(recoveryProgressText(0)).not.toMatch(/秒/)
@@ -440,5 +460,82 @@ describe('G. 断线核对期间必须有可见文案', () => {
 
   it('G9 门店详情：断线分支也要给出核对文案（该入口不等 8 秒 ⇒ 传 0）', () => {
     expect(stripComments(STORE_SRC)).toMatch(/purchaseProgress\.value\s*=\s*recoveryProgressText\(0\)/)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────
+// H. 网关错误与「假成功」（v1.13.460）
+// ─────────────────────────────────────────────────────────────────────
+/**
+ * 460 补的两个漏网（458/459 都没覆盖）：
+ *
+ * ① **502/504 是「带 response 的不确定」**。458 的判据是「没有 response ⇒ 断线」，
+ *    但网关错误是 nginx 产生的、**有 response**：后端可能已经把事务提交并扣费，
+ *    只是响应没送回来（pm2 重启 / OOM / 300s 超时）。旧判据把它当「确定失败」，
+ *    于是弹「本次未消耗配额」—— 钱扣了却说没扣。
+ * ② **恢复成功后 res 结构必须是查询结构**。`GET /purchase/:id` 返回的是履历行
+ *    （数据在 `result_data`），而模板读 `res.data`。面板原先把履历行直接当 res ⇒
+ *    提示「购买完成」，结果区却是「暂无数据」= 假成功。
+ */
+describe('H. 网关错误与恢复结构', () => {
+  it('H1 无 response ⇒ 不确定（断线 / 499）', () => {
+    expect(isUncertainPurchaseError({ message: 'Network Error' })).toBe(true)
+    expect(isUncertainPurchaseError({})).toBe(true)
+    expect(isUncertainPurchaseError(null)).toBe(true)
+  })
+
+  it('H2 502 / 503 / 504 ⇒ 不确定（后端可能已提交，只是响应没回来）', () => {
+    for (const s of [502, 503, 504]) {
+      expect(isUncertainPurchaseError({ response: { status: s } }), `status ${s}`).toBe(true)
+    }
+  })
+
+  it('H3 4xx / 500 ⇒ 确定失败（后端明确拒绝，未扣费）', () => {
+    for (const s of [400, 403, 429, 500]) {
+      expect(isUncertainPurchaseError({ response: { status: s } }), `status ${s}`).toBe(false)
+    }
+  })
+
+  it('H4 三个入口都用统一判据（⛔ 各自再写一份断线判定）', () => {
+    for (const [name, src] of [['面板', PANEL_SRC], ['批量', BATCH_SRC], ['门店', STORE_SRC]]) {
+      expect(stripComments(src), name).toMatch(/isUncertainPurchaseError\(/)
+    }
+  })
+
+  it('H5 单点重试累计必须覆盖 15 秒落库 ⇒ ≥ 15000ms 且等于各段之和', () => {
+    expect(RECOVERY_TOTAL_WAIT_MS).toBeGreaterThanOrEqual(15000)
+    expect(RECOVERY_TOTAL_WAIT_MS).toBeLessThan(40000)
+    expect(RECOVERY_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0)).toBe(RECOVERY_TOTAL_WAIT_MS)
+  })
+
+  it('H6 批量等待必须用累计常量（⛔ 仍等单次 8 秒 ⇒ 15 秒落库必 miss）', () => {
+    const exec = stripComments(bodyOf(BATCH_SRC, 'async function executeBatchQuery'))
+    expect(exec).toMatch(/RECOVERY_TOTAL_WAIT_MS/)
+  })
+
+  it('H7 面板恢复必须构造查询结构（⛔ 把履历行当 res ⇒ 结果区「暂无数据」）', () => {
+    const exec = stripComments(bodyOf(PANEL_SRC, 'async function executePurchase'))
+    expect(exec, '⛔ res: rec.data —— 那是 /purchase/:id 的履历行，数据在 result_data 里').not.toMatch(/res:\s*rec\.data\b/)
+    expect(exec).toMatch(/data:\s*rec\.data\?\.result_data/)
+  })
+
+  it('H8 面板恢复的 res 必须带 purchaseId、且不冒充缓存命中', () => {
+    const exec = stripComments(bodyOf(PANEL_SRC, 'async function executePurchase'))
+    const resBlock = exec.match(/res:\s*\{[\s\S]{0,300}?\}/)
+    expect(resBlock, '找不到恢复分支里构造的 res 对象').not.toBeNull()
+    expect(resBlock[0]).toMatch(/purchaseId:/)
+    expect(resBlock[0]).toMatch(/fromCache:\s*false/)
+    expect(resBlock[0]).toMatch(/recovered:\s*true/)
+  })
+
+  it('H9 履历里的失败单不得被认领（纵深防御，⛔ 只靠接口过滤 status）', () => {
+    const failed = row({ id: 11, status: 'failed', quota_used: 0 })
+    expect(matchRecentPurchase([failed], { radius: 500, cityMonth: '202610', now: NOW })).toBeNull()
+
+    // 缺 status 字段的历史行仍应参与匹配（兼容老数据）
+    const legacy = row({ id: 12 })
+    delete legacy.status
+    const hit = matchRecentPurchase([legacy], { radius: 500, cityMonth: '202610', now: NOW })
+    expect(hit?.id).toBe(12)
   })
 })

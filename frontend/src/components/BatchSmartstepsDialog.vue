@@ -151,7 +151,7 @@ import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
 // 🔴 v1.13.437：三态判定统一（原先把「接口失败」和「该月无数据」都算成 failCount，
 //   最后提示"所选月份数据全部为空"—— 接口挂了却说是没数据）
 import { classifyQueryResponse } from '@/utils/smartstepsResult'
-import { isNetworkLayerError, reconcileUncertain, recoveryProgressText, RECOVERY_RETRY_DELAY_MS } from '@/utils/purchaseRecovery'
+import { isUncertainPurchaseError, reconcileUncertain, recoveryProgressText, RECOVERY_TOTAL_WAIT_MS } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 
 const props = defineProps({
@@ -298,7 +298,9 @@ async function executeBatchQuery() {
           console.error(`[批量购买] ${store.name} 半径${r}m 失败:`, e)
           // 🔴 v1.13.459：断线（无 response）≠ 接口失败。后端可能已扣费并落库，
           //   这里只记账，**循环结束后统一回查一次**（逐项等 8 秒会把批量拖死）。
-          if (isNetworkLayerError(e)) {
+          // 🔴 v1.13.459 / 460：断线（无 response）与网关错误（502/503/504）都不能断言失败 ——
+          //   后端可能已提交并扣费。这里只记账，**循环结束后统一回查一次**（逐项等会把批量拖死）。
+          if (isUncertainPurchaseError(e)) {
             pendingRecovery.push({ index: pendingRecovery.length, storeName: store.name, radius: r })
             continue
           }
@@ -308,12 +310,12 @@ async function executeBatchQuery() {
     }
 
     // ── 断线对账（只读）──────────────────────────────────────────────
-    // 后端事务常在断线后 15 秒级才提交 ⇒ 等一会儿再取一次履历，按「店名+半径+账期」认领。
-    // ⛔ 绝不再发 POST /query（二次下单）。
+    // 后端事务常在断线后 15 秒级才提交 ⇒ 等**累计时长**（460：16 秒）再取一次履历，
+    // 按「店名+半径+账期」认领。⛔ 绝不再发 POST /query（二次下单）。
     if (pendingRecovery.length > 0) {
       recovering.value = true
       try {
-        await new Promise((resolve) => setTimeout(resolve, RECOVERY_RETRY_DELAY_MS))
+        await new Promise((resolve) => setTimeout(resolve, RECOVERY_TOTAL_WAIT_MS))
         const hist = await axios.get('/api/purchase/history')
         const { hits, misses } = reconcileUncertain(pendingRecovery, hist.data?.purchases || [], {
           cityMonth: queryForm.value.cityMonth

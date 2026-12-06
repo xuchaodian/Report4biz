@@ -34,6 +34,19 @@ export const NETWORK_RECOVERY_WINDOW_MS = 2 * 60 * 1000
 export const RECOVERY_RETRY_DELAY_MS = 8000
 
 /**
+ * 单点恢复的重试序列（v1.13.460）：两次，累计 16 秒。
+ *
+ * 459 只有一次 8 秒。实测（youshi 12-06 17:10）：nginx 499 在 17:10:28，
+ * 后端落库在 17:10:43 —— **差 15 秒**。只等 8 秒的话，第二次回查必然还是空，
+ * 只能落到「结果未知」，用户仍要自己去履历翻。
+ * ⇒ 再加一次（0s / 8s / 16s）。查询上限 3 次，⛔ 无限重试。
+ */
+export const RECOVERY_RETRY_DELAYS_MS = [8000, 8000]
+
+/** 单点恢复的累计等待（文案秒数、批量对账等待都用它） */
+export const RECOVERY_TOTAL_WAIT_MS = RECOVERY_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0)
+
+/**
  * 断线核对期间给用户看的文案（**唯一真源**，三个购买入口共用）—— v1.13.459。
  *
  * 为什么非要有它：回查要等 8 秒才拿到第二次履历。这 8 秒里如果界面还写着
@@ -45,7 +58,7 @@ export const RECOVERY_RETRY_DELAY_MS = 8000
  *   （门店详情入口只查一次不重试，写「约 8 秒」会让用户白等）
  * @returns {string}
  */
-export function recoveryProgressText(waitMs = RECOVERY_RETRY_DELAY_MS) {
+export function recoveryProgressText(waitMs = RECOVERY_TOTAL_WAIT_MS) {
   const ms = Number(waitMs)
   if (!(ms > 0)) return '网络中断，正在核对服务端结果…'
   return `网络中断，正在核对服务端结果…（约 ${Math.round(ms / 1000)} 秒，请勿重复下单）`
@@ -65,6 +78,32 @@ const CLOCK_SKEW_MS = 60 * 1000
 export function isNetworkLayerError(err) {
   if (!err || typeof err !== 'object') return false
   return !err.response
+}
+
+/**
+ * 购买请求「结果不确定」判据（v1.13.460）—— **三个购买入口共用**。
+ *
+ * 458/459 只认「没有 response」＝断线。但网关错误是 nginx 产生的、**带 response**：
+ *
+ *   502 Bad Gateway            后端重启 / 崩溃，请求**可能已处理完并提交**
+ *   503 Service Unavailable    后端暂不可用（pm2 正在重启）
+ *   504 Gateway Timeout        nginx 300s 超时，后端可能仍在跑、也可能已提交
+ *
+ * 这三种都不允许断言「未扣费」——旧判据把它们归成「确定失败」，
+ * 于是一边扣了费、一边告诉用户「本次未消耗配额」，用户再买就是双倍扣费。
+ *
+ * ⛔ 400 / 403 / 429 / 500 仍是**确定失败**：那是后端自己给出的业务答复
+ *    （500 走 `routes/smartsteps.js` 的 catch：只回错误、不写库、不扣费）。
+ *
+ * @param {any} err axios 的 error 对象
+ * @returns {boolean} true ⇒ 必须回查履历，⛔ 不许断言失败
+ */
+export function isUncertainPurchaseError(err) {
+  // 连 error 对象都没有（调用方没传）⇒ 按未知处理，往「去履历确认」引导
+  if (!err || typeof err !== 'object') return true
+  if (!err.response) return true
+  const status = Number(err.response.status)
+  return status === 502 || status === 503 || status === 504
 }
 
 /**
@@ -130,6 +169,12 @@ export function matchRecentPurchase(purchases, { radius, cityMonth, storeName, n
   const hits = []
   for (const p of list) {
     if (!p) continue
+    // 🔴 v1.13.460 纵深防御：接口目前三处 SQL 都写死 `status='active'`（`/history`、
+    //   `/by-store/:name`、`/:id`），但把这层依赖全押在服务端是脆弱的 —— 哪天有人为了
+    //   展示失败单而开 `includeFailed` 复用本函数，「失败单」就会被认领成「本次成功」，
+    //   用户看到「购买完成」、结果却是一片空（比误报失败更危险：他会拿空数据做决策）。
+    //   缺 `status` 字段的老数据照旧参与匹配（兼容历史行）。
+    if (p.status && String(p.status) !== 'active') continue
     if (cityMonth && String(p.city_month || '') !== String(cityMonth)) continue
     if (wantStore && String(p.store_name || '').trim() !== wantStore) continue
     if (!radiusValues(p.radius).includes(want)) continue
@@ -161,7 +206,8 @@ export function matchRecentPurchase(purchases, { radius, cityMonth, storeName, n
  * @param {(id:number) => Promise<object>} opts.fetchDetail  取完整结果
  * @param {() => number} [opts.now]
  * @param {number} [opts.windowMs]
- * @param {number} [opts.retryDelayMs]  0 ⇒ 不重试
+ * @param {number[]} [opts.retryDelaysMs]  重试间隔序列（默认 `RECOVERY_RETRY_DELAYS_MS` = 8s+8s）
+ * @param {number} [opts.retryDelayMs]     单值兼容入口（459 的调用方）；传 0 ⇒ 只查一次
  * @param {(ms:number) => Promise<void>} [opts.wait]
  * @returns {Promise<{data:object,purchaseId:number}|null>}
  */
@@ -173,7 +219,8 @@ export async function attemptRecovery({
   fetchDetail,
   now = Date.now,
   windowMs = NETWORK_RECOVERY_WINDOW_MS,
-  retryDelayMs = RECOVERY_RETRY_DELAY_MS,
+  retryDelaysMs,
+  retryDelayMs,
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 } = {}) {
   const once = async () => {
@@ -198,13 +245,23 @@ export async function attemptRecovery({
   const first = await once()
   if (first) return first
 
-  if (!(Number(retryDelayMs) > 0)) return null
-  try {
-    await wait(Number(retryDelayMs))
-  } catch {
-    return null
+  // 兼容两种入参：数组（460 起的正常路径）/ 单值（459 调用方，传 0 ⇒ 只查一次）
+  const delays = Array.isArray(retryDelaysMs)
+    ? retryDelaysMs
+    : (retryDelayMs === undefined ? RECOVERY_RETRY_DELAYS_MS : [retryDelayMs])
+
+  for (const d of delays) {
+    const ms = Number(d)
+    if (!(ms > 0)) continue
+    try {
+      await wait(ms)
+    } catch {
+      return null
+    }
+    const hit = await once()
+    if (hit) return hit
   }
-  return once()
+  return null
 }
 
 /**

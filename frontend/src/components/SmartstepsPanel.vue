@@ -206,7 +206,7 @@ import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
 import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
-import { isNetworkLayerError, attemptRecovery, recoveryProgressText } from '@/utils/purchaseRecovery'
+import { isUncertainPurchaseError, attemptRecovery, recoveryProgressText } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.367：拖拽收敛到公共实现（pointer 事件 + 夹边界 + 窄屏禁用）
 import { useDraggable } from '@/utils/useDraggable'
@@ -516,11 +516,11 @@ async function executePurchase() {
         items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
       } catch (e) {
         const code = e.response?.data?.code
-        // 🔴 v1.13.459：断线（无 response：nginx 499 / 超时 / 主动取消）≠ 购买失败。
+        // 🔴 v1.13.459 / 460：断线（无 response）与网关错误（502/503/504）**都不等于购买失败**。
         //   后端可能已提交事务并扣费（458 事故就是 499 之后 15 秒才落库）。
         //   ⇒ 先**只读回查** own 的履历；命中按成功渲染，查不到才说「结果未知」。
         //   ⛔ 绝不再发 POST /query —— 那是二次下单。
-        if (isNetworkLayerError(e)) {
+        if (isUncertainPurchaseError(e)) {
           purchaseProgress.value = recoveryProgressText()
           const rec = await attemptRecovery({
             radius: r,
@@ -530,7 +530,23 @@ async function executePurchase() {
             fetchDetail: async (id) => (await axios.get(`/api/purchase/${id}`)).data
           })
           if (rec) {
-            items.push({ radius: r, ok: true, res: rec.data, recovered: true, purchaseId: rec.purchaseId })
+            // 🔴 v1.13.460：`rec.data` 是 `GET /purchase/:id` 的**履历行**（真正的结果在
+            //   `result_data` 里），而模板读的是 `res.data`。直接 `res: rec.data` 会变成
+            //   「提示购买完成，结果区却写『暂无数据』」= 假成功。
+            //   必须重新组装成 /query 的返回形状：data（渲染）、purchaseId（导出/跳履历）、
+            //   fromCache:false（这是已购单，⛔ 不能显示「命中缓存未扣费」）。
+            items.push({
+              radius: r,
+              ok: true,
+              recovered: true,
+              res: {
+                data: rec.data?.result_data,
+                quotaUsed: rec.data?.quota_used,
+                purchaseId: rec.data?.id ?? rec.purchaseId,
+                fromCache: false,
+                recovered: true
+              }
+            })
             continue
           }
           // undefined 态：error 留空串，否则会被 summarizeQueryItems 记成 failCount（重复计数）
@@ -596,8 +612,9 @@ async function executePurchase() {
         pool: e.response?.data?.pool,
         need: e.response?.data?.need
       })
-    } else if (isNetworkLayerError(e)) {
-      // 🔴 v1.13.459：兜底同口径 —— 断线可能已扣费，⛔ 不能说「查询失败」了事
+    } else if (isUncertainPurchaseError(e)) {
+      // 🔴 v1.13.459 / 460：兜底同口径 —— 断线或网关错误（502/503/504）都可能已扣费，
+      //   ⛔ 不能说「查询失败」了事
       ElMessage.warning(emptyResultMessage({ uncertainCount: 1 }))
     } else {
       ElMessage.error(e.response?.data?.message || '查询失败')
