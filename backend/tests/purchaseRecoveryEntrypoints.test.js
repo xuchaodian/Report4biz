@@ -33,12 +33,14 @@ import {
   isNetworkLayerError,
   matchRecentPurchase,
   attemptRecovery,
-  reconcileUncertain
+  reconcileUncertain,
+  recoveryProgressText
 } from '../../frontend/src/utils/purchaseRecovery.js'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const PANEL_SRC = fs.readFileSync(path.resolve(ROOT, '../frontend/src/components/SmartstepsPanel.vue'), 'utf8')
 const BATCH_SRC = fs.readFileSync(path.resolve(ROOT, '../frontend/src/components/BatchSmartstepsDialog.vue'), 'utf8')
+const STORE_SRC = fs.readFileSync(path.resolve(ROOT, '../frontend/src/components/StoreSmartstepsDialog.vue'), 'utf8')
 
 /** UTC 时间戳（服务器 created_at 是 UTC，测试统一按 UTC 构造） */
 function UTC(y, mo, d, h, mi, s) {
@@ -376,5 +378,67 @@ describe('F. 未知态文案', () => {
   it('F3 网络层判据在 util 里唯一（三处共用，⛔ 各写一套）', () => {
     const defs = (PANEL_SRC + BATCH_SRC).match(/function\s+isNetworkLayerError/g) || []
     expect(defs.length).toBe(0)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────
+// G. 「正在核对」loading 文案（v1.13.459）
+// ─────────────────────────────────────────────────────────────────────
+/**
+ * 为什么必须有可见文案：回查要**等 8 秒**才拿到第二次履历。
+ * 8 秒里界面如果还写着「查询中...」，用户的下一个动作就是**关弹窗再点一次购买**
+ * —— 而这一单可能已经在服务端提交，等于双倍扣费。
+ * 所以等待期间必须明确说出「网络中断 / 在核对服务端 / 别重复下单」。
+ */
+describe('G. 断线核对期间必须有可见文案', () => {
+  it('G1 文案唯一真源在 util（组件里 ⛔ 各写一套硬编码）', () => {
+    expect(typeof recoveryProgressText).toBe('function')
+    const hard = (stripComments(PANEL_SRC) + stripComments(STORE_SRC) + stripComments(BATCH_SRC))
+      .match(/网络中断，正在核对服务端结果/g) || []
+    expect(hard.length, '组件里不得再硬编码该文案，统一调 recoveryProgressText()').toBe(0)
+  })
+
+  it('G2 文案必须说清三件事：断线、在核对、别重复下单', () => {
+    const t = recoveryProgressText()
+    expect(t).toMatch(/网络中断/)
+    expect(t).toMatch(/核对服务端结果/)
+    expect(t).toMatch(/勿重复下单/)
+  })
+
+  it('G3 有等待时才写「约 8 秒」，且秒数随 retryDelay 走（⛔ 写死常量）', () => {
+    expect(recoveryProgressText()).toMatch(/约\s*8\s*秒/)
+    expect(recoveryProgressText(RECOVERY_RETRY_DELAY_MS)).toMatch(/约\s*8\s*秒/)
+    // 单店入口只查一次、不等 ⇒ ⛔ 不许出现「秒」（否则用户白等）
+    expect(recoveryProgressText(0)).not.toMatch(/秒/)
+    expect(recoveryProgressText(5000)).toMatch(/约\s*5\s*秒/)
+  })
+
+  it('G4 批量：对账前置 recovering=true，且在 finally 复位（否则按钮永远停在核对中）', () => {
+    const exec = stripComments(bodyOf(BATCH_SRC, 'async function executeBatchQuery'))
+    expect(exec).toMatch(/recovering\.value\s*=\s*true/)
+    expect(exec).toMatch(/finally\s*\{[\s\S]{0,240}recovering\.value\s*=\s*false/)
+  })
+
+  it('G5 批量：模板必须真的渲染提示条（写了变量不渲染＝假绿）', () => {
+    expect(BATCH_SRC).toMatch(/v-if="recovering"/)
+    expect(BATCH_SRC).toMatch(/\{\{\s*recoveryProgressText\(\)\s*\}\}/)
+  })
+
+  it('G6 批量：提示条必须是 live region（读屏也能听到在核对）', () => {
+    const tip = BATCH_SRC.match(/<div[^>]*v-if="recovering"[\s\S]{0,200}?>/)
+    expect(tip, '找不到 v-if="recovering" 的提示容器').not.toBeNull()
+    expect(tip[0]).toMatch(/role="status"/)
+  })
+
+  it('G7 批量：核对中按钮文案必须换（⛔ 还写「查询中...」）', () => {
+    expect(BATCH_SRC).toMatch(/recovering\s*\?\s*'核对中/)
+  })
+
+  it('G8 地图侧栏：purchaseProgress 必须用统一文案', () => {
+    expect(stripComments(PANEL_SRC)).toMatch(/purchaseProgress\.value\s*=\s*recoveryProgressText\(\)/)
+  })
+
+  it('G9 门店详情：断线分支也要给出核对文案（该入口不等 8 秒 ⇒ 传 0）', () => {
+    expect(stripComments(STORE_SRC)).toMatch(/purchaseProgress\.value\s*=\s*recoveryProgressText\(0\)/)
   })
 })

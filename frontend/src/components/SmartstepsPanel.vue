@@ -206,7 +206,7 @@ import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
 import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
-import { isNetworkLayerError, attemptRecovery } from '@/utils/purchaseRecovery'
+import { isNetworkLayerError, attemptRecovery, recoveryProgressText } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.367：拖拽收敛到公共实现（pointer 事件 + 夹边界 + 窄屏禁用）
 import { useDraggable } from '@/utils/useDraggable'
@@ -521,7 +521,7 @@ async function executePurchase() {
         //   ⇒ 先**只读回查** own 的履历；命中按成功渲染，查不到才说「结果未知」。
         //   ⛔ 绝不再发 POST /query —— 那是二次下单。
         if (isNetworkLayerError(e)) {
-          purchaseProgress.value = '网络中断，正在核对服务端结果…'
+          purchaseProgress.value = recoveryProgressText()
           const rec = await attemptRecovery({
             radius: r,
             cityMonth: queryForm.value.cityMonth,

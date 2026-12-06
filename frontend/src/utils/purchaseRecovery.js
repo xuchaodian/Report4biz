@@ -33,6 +33,24 @@ export const NETWORK_RECOVERY_WINDOW_MS = 2 * 60 * 1000
  */
 export const RECOVERY_RETRY_DELAY_MS = 8000
 
+/**
+ * 断线核对期间给用户看的文案（**唯一真源**，三个购买入口共用）—— v1.13.459。
+ *
+ * 为什么非要有它：回查要等 8 秒才拿到第二次履历。这 8 秒里如果界面还写着
+ * 「查询中...」，用户的下一个动作就是**关掉弹窗再买一次** —— 而这一单很可能
+ * 已经在服务端提交并扣费，等于**双倍扣费 + 两条履历**。
+ * ⇒ 必须明说：断线了、在核对、**别重复下单**。
+ *
+ * @param {number} [waitMs] 本次核对实际要等的毫秒数；`0` ⇒ 立即返回、不带秒数
+ *   （门店详情入口只查一次不重试，写「约 8 秒」会让用户白等）
+ * @returns {string}
+ */
+export function recoveryProgressText(waitMs = RECOVERY_RETRY_DELAY_MS) {
+  const ms = Number(waitMs)
+  if (!(ms > 0)) return '网络中断，正在核对服务端结果…'
+  return `网络中断，正在核对服务端结果…（约 ${Math.round(ms / 1000)} 秒，请勿重复下单）`
+}
+
 /** 允许的时钟偏差（服务器比本机快一点点不算"未来单"） */
 const CLOCK_SKEW_MS = 60 * 1000
 

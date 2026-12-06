@@ -358,7 +358,7 @@ import { buildChartListFrom, buildChartOption, buildImportBarOption } from '@/ut
 import { parseP0S1001, get1001Dict, pick1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
 import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
-import { isNetworkLayerError, matchRecentPurchase } from '@/utils/purchaseRecovery'
+import { isNetworkLayerError, matchRecentPurchase, recoveryProgressText } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.329：品牌→业态解析统一走 utils/storeBrand.js（原先本组件与 MyAccountView.vue
 // 各内联一份，改一处会漂移）。未收录品牌会先弹框让用户补业态，避免让模型瞎猜还照扣 Token。
@@ -1263,6 +1263,9 @@ async function executeQuery(event) {
           // 🔴 v1.13.458：断线（无 response，如 nginx 499 / 超时 / 取消）≠ 购买失败。
           //   后端可能已提交事务并扣费 ⇒ 先回查履历；命中就按成功渲染，未命中才说「结果未知」。
           if (isNetworkLayerError(e)) {
+            // 🔴 v1.13.459：本入口只立即回查一次（不等 8 秒 ⇒ 文案不写秒数），
+            //   但必须让用户看到「在核对」而不是「购买失败」。
+            purchaseProgress.value = recoveryProgressText(0)
             const rec = await recoverLostPurchase({ radius: r, cityMonth: queryForm.value.cityMonth })
             if (rec) {
               recoveredCount++

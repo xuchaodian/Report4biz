@@ -90,6 +90,13 @@
       >{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</div>
     </div>
 
+    <!-- 🔴 v1.13.459：断线对账要等 8 秒（后端事务常常 15 秒级才提交）。
+         不给文案 ⇒ 用户以为卡住，关弹窗再点一次购买 = 双倍扣费。 -->
+    <div v-if="recovering" class="recovery-tip" role="status">
+      <el-icon class="is-loading recovery-tip-icon"><Loading /></el-icon>
+      <span>{{ recoveryProgressText() }}</span>
+    </div>
+
     <template #footer>
       <el-button
         v-if="exportAvailable"
@@ -106,7 +113,7 @@
         :disabled="!canQuery || isLoading"
         :loading="isLoading"
       >
-        {{ isLoading ? '查询中...' : '购买' }}
+        {{ recovering ? '核对中…' : (isLoading ? '查询中...' : '购买') }}
       </el-button>
     </template>
   </el-dialog>
@@ -138,13 +145,13 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Download } from '@element-plus/icons-vue'
+import { Download, Loading } from '@element-plus/icons-vue'
 import axios from 'axios'
 import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
 // 🔴 v1.13.437：三态判定统一（原先把「接口失败」和「该月无数据」都算成 failCount，
 //   最后提示"所选月份数据全部为空"—— 接口挂了却说是没数据）
 import { classifyQueryResponse } from '@/utils/smartstepsResult'
-import { isNetworkLayerError, reconcileUncertain, RECOVERY_RETRY_DELAY_MS } from '@/utils/purchaseRecovery'
+import { isNetworkLayerError, reconcileUncertain, recoveryProgressText, RECOVERY_RETRY_DELAY_MS } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 
 const props = defineProps({
@@ -172,6 +179,9 @@ function removeStore(id) {
 const availableMonths = ref([])
 const quotaInfo = ref(null)
 const isLoading = ref(false)
+// 🔴 v1.13.459：断线后回查履历时置 true —— 这 8 秒界面必须明说在核对，
+//   否则用户以为卡死 → 关弹窗重点购买 → 双倍扣费。
+const recovering = ref(false)
 const showConfirm = ref(false)
 const exportAvailable = ref(false)   // 本次批量购买成功后开放导出
 const exporting = ref(false)
@@ -301,6 +311,7 @@ async function executeBatchQuery() {
     // 后端事务常在断线后 15 秒级才提交 ⇒ 等一会儿再取一次履历，按「店名+半径+账期」认领。
     // ⛔ 绝不再发 POST /query（二次下单）。
     if (pendingRecovery.length > 0) {
+      recovering.value = true
       try {
         await new Promise((resolve) => setTimeout(resolve, RECOVERY_RETRY_DELAY_MS))
         const hist = await axios.get('/api/purchase/history')
@@ -313,6 +324,8 @@ async function executeBatchQuery() {
       } catch (err) {
         console.warn('[批量购买] 断线对账失败（按未知处理）:', err)
         uncertainCount = pendingRecovery.length
+      } finally {
+        recovering.value = false
       }
     }
 
@@ -364,6 +377,7 @@ async function executeBatchQuery() {
     ElMessage.error('批量查询失败: ' + e.message)
   } finally {
     isLoading.value = false
+    recovering.value = false
   }
 }
 
@@ -458,6 +472,26 @@ watch(() => props.visible, (val) => {
   font-size: 14px;
   color: #999;
   margin-left: 4px;
+}
+/* v1.13.459：核对期间的可见提示（8 秒级等待，不能只有 spinner） */
+.recovery-tip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-7);
+  border-left: 3px solid var(--brand-primary);
+  border-radius: 4px;
+  color: #333;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.recovery-tip-icon {
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--brand-primary);
 }
 .confirm-content ul {
   padding-left: 20px;
