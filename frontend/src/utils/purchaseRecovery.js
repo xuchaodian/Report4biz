@@ -23,6 +23,16 @@
 /** 恢复窗口：2 分钟（覆盖上游 15s 级延迟 + 回查往返，且不至于认错单） */
 export const NETWORK_RECOVERY_WINDOW_MS = 2 * 60 * 1000
 
+/**
+ * 回查重试延迟（v1.13.459）。
+ *
+ * 断线那一刻，后端往往**还没提交事务**（本次事故里 nginx 499 在 17:10:28，
+ * 落库在 17:10:43 —— 差 15 秒）。所以立即查履历多半是空的，
+ * 必须等一会儿再查一次。8 秒是折中：覆盖大部分 15 秒级延迟，
+ * 又不至于让用户以为页面卡死（等待期间界面显示「正在核对」）。
+ */
+export const RECOVERY_RETRY_DELAY_MS = 8000
+
 /** 允许的时钟偏差（服务器比本机快一点点不算"未来单"） */
 const CLOCK_SKEW_MS = 60 * 1000
 
@@ -79,25 +89,31 @@ function radiusValues(raw) {
 }
 
 /**
- * 在「该门店的购买履历」里找本次断线前刚生成的那一单。
+ * 在「履历」里找本次断线前刚生成的那一单。
  *
- * @param {Array} purchases `/api/purchase/by-store/:name` 返回的 `purchases`（DESC）
+ * @param {Array} purchases `/api/purchase/by-store/:name` 或 `/api/purchase/history` 的 `purchases`（DESC）
  * @param {object} opts
  * @param {number} opts.radius         本次买的半径（米）
  * @param {string} opts.cityMonth      本次的账期（YYYYMM）
+ * @param {string} [opts.storeName]    本次的门店名；**非空时只认同名店**（批量必须按店区分）。
+ *                                     空串 / null / undefined ⇒ 不按门店过滤（地图侧栏可能没填门店名）。
  * @param {number} [opts.now]          当前时间（毫秒，测试注入）
  * @param {number} [opts.windowMs]     恢复窗口，默认 2 分钟
  * @returns {object|null} 命中的履历行（最新一条）或 null
  */
-export function matchRecentPurchase(purchases, { radius, cityMonth, now = Date.now(), windowMs = NETWORK_RECOVERY_WINDOW_MS } = {}) {
+export function matchRecentPurchase(purchases, { radius, cityMonth, storeName, now = Date.now(), windowMs = NETWORK_RECOVERY_WINDOW_MS } = {}) {
   const list = Array.isArray(purchases) ? purchases : []
   const want = Number(radius)
   if (!Number.isFinite(want) || !Number.isFinite(now)) return null
+
+  // 🔴 v1.13.459：批量场景必须按门店区分，否则「A 店断线」会被「B 店刚买好的同半径同月份」冒领
+  const wantStore = storeName === null || storeName === undefined ? '' : String(storeName).trim()
 
   const hits = []
   for (const p of list) {
     if (!p) continue
     if (cityMonth && String(p.city_month || '') !== String(cityMonth)) continue
+    if (wantStore && String(p.store_name || '').trim() !== wantStore) continue
     if (!radiusValues(p.radius).includes(want)) continue
     const ts = parseServerUtc(p.created_at)
     if (!Number.isFinite(ts)) continue
@@ -108,4 +124,109 @@ export function matchRecentPurchase(purchases, { radius, cityMonth, now = Date.n
   if (hits.length === 0) return null
   hits.sort((a, b) => b.ts - a.ts)
   return hits[0].row
+}
+
+/**
+ * 单点恢复编排：**立即查一次 → 等一会儿再查一次**。
+ *
+ * 为什么要有第二次：断线时后端事务常常还没 commit（本次事故差 15 秒）。
+ * 只查一次 ⇒ 必然是"结果未知"，用户仍要自己去履历翻。
+ *
+ * ⚠️ 全程**只读**：`fetchList` / `fetchDetail` 由调用方注入，本模块 ⛔ 碰 axios，
+ *    也绝不发 `POST /smartsteps/query`（那就是二次下单、二次扣费）。
+ *
+ * @param {object} opts
+ * @param {number} opts.radius
+ * @param {string} opts.cityMonth
+ * @param {string} [opts.storeName]
+ * @param {() => Promise<Array>} opts.fetchList   取履历行
+ * @param {(id:number) => Promise<object>} opts.fetchDetail  取完整结果
+ * @param {() => number} [opts.now]
+ * @param {number} [opts.windowMs]
+ * @param {number} [opts.retryDelayMs]  0 ⇒ 不重试
+ * @param {(ms:number) => Promise<void>} [opts.wait]
+ * @returns {Promise<{data:object,purchaseId:number}|null>}
+ */
+export async function attemptRecovery({
+  radius,
+  cityMonth,
+  storeName,
+  fetchList,
+  fetchDetail,
+  now = Date.now,
+  windowMs = NETWORK_RECOVERY_WINDOW_MS,
+  retryDelayMs = RECOVERY_RETRY_DELAY_MS,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+} = {}) {
+  const once = async () => {
+    let list
+    try {
+      list = await fetchList()
+    } catch {
+      return null
+    }
+    const hit = matchRecentPurchase(list, { radius, cityMonth, storeName, now: now(), windowMs })
+    if (!hit) return null
+    try {
+      const data = await fetchDetail(hit.id)
+      if (!data) return null
+      return { data, purchaseId: hit.id }
+    } catch {
+      // 已经确认"这一单存在"但拿不到详情 ⇒ 宁可说未知，也不拿空结果冒充成功
+      return null
+    }
+  }
+
+  const first = await once()
+  if (first) return first
+
+  if (!(Number(retryDelayMs) > 0)) return null
+  try {
+    await wait(Number(retryDelayMs))
+  } catch {
+    return null
+  }
+  return once()
+}
+
+/**
+ * 批量场景对账：**一次履历快照，认领多笔未知项**。
+ *
+ * 批量里逐项回查会打 N 次接口（且每项都要等 15 秒），不可接受。
+ * 这里改成：循环结束后等一次、取一次 `/history`，按「店名 + 半径 + 账期 + 时间窗」
+ * 把未知项一次性认领回来。
+ *
+ * ⚠️ 一笔履历**只能被认领一次**（`used` 集合）—— 否则两笔同参数 pending 会同时
+ *    指向同一行，用户以为两条都买到了。
+ *
+ * @param {Array<{index:number,storeName:string,radius:number}>} pending
+ * @param {Array} historyList  `/api/purchase/history` 的 `purchases`
+ * @param {object} opts
+ * @param {string} opts.cityMonth
+ * @param {number} [opts.now]
+ * @param {number} [opts.windowMs]
+ * @returns {{hits: Array<{index:number,row:object}>, misses: number[]}}
+ */
+export function reconcileUncertain(pending, historyList, { cityMonth, now = Date.now(), windowMs = NETWORK_RECOVERY_WINDOW_MS } = {}) {
+  const list = Array.isArray(pending) ? pending : []
+  const hits = []
+  const misses = []
+  const used = new Set()
+
+  for (const p of list) {
+    const hit = matchRecentPurchase(historyList, {
+      radius: p?.radius,
+      cityMonth,
+      storeName: p?.storeName,
+      now,
+      windowMs
+    })
+    if (hit && !used.has(hit.id)) {
+      used.add(hit.id)
+      hits.push({ index: p.index, row: hit })
+    } else {
+      misses.push(p?.index)
+    }
+  }
+  return { hits, misses }
 }

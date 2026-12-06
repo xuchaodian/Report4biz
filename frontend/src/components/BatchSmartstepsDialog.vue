@@ -144,6 +144,7 @@ import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
 // 🔴 v1.13.437：三态判定统一（原先把「接口失败」和「该月无数据」都算成 failCount，
 //   最后提示"所选月份数据全部为空"—— 接口挂了却说是没数据）
 import { classifyQueryResponse } from '@/utils/smartstepsResult'
+import { isNetworkLayerError, reconcileUncertain, RECOVERY_RETRY_DELAY_MS } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 
 const props = defineProps({
@@ -254,7 +255,10 @@ async function executeBatchQuery() {
     const radii = getRadiiInMeters()
     let successCount = 0
     let emptyCount = 0      // 该月无数据（已返还配额）
-    let apiFailCount = 0    // 接口失败 / 请求失败（未扣配额）
+    let apiFailCount = 0    // 接口失败（有 response 的业务失败，未扣配额）
+    let recoveredCount = 0  // 断线但回查命中（数据在库里，只是响应丢过）
+    let uncertainCount = 0  // 断线且回查不到（⛔ 不算接口失败 —— 那会宣称"未消耗配额"）
+    const pendingRecovery = []   // 断线项：循环结束后一次性对账
 
     for (const store of localStores.value) {
       for (const r of radii) {
@@ -282,13 +286,57 @@ async function executeBatchQuery() {
           }
         } catch (e) {
           console.error(`[批量购买] ${store.name} 半径${r}m 失败:`, e)
+          // 🔴 v1.13.459：断线（无 response）≠ 接口失败。后端可能已扣费并落库，
+          //   这里只记账，**循环结束后统一回查一次**（逐项等 8 秒会把批量拖死）。
+          if (isNetworkLayerError(e)) {
+            pendingRecovery.push({ index: pendingRecovery.length, storeName: store.name, radius: r })
+            continue
+          }
           apiFailCount++
         }
       }
     }
 
-    if (successCount > 0) {
+    // ── 断线对账（只读）──────────────────────────────────────────────
+    // 后端事务常在断线后 15 秒级才提交 ⇒ 等一会儿再取一次履历，按「店名+半径+账期」认领。
+    // ⛔ 绝不再发 POST /query（二次下单）。
+    if (pendingRecovery.length > 0) {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, RECOVERY_RETRY_DELAY_MS))
+        const hist = await axios.get('/api/purchase/history')
+        const { hits, misses } = reconcileUncertain(pendingRecovery, hist.data?.purchases || [], {
+          cityMonth: queryForm.value.cityMonth
+        })
+        recoveredCount = hits.length
+        successCount += hits.length
+        uncertainCount = misses.length
+      } catch (err) {
+        console.warn('[批量购买] 断线对账失败（按未知处理）:', err)
+        uncertainCount = pendingRecovery.length
+      }
+    }
+
+    if (uncertainCount > 0) {
+      // 🔴 v1.13.459：断线未确认的项**可能已经扣费**，⛔ 绝不能断言"没花钱"
+      const bits = []
+      if (successCount > 0) bits.push(`成功 ${successCount} 次`)
+      if (recoveredCount > 0) bits.push(`其中 ${recoveredCount} 次网络中断后已确认（结果已保存）`)
+      bits.push(`${uncertainCount} 次结果未知（服务端可能已生成并扣费，请先到「我的账号·购买履历」确认，勿重复下单）`)
+      if (emptyCount > 0) bits.push(`无数据 ${emptyCount} 次（已返还）`)
+      if (apiFailCount > 0) bits.push(`接口异常 ${apiFailCount} 次（未扣配额）`)
+      ElMessage.warning(`批量购买结果待确认：${bits.join('，')}`)
+      loadQuota()
+      if (successCount > 0) {
+        exportPayload.value = {
+          stores: localStores.value.map(s => ({ name: s.name, lng: s.longitude, lat: s.latitude })),
+          radii: radii,
+          cityMonth: queryForm.value.cityMonth
+        }
+        exportAvailable.value = true
+      }
+    } else if (successCount > 0) {
       const bits = [`成功获取 ${successCount} 次`]
+      if (recoveredCount > 0) bits.push(`其中 ${recoveredCount} 次网络中断后已确认`)
       if (emptyCount > 0) bits.push(`无数据 ${emptyCount} 次（不消耗配额）`)
       if (apiFailCount > 0) bits.push(`接口失败 ${apiFailCount} 次（未扣配额）`)
       ElMessage.success(`批量查询完成：${bits.join('，')}`)

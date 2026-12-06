@@ -206,6 +206,7 @@ import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
 import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
+import { isNetworkLayerError, attemptRecovery } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.367：拖拽收敛到公共实现（pointer 事件 + 夹边界 + 窄屏禁用）
 import { useDraggable } from '@/utils/useDraggable'
@@ -515,6 +516,27 @@ async function executePurchase() {
         items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
       } catch (e) {
         const code = e.response?.data?.code
+        // 🔴 v1.13.459：断线（无 response：nginx 499 / 超时 / 主动取消）≠ 购买失败。
+        //   后端可能已提交事务并扣费（458 事故就是 499 之后 15 秒才落库）。
+        //   ⇒ 先**只读回查** own 的履历；命中按成功渲染，查不到才说「结果未知」。
+        //   ⛔ 绝不再发 POST /query —— 那是二次下单。
+        if (isNetworkLayerError(e)) {
+          purchaseProgress.value = '网络中断，正在核对服务端结果…'
+          const rec = await attemptRecovery({
+            radius: r,
+            cityMonth: queryForm.value.cityMonth,
+            storeName: queryForm.value.storeName,
+            fetchList: async () => (await axios.get('/api/purchase/history')).data?.purchases || [],
+            fetchDetail: async (id) => (await axios.get(`/api/purchase/${id}`)).data
+          })
+          if (rec) {
+            items.push({ radius: r, ok: true, res: rec.data, recovered: true, purchaseId: rec.purchaseId })
+            continue
+          }
+          // undefined 态：error 留空串，否则会被 summarizeQueryItems 记成 failCount（重复计数）
+          items.push({ radius: r, ok: false, res: null, uncertain: true, error: '' })
+          continue
+        }
         items.push({
           radius: r,
           ok: false,
@@ -541,21 +563,27 @@ async function executePurchase() {
     emit('queried')
 
     const sum = summarizeQueryItems(items)
-    const { okCount, cachedCount, refundCount, failCount, paidCount } = sum
+    // recoveredCount：断线但回查命中的圆（数据真实存在，只是响应丢过）
+    // uncertainCount：断线且回查不到（⛔ 不能算失败 —— 失败文案会宣称"未消耗配额"）
+    const { okCount, cachedCount, refundCount, failCount, paidCount, recoveredCount, uncertainCount } = sum
 
     if (quotaBlocked) {
       ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
       await requireQuota(quotaBlocked, { own: quotaInfo.value?.available ?? 0, need: 1 })
     } else if (okCount === 0) {
-      // 🔴 接口失败 ≠ 该月无数据：前者要报错让人重试，后者是可用的业务结论
-      const msg = emptyResultMessage({ failCount, refundCount })
+      // 🔴 接口失败 ≠ 该月无数据 ≠ 断线结果未知（三者下一步动作完全不同）
+      const msg = emptyResultMessage({ failCount, refundCount, uncertainCount })
       if (failCount > 0) ElMessage.error(msg)
       else ElMessage.warning(msg)
     } else {
-      const bits = [`新取数 ${paidCount} 个圆`]
+      const freshCount = Math.max(0, paidCount - recoveredCount)
+      const bits = []
+      if (freshCount > 0) bits.push(`新取数 ${freshCount} 个圆`)
+      if (recoveredCount > 0) bits.push(`网络中断后已确认 ${recoveredCount} 个（结果已保存）`)
       if (cachedCount > 0) bits.push(`命中缓存 ${cachedCount} 个（不扣费）`)
       if (refundCount > 0) bits.push(`无数据返还 ${refundCount} 个`)
       if (failCount > 0) bits.push(`失败 ${failCount} 个`)
+      if (uncertainCount > 0) bits.push(`结果未知 ${uncertainCount} 个（请到履历确认）`)
       ElMessage.success(`购买完成：${bits.join('，')}`)
     }
   } catch (e) {
@@ -568,6 +596,9 @@ async function executePurchase() {
         pool: e.response?.data?.pool,
         need: e.response?.data?.need
       })
+    } else if (isNetworkLayerError(e)) {
+      // 🔴 v1.13.459：兜底同口径 —— 断线可能已扣费，⛔ 不能说「查询失败」了事
+      ElMessage.warning(emptyResultMessage({ uncertainCount: 1 }))
     } else {
       ElMessage.error(e.response?.data?.message || '查询失败')
     }
