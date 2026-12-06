@@ -85,6 +85,7 @@ describe('① 配额卡片等宽（按钮组必须与卡片并列，不得塞进
 })
 
 describe('② 用户列表表头固定（el-table 必须拿到 max-height）', () => {
+
   it('🔴 el-table 绑定 :max-height（EP 不给高度就不会内部滚动，表头跟着整页滚走）', () => {
     expect(TPL).toMatch(/<el-table[\s\S]{0,200}?:max-height="tableMaxHeight"/)
   })
@@ -119,5 +120,41 @@ describe('② 用户列表表头固定（el-table 必须拿到 max-height）', (
 
   it('⛔ 不许用 ResizeObserver 观察后代（设 max-height 会改自身高度 ⇒ 自反馈死循环）', () => {
     expect(SCRIPT).not.toContain('ResizeObserver')
+  })
+})
+
+describe('③ 长文本列单行省略（邮箱 / 公司用 EP 原生 show-overflow-tooltip）', () => {
+  /** 按 prop 取某一列的标签（不依赖属性顺序） */
+  const col = (prop) => (TPL.match(/<el-table-column[^>]*>/g) || []).find((t) => t.includes(`prop="${prop}"`))
+
+  it('两列都存在（⛔ 改名/删除后下面的断言会误绿）', () => {
+    expect(col('email'), '找不到 prop="email" 的 el-table-column').toBeTruthy()
+    expect(col('company'), '找不到 prop="company" 的 el-table-column').toBeTruthy()
+  })
+
+  it('🔴 邮箱列必须带 show-overflow-tooltip（否则长邮箱折两行、行高参差）', () => {
+    expect(col('email')).toContain('show-overflow-tooltip')
+  })
+
+  it('🔴 公司列同样要带（真实公司名「泉膳（中国）投资有限公司」在 150px 下会折两行）', () => {
+    expect(col('company')).toContain('show-overflow-tooltip')
+  })
+
+  it('⛔ 公司列的排序能力不许被省略属性顶掉（sortable + sort-method 必须还在）', () => {
+    expect(col('company')).toContain('sortable')
+    expect(col('company')).toContain(':sort-method="sortByCompany"')
+  })
+
+  it('两列仍用 min-width（⛔ 改成固定 width：窄屏不参与分配，还会挤别的列）', () => {
+    for (const [prop, w] of [['email', '200'], ['company', '150']]) {
+      const t = col(prop)
+      expect(t).toContain(`min-width="${w}"`)
+      // 注意 min-width 含 "width=" 子串 ⇒ 必须带前置空白才算固定宽
+      expect(t).not.toMatch(/(?:^|\s)width="/)
+    }
+  })
+
+  it('⛔ 不许手写 .cell 的 nowrap/ellipsis 覆盖（会串到全表，含带 el-tag 的用户名/角色列）', () => {
+    expect(STYLE).not.toMatch(/\.cell\b/)
   })
 })

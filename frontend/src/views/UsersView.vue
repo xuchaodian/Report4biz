@@ -141,7 +141,11 @@
             <el-tag v-if="row.disabled_at" type="info" size="small" style="margin-left: 6px;">已停用</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="email" label="邮箱" min-width="200">
+        <!-- v1.13.462：邮箱可能很长（min-width 200 装不下）⇒ show-overflow-tooltip 单行省略 + 悬停看全。
+             EP 的机制：cell 加 `el-tooltip` 类（white-space:nowrap）+ .cell 自身
+             `overflow:hidden;text-overflow:ellipsis` ⇒ 单行省略，不需要手写 CSS。
+             ⚠️ 全文本体仍在 DOM 里（只是视觉截断）⇒ 读屏能读到完整邮箱，a11y 不降级。 -->
+        <el-table-column prop="email" label="邮箱" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
             <!-- v1.13.216：停用行的邮箱已被改写为 __disabled_<id>@disabled.invalid（为释放原邮箱
                  供重新注册）⇒ 展示**原邮箱**；裸行退回显示当前值 -->
@@ -149,8 +153,10 @@
           </template>
         </el-table-column>
         <!-- 公司列：可点表头按拼音升/降序（同一前缀的公司会相邻，如「泉盛」系）；
-             空公司名固定排最后（默认码位排序会把空值顶到最前，故用 sort-method 兜住） -->
-        <el-table-column prop="company" label="公司" min-width="150" sortable :sort-method="sortByCompany" />
+             空公司名固定排最后（默认码位排序会把空值顶到最前，故用 sort-method 兜住）。
+             v1.13.462：真实公司名（如「泉膳（中国）投资有限公司」）在 150px 下会折两行 ⇒
+             与邮箱同口径单行省略 + 悬停看全（排序不受影响）。 -->
+        <el-table-column prop="company" label="公司" min-width="150" sortable :sort-method="sortByCompany" show-overflow-tooltip />
         <el-table-column prop="role" label="角色" width="100" align="center">
           <template #default="{ row }">
             <!-- v1.13.212：VIP 家族配色统一到金 —— trial 也纳入 .vip-role-tag（原为 el-tag primary 蓝） -->
