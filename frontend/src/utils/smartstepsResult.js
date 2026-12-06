@@ -52,8 +52,12 @@ export function summarizeQueryItems(items) {
   return {
     okCount: okItems.length,
     cachedCount: okItems.filter((x) => x.res && x.res.fromCache).length,
+    // 断线恢复命中的圆：数据是服务端已生成的真实结果，只是响应没回来过
+    recoveredCount: okItems.filter((x) => x && x.recovered === true).length,
     // 失败优先：catch 分支（无 res）与上游 apiFailed（有 res 但写了 error）都算
     failCount: list.filter((x) => x && !x.ok && x.error).length,
+    // 🔴 v1.13.458 结果未知：断线且回查不到 ⇒ **不能算失败**（失败文案会宣称"未消耗配额"）
+    uncertainCount: list.filter((x) => x && x.uncertain === true).length,
     // 真·无数据（已返还）：必须把「有 error 的」排除掉
     refundCount: list.filter((x) => x && x.res && x.res.refunded && !x.error).length,
     paidCount: okItems.length - okItems.filter((x) => x.res && x.res.fromCache).length
@@ -62,9 +66,16 @@ export function summarizeQueryItems(items) {
 
 /**
  * 全部失败时的提示文案。
- * 🔴 顺序：接口失败 > 无数据。混在一起说「暂无数据」正是本批要修的病。
+ * 🔴 顺序：结果未知（断线） > 接口失败 > 无数据。
+ *    「结果未知」必须排第一：断线时后端**可能已经扣费并落库**，
+ *    沿用「本次未消耗配额」等于鼓励用户重复下单。
  */
-export function emptyResultMessage({ failCount = 0, refundCount = 0 } = {}) {
+export function emptyResultMessage({ failCount = 0, refundCount = 0, uncertainCount = 0 } = {}) {
+  // 🔴 v1.13.458：断线且回查不到 ⇒ 只能如实说"不知道"，并把人引导到履历自证
+  if (uncertainCount > 0) {
+    const extra = failCount > 0 ? `；另有 ${failCount} 个圆接口失败（未扣配额）` : ''
+    return `网络中断，本次结果未知：服务端可能已生成并扣费，请先到「我的账号·购买履历」确认，勿重复下单${extra}`
+  }
   if (failCount > 0 && refundCount > 0) {
     return `联通接口失败 ${failCount} 个圆（未扣配额），另有 ${refundCount} 个圆所选月份无数据（已返还）`
   }

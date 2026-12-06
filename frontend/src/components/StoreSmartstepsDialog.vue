@@ -358,6 +358,7 @@ import { buildChartListFrom, buildChartOption, buildImportBarOption } from '@/ut
 import { parseP0S1001, get1001Dict, pick1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
 import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
+import { isNetworkLayerError, matchRecentPurchase } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.329：品牌→业态解析统一走 utils/storeBrand.js（原先本组件与 MyAccountView.vue
 // 各内联一份，改一处会漂移）。未收录品牌会先弹框让用户补业态，避免让模型瞎猜还照扣 Token。
@@ -824,6 +825,24 @@ async function loadStorePurchases() {
   }
 }
 
+// 🔴 v1.13.458 断线恢复：响应丢了 ≠ 没买成功
+//   2026-12-06 youshi 在星空广场店买 500m/202610：nginx 记 499（客户端先断开），
+//   后端 15 秒后照常提交（active、quota_used=1、缓存已写、池 -1），前端却弹「购买失败」。
+//   ⛔ 本函数只读「履历 + 详情」两个接口，**绝不重发 /query**（那才是真的重复下单）。
+async function recoverLostPurchase({ radius, cityMonth }) {
+  if (!storeInfo.value?.name) return null
+  try {
+    const listRes = await axios.get(`/api/purchase/by-store/${encodeURIComponent(storeInfo.value.name)}`)
+    const hit = matchRecentPurchase(listRes.data?.purchases || [], { radius, cityMonth })
+    if (!hit) return null
+    const { data } = await axios.get(`/api/purchase/${hit.id}`)
+    return data
+  } catch (err) {
+    console.warn('断线恢复回查失败:', err)
+    return null
+  }
+}
+
 // 显示历史对话框
 async function showHistoryDialog() {
   // 先加载该门店的购买履历
@@ -1217,6 +1236,8 @@ async function executeQuery(event) {
        */
       const items = []
       let quotaBlocked = ''
+      let recoveredCount = 0
+      let uncertainCount = 0
       for (let i = 0; i < radii.length; i++) {
         const r = radii[i]
         purchaseProgress.value = `购买中 ${i + 1}/${radii.length}（${(r / 1000).toFixed(2)} 公里）`
@@ -1239,6 +1260,30 @@ async function executeQuery(event) {
           items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
         } catch (e) {
           const code = e.response?.data?.code
+          // 🔴 v1.13.458：断线（无 response，如 nginx 499 / 超时 / 取消）≠ 购买失败。
+          //   后端可能已提交事务并扣费 ⇒ 先回查履历；命中就按成功渲染，未命中才说「结果未知」。
+          if (isNetworkLayerError(e)) {
+            const rec = await recoverLostPurchase({ radius: r, cityMonth: queryForm.value.cityMonth })
+            if (rec) {
+              recoveredCount++
+              items.push({
+                radius: r,
+                ok: true,
+                recovered: true,
+                res: {
+                  data: rec.result_data,
+                  quotaUsed: rec.quota_used,
+                  purchaseId: rec.id,
+                  fromCache: false,
+                  recovered: true
+                }
+              })
+              continue
+            }
+            uncertainCount++
+            items.push({ radius: r, ok: false, res: null, uncertain: true, error: '' })
+            continue
+          }
           items.push({
             radius: r,
             ok: false,
@@ -1266,15 +1311,19 @@ async function executeQuery(event) {
         ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
         await requireQuota(quotaBlocked, { own: quotaInfo.value?.available ?? 0, need: 1 })
       } else if (okCount === 0) {
-        // 🔴 接口失败 ≠ 该月无数据（前者要重试，后者是业务结论）
-        const msg = emptyResultMessage({ failCount, refundCount })
+        // 🔴 接口失败 ≠ 该月无数据 ≠ 断线结果未知（三者的下一步动作完全不同）
+        const msg = emptyResultMessage({ failCount, refundCount, uncertainCount })
         if (failCount > 0) ElMessage.error(msg)
         else ElMessage.warning(msg)
       } else {
-        const bits = [`新取数 ${paidCount} 个圆`]
+        const bits = []
+        const freshCount = paidCount - recoveredCount
+        if (freshCount > 0) bits.push(`新取数 ${freshCount} 个圆`)
+        if (recoveredCount > 0) bits.push(`服务端已生成 ${recoveredCount} 个（响应中断，未重复扣费）`)
         if (cachedCount > 0) bits.push(`命中缓存 ${cachedCount} 个（不扣费）`)
         if (refundCount > 0) bits.push(`无数据返还 ${refundCount} 个`)
         if (failCount > 0) bits.push(`失败 ${failCount} 个`)
+        if (uncertainCount > 0) bits.push(`结果未知 ${uncertainCount} 个（请到履历确认）`)
         ElMessage.success(`购买完成：${bits.join('，')}`)
       }
     }
@@ -1288,6 +1337,9 @@ async function executeQuery(event) {
     const code = e.response?.data?.code
     if (code === QUOTA_REASON.OWN || code === QUOTA_REASON.POOL) {
       await requireQuota(code, { own: quotaInfo.value?.available ?? 0, need: 1 })
+    } else if (isNetworkLayerError(e)) {
+      // 🔴 v1.13.458：兜底同样的口径 —— 断线可能已扣费，⛔ 不能说「查询失败」了事
+      ElMessage.warning(emptyResultMessage({ uncertainCount: 1 }))
     } else {
       ElMessage.error(e.response?.data?.message || '查询失败')
     }
