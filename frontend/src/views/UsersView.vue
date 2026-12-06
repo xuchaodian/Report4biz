@@ -1,5 +1,5 @@
 <template>
-  <div class="users-view">
+  <div class="users-view" ref="usersViewRef">
     <!-- v0.9 P0-B：顶部 TAB —— 用户列表 / 集团·子公司绑定（本页路由 requiresAdmin，仅平台管理员可达）
          注意：下方「用户列表」为原有内容，为保持 review diff 最小**未重排缩进**，勿按 TAB 层级重新缩进。 -->
     <!-- v1.13.442：外层包一层，把「按公司筛选」定位到 TAB 行右侧。
@@ -13,6 +13,12 @@
            标题独占一行。卡片 padding/gap 压缩 + 「采购履历/分配履历」改图标按钮，
            实测一行总宽 1224px（可用 1234px）。窄屏仍由 flex-wrap 整体落行，不会溢出。 -->
       <h2>用户管理</h2>
+      <!-- v1.13.461：卡片行独立成 flex 容器，按钮组移出 .quota-cards。
+           原先按钮组是 .quota-cards 的最后一个子项，与卡片一起参与换行 ⇒
+           卡片想加宽就只能挤掉按钮（1224/1234 只有 10px 余量）。
+           拆开后 .quota-cards 独占剩余宽度、5 张卡 flex:1 均分 ⇒ 每张显著变宽，
+           按钮组宽度固定不被压缩；窄屏仍由 .quota-row 的 wrap 整体落行。 -->
+      <div class="quota-row">
       <div class="quota-cards">
         <div class="quota-card total">
           <el-tooltip content="从联通采购的累计总次数（含历史采购），不是本次/本批采购量" placement="top">
@@ -66,6 +72,7 @@
           <span class="label">消费总次数</span>
           <span class="value">{{ totalConsumed }}</span>
         </div>
+      </div>
           <div class="header-tools">
             <el-button type="info" @click="showMonthlyStatsDialog">
               <AppIcon class="icon-text"><DataAnalysis /></AppIcon>月度统计
@@ -114,10 +121,12 @@
     <div class="users-table">
       <div class="table-title">用户列表</div>
       <el-table
+        ref="usersTableRef"
         :data="users"
         v-loading="loading"
         border
         stripe
+        :max-height="tableMaxHeight"
         style="width: 100%"
       >
         <el-table-column type="index" label="序号" width="60" align="center" />
@@ -841,7 +850,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Edit, CircleClose, RefreshLeft, RefreshRight, DataAnalysis, Odometer, Check, CloseBold, BellFilled, Document, ShoppingCart, WarningFilled, Search, Tickets } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -854,6 +863,29 @@ const userStore = useUserStore()
 
 // 顶部 TAB（v0.9 P0-B）：users = 用户列表（原有）/ orgs = 集团·子公司绑定
 const activeTab = ref('users')
+
+// ===== v1.13.461：用户列表「表头固定」 =====
+// el-table 只有在拿到 max-height / height 时才会「表体内部滚动 + 表头不动」（EP 内建）。
+// ⛔ 不用 CSS 写死 calc(100vh - Npx)：上方配额卡片会随屏宽换行、两条提示条时有时无，
+//    偏移量是动态的 ⇒ 实测「表格距滚动容器内容顶部的距离」再算可用高度。
+// ⚠️ 不用 ResizeObserver 观察后代（设了 max-height 会改自身高度 ⇒ 自反馈死循环），
+//    改为在「会改变上方高度」的显式来源上 watch。
+const usersViewRef = ref(null)
+const usersTableRef = ref(null)
+const tableMaxHeight = ref(undefined)
+
+function recalcTableHeight() {
+  const view = usersViewRef.value
+  const table = usersTableRef.value?.$el
+  if (!view || !table) return
+  const viewRect = view.getBoundingClientRect()
+  const tableRect = table.getBoundingClientRect()
+  // + view.scrollTop 换算到「滚动内容坐标」：用户已经往下滚过时表头位置也不会算成负数
+  const offsetTop = tableRect.top - viewRect.top + view.scrollTop
+  const avail = view.clientHeight - offsetTop - 20 // 20 = .users-view 底部 padding
+  // 320 下限：屏幕特别矮时宁可让整页滚，也不要把表格压成一条缝
+  tableMaxHeight.value = Math.max(320, Math.floor(avail))
+}
 
 // ===== v1.13.205：VIP 试用申请审核（管理端）=====
 // 普通用户在 /account 提交「体验 VIP 用户」申请 → 此处提示条 + 个人下拉入口红点 → 通过/驳回
@@ -1670,12 +1702,25 @@ const handleResetPassword = async (row) => {
   }
 }
 
-onMounted(() => {
+// v1.13.461：这三个来源都会改变「表格上方」的高度（卡片换行 / 提示条出现消失 / 页签切换）
+// ⇒ 变化后重算可用高度。⚠️ 必须放在 quotaPendingCount 定义之后（setup 里 watch 会立即取值）。
+watch([activeTab, vipPendingCount, quotaPendingCount], () => nextTick(recalcTableHeight))
+
+onMounted(async () => {
   fetchUsers()
   // v1.13.205：待处理提示条 + 入口红点（管理员专属接口，非管理员会 403 并被静默吞掉）
   fetchVipPendingCount()
   // v1.13.218：配额采购申请的待处理条（同构，独立数据源）
   fetchQuotaPendingCount()
+
+  // v1.13.461：首帧后再量一次（此时卡片/提示条已渲染完成），并跟随窗口缩放
+  await nextTick()
+  recalcTableHeight()
+  window.addEventListener('resize', recalcTableHeight)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('resize', recalcTableHeight)
 })
 </script>
 
@@ -1740,15 +1785,15 @@ onMounted(() => {
 }
 
 .users-header {
-  /* v1.13.442c（业主定稿）：标题独占一行；「配额卡片 + 三个操作按钮」同一行，
-     按钮跟在「消费总次数」卡片后面。
-     宽度账（1280 视口，可用 1234px）：
-       5 张卡（padding 6/10、卡内 gap 6）≈ 892→压缩后 892，间距 8×4
-       + 按钮 110+110+102 + 8×2 ≈ 346
-       ≈ 1224px ⇒ 一行放得下（441 那次 1662px 放不下，是因为卡片 padding/gap 更大
-         且「采购履历/分配履历」是文字按钮，两个共占 ~120px）
-     ⚠️ 压缩后的余量只有 ~10px，所以：卡片与按钮都不可再增加内边距/字号；
-        再检查时用 getBoundingClientRect().top 看是否仍在同一行，别只看截图。 */
+  /* v1.13.442c（业主定稿）：标题独占一行；「配额卡片 + 三个操作按钮」同一行。
+     v1.13.461：卡片与按钮改为**并列的两个 flex 项**（见 .quota-row），卡片不再按内容宽度，
+     而是 flex:1 等分「屏宽 − 按钮宽」⇒ 每张卡显著变宽且 5 张等宽。
+     实测（getBoundingClientRect().width）：
+       1280 视口 → 卡片行 1234，卡片 145/152/158/132/246（改前按内容约 123~213）
+       1440 视口 → 卡片行 1400，卡片 190×4 + 239
+       1920 视口 → 卡片行 1874，卡片 295×5
+     ⇒ 不再有「余量只有 10px」的紧平衡，卡片内边距/字号可正常调整；
+        但按钮组仍 flex-shrink:0，窄屏（< ~1100）会整体落到下一行。 */
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1761,25 +1806,41 @@ onMounted(() => {
     color: #333;
   }
 
+  /* v1.13.461：卡片行 —— 卡片组与按钮组并列，卡片组独占剩余宽度。
+     旧结构把按钮组塞进 .quota-cards 当最后一个子项 ⇒ 卡片宽度只能按内容走
+     （总宽 1224 / 可用 1234，仅 10px 余量），想加宽就会顶掉按钮。
+     现在 .quota-cards 用 flex:1 吃掉按钮以外全部宽度，再让 5 张卡 flex:1 均分。 */
+  .quota-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap; /* 极窄屏：按钮组整体落到下一行 */
+    gap: 10px;
+  }
+
   .header-tools {
     display: flex;
     align-items: center;
     justify-content: flex-end;
     flex-wrap: nowrap; /* 三个按钮永不拆散 */
     gap: 6px;
-    margin-left: auto; /* 推到卡片行最右 */
+    margin-left: auto; /* 极窄屏单独占一行时靠右 */
     flex-shrink: 0;
   }
 
   .quota-cards {
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
-    flex-wrap: wrap; /* 窄屏时按钮组整体落到下一行，不会溢出 */
+    flex-wrap: wrap; /* 窄屏时卡片自身折行，不会溢出 */
     align-items: center;
-    gap: 6px;
+    gap: 8px;
 
     .quota-card {
       display: flex;
       align-items: center;
+      justify-content: center; /* v1.13.461：加宽后内容居中，避免右端空一大块 */
+      flex: 1 1 0;             /* 等宽均分：5 张卡视觉一致，不再「第一张特别宽、最后一张特别窄」 */
+      min-width: max-content;  /* 但不许压到内容以下（label 已 nowrap，total 卡还有 3 个图标） */
       gap: 6px;
       padding: 6px 10px;
       border-radius: 8px;
