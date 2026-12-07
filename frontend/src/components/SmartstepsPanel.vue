@@ -158,7 +158,7 @@
         <div v-else-if="activeResult" class="result-data" v-html="sanitizeHtml(formatResultData(activeResult.res?.data))"></div>
         <div v-else class="result-data"><p>暂无查询结果</p></div>
         <div v-if="activeResult && activeResult.res && activeResult.res.fromCache" class="result-note">
-          本半径命中缓存（同点位、同半径、同月份、同批服务项），未扣配额、未新增履历
+          本半径命中缓存（我自己的历史取数：同点位、同半径、同月份、同批服务项），本次未扣配额、未新增履历
         </div>
       </div>
     </div>
@@ -179,7 +179,7 @@
           <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
           <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
           <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
-          <li class="confirm-note">同点位、同半径、同月份、同批服务项此前查过会命中缓存：不扣配额，也不新增履历。</li>
+          <li class="confirm-note">同点位、同半径、同月份、同批服务项，此前<strong>自己</strong>查过会命中缓存：不扣配额、不新增履历；命中<strong>别人</strong>的同参数历史数据仍按 1 次计费（只是不必再等联通取数）。</li>
         </ul>
       </div>
       <template #footer>
@@ -581,7 +581,7 @@ async function executePurchase() {
     const sum = summarizeQueryItems(items)
     // recoveredCount：断线但回查命中的圆（数据真实存在，只是响应丢过）
     // uncertainCount：断线且回查不到（⛔ 不能算失败 —— 失败文案会宣称"未消耗配额"）
-    const { okCount, cachedCount, refundCount, failCount, paidCount, recoveredCount, uncertainCount } = sum
+    const { okCount, selfCacheCount, otherCacheCount, refundCount, failCount, paidCount, recoveredCount, uncertainCount } = sum
 
     if (quotaBlocked) {
       ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
@@ -592,11 +592,13 @@ async function executePurchase() {
       if (failCount > 0) ElMessage.error(msg)
       else ElMessage.warning(msg)
     } else {
-      const freshCount = Math.max(0, paidCount - recoveredCount)
+      // 🔴 v1.13.463：paidCount 里已含「复用别人的缓存」的圆，算"新取数"必须再减掉。
+      const freshCount = Math.max(0, paidCount - recoveredCount - otherCacheCount)
       const bits = []
       if (freshCount > 0) bits.push(`新取数 ${freshCount} 个圆`)
       if (recoveredCount > 0) bits.push(`网络中断后已确认 ${recoveredCount} 个（结果已保存）`)
-      if (cachedCount > 0) bits.push(`命中缓存 ${cachedCount} 个（不扣费）`)
+      if (selfCacheCount > 0) bits.push(`我的历史数据 ${selfCacheCount} 个（不再扣费）`)
+      if (otherCacheCount > 0) bits.push(`复用已有缓存 ${otherCacheCount} 个（已计费 1 次/个）`)
       if (refundCount > 0) bits.push(`无数据返还 ${refundCount} 个`)
       if (failCount > 0) bits.push(`失败 ${failCount} 个`)
       if (uncertainCount > 0) bits.push(`结果未知 ${uncertainCount} 个（请到履历确认）`)

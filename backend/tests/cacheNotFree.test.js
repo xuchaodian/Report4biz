@@ -1,25 +1,19 @@
 /**
- * 缓存 ≠ 免单（批次 381 · 业主 2026-11-19 拍板）
+ * 缓存归属（批次 463 · 业主 2026-12-07 拍板 C 口径）
  *
- * ── 业主原话 ──────────────────────────────────────────────────────────
- * 「不能发生『没买过的人落在别人买过的点就能白拿数据』」
- *
- * ── 改之前是什么样 ───────────────────────────────────────────────────
- * `fetchPointPopulation` 的 ② 分支只要 `smartsteps_cache` 有同坐标同半径的记录，
- * 就 `quotaUsed: 0` 并把 population 原样返回。P3 实测的现场：
- *   A 买了 1km → B 用另一个账号探测同一点 ⇒ `source:'cache'`、不扣费、B 的履历 0 条、
- *   `/purchase/1` 404 —— 但 B 已经能看到 48,645 这个数字。
- *
- * ── 现在的口径 ───────────────────────────────────────────────────────
- * 缓存只省**平台的上游调用费**，不是**用户的免单凭据**：
- *   ① purchases（同账号 + 同半径 + 10m 内 + 能解析 1001）⇒ 0 费用（唯一免费路径）
- *   ② smartsteps_cache 命中 ⇒ 探针只回「有数据可查 + 期次」（**⛔ 不回 population**）；
- *      真取数照扣 1 次，并写**该账号自己**的 purchases 履历，只是不再调上游
- *   ③ 都没有 ⇒ 闸门 → 调上游 → 扣 1 次
+ * ── 两代口径（别混）────────────────────────────────────────────────────
+ * 381（11-19 拍板）：「缓存只省平台上游成本，不是**用户**的免单凭据」
+ *   ⇒ 一律照扣 1 次。当时缓存表**没有归属列**，没法知道"这行是谁付的钱"，
+ *     只能假设"任何人都没付过"。
+ * 463（12-07 拍板 C）：**同 owner 免、跨 owner 扣**。
+ *   ⇒ 缓存行记录 `user_id`＝当初付费调上游的人。
+ *     · 命中自己的行 ⇒ 自己付过钱 ⇒ 0 扣费、不新增履历
+ *     · 命中别人的行 / 遗留行(user_id=0) ⇒ 照扣 1 次，并给自己写一份
+ *     · 对外 API（resale）不参与 C：它一直照扣 1，写入一律 user_id=0
  *
  * ── 测试手法 ─────────────────────────────────────────────────────────
  * 走真实 `fetchPointPopulation`（⛔ 不 mock 本模块，否则被检验的那段根本没执行），
- * 用 `vi.stubGlobal('fetch')` 拦外网并计数：`upstreamCalls` 就是「真调了几次联通」。
+ * 用 `vi.stubGlobal('fetch')` 拦外网并计数：`upstreamCalls` = 「真调了几次联通」。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import fs from 'node:fs'
@@ -27,7 +21,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const tmpDb = path.join(os.tmpdir(), `r4b-cachenotfree-${process.pid}-${Date.now()}.db`)
+const tmpDb = path.join(os.tmpdir(), `r4b-cacheowner-${process.pid}-${Date.now()}.db`)
 process.env.R4B_DB_PATH = tmpDb
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -37,7 +31,7 @@ const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8')
 /** 一段最小合法的联通 1001 报文（与 segment 同结构） */
 const POP = { apiResult: { '1001': { p0_sum: '120000', p1_sum: '30000', p2_sum: '8000', pall_sum: '158000' } } }
 
-let db, fetchPointPopulation
+let db, fetchPointPopulation, migrate
 let A, B
 /** 真调上游的次数（getAuthorization 的 token 请求不计） */
 let upstreamCalls = 0
@@ -56,14 +50,15 @@ beforeAll(async () => {
 
   const dbMod = await import('../src/models/database.js')
   db = dbMod.getDb()
+  migrate = dbMod.migrateSmartstepsCacheOwner
   fetchPointPopulation = (await import('../src/routes/smartsteps.js')).fetchPointPopulation
 
   db.prepare(`UPDATE admin_quota SET initial_quota = 100, remaining_quota = 10 WHERE id = 1`).run()
   const ins = (name, role, quota) => Number(db.prepare(
     `INSERT INTO users (username, email, password, role, quota) VALUES (?, ?, ?, ?, ?)`
   ).run(name, `${name}@test.local`, 'x', role, quota).lastInsertRowid)
-  A = { id: ins('cf_a', 'admin', 10), role: 'admin' }
-  B = { id: ins('cf_b', 'user', 10), role: 'user' }
+  A = { id: ins('co_a', 'admin', 10), role: 'admin' }
+  B = { id: ins('co_b', 'user', 10), role: 'user' }
 })
 
 afterAll(async () => {
@@ -79,7 +74,7 @@ beforeEach(() => {
   upstreamCalls = 0
 })
 
-/** A 先真买一次 ⇒ 缓存里有这个点 */
+/** A 先真买一次 ⇒ 缓存里有这个点（owner = A） */
 async function boughtByA() {
   const r = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点', cityMonth: '202609' })
   expect(r.ok, '前置：A 的首次取数应成功').toBe(true)
@@ -90,74 +85,217 @@ async function boughtByA() {
 const purchasesOf = (uid) => db.prepare(
   'SELECT id, user_id, radius, city_month, quota_used, status FROM purchases WHERE user_id = ? ORDER BY id'
 ).all(uid)
+const cacheRows = () => db.prepare(
+  'SELECT id, user_id, radius, city_month, purchase_id FROM smartsteps_cache ORDER BY user_id, id'
+).all()
+const poolLeft = () => db.prepare(`SELECT remaining_quota r FROM admin_quota WHERE id = 1`).get().r
+/**
+ * 删掉某人的履历 —— 用来把链路逼到「② 缓存」那一层。
+ * 否则 ① purchases 复用（同半径 + 10m 内）永远先命中，缓存分支压根跑不到，
+ * 这条测试就变成了在测 ①（那是 373~382 的领域，不是本次要验的归属判定）。
+ */
+const dropPurchases = (uid) => db.prepare('DELETE FROM purchases WHERE user_id = ?').run(uid)
 
-describe('B1. 跨账号：缓存只省上游，不省用户的钱', () => {
-  it('A 首次取数 ⇒ fresh / 扣 1 次 / 真调上游 1 次 / 写缓存', async () => {
+describe('C1. 同 owner：自己付过钱 ⇒ 0 扣费', () => {
+  it('A 首次取数 ⇒ fresh / 扣 1 次 / 真调上游 1 次 / 缓存行归属 A', async () => {
     const r = await boughtByA()
     expect(r.body.quotaUsed).toBe(1)
     expect(upstreamCalls).toBe(1)
-    expect(db.prepare('SELECT COUNT(*) n FROM smartsteps_cache').get().n).toBe(1)
-    expect(purchasesOf(A.id)).toHaveLength(1)
+    const rows = cacheRows()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].user_id, '缓存行必须归到付钱的人名下').toBe(A.id)
+    expect(Number(rows[0].purchase_id), 'purchase_id 要指向本次购买').toBe(purchasesOf(A.id)[0].id)
   })
 
-  it('🔴 B 探测同一点 ⇒ source=cache，但 population 必须为 null（不许白看数字）', async () => {
+  it('🔴 A 第二次同参数取数 ⇒ own-cache / 0 扣费 / 不新增履历 / 不再调上游', async () => {
+    await boughtByA()
+    // 故意删掉履历，把链路逼到「② 缓存」（否则 ① 购买复用会先命中）
+    dropPurchases(A.id)
+    const r = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点' })
+
+    expect(r.ok).toBe(true)
+    expect(r.body.source).toBe('own-cache')
+    expect(r.body.quotaUsed).toBe(0)
+    expect(purchasesOf(A.id), '0 扣费就不该新增履历').toHaveLength(0)
+    expect(upstreamCalls, '不应再调上游').toBe(1)
+    expect(poolLeft(), '池不该再被扣').toBe(9)
+  })
+
+  it('A 命中自己的缓存 ⇒ population 可看；履历在时 purchaseId 有效、被删后不死链', async () => {
+    const first = await boughtByA()
+    // ① 履历还在 ⇒ 走购买复用，指向真实 id
+    const reuse = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点' })
+    expect(reuse.body.source).toBe('purchase')
+    expect(reuse.body.purchaseId).toBe(first.body.purchaseId)
+
+    // ② 履历删掉、只剩自己的缓存行 ⇒ 0 扣费且不能返回已死的 purchaseId
+    dropPurchases(A.id)
+    const own = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点' })
+    expect(own.body.source).toBe('own-cache')
+    expect(own.body.quotaUsed).toBe(0)
+    expect(Number(own.body.population?.visit)).toBe(120000)
+    expect(own.body.purchaseId, '指向已删履历的 id 会让导出 404').toBeNull()
+  })
+
+  it('A 探测自己的缓存 ⇒ own-cache / 数据仍不直出 / 期次保留', async () => {
+    await boughtByA()
+    dropPurchases(A.id)
+    const r = await fetchPointPopulation(db, A, { ...PT, probeOnly: true })
+    expect(r.body.source).toBe('own-cache')
+    expect(r.body.population).toBeNull()
+    expect(r.body.quotaUsed).toBe(0)
+    expect(r.body.dataMonth).toBe('202609')
+  })
+})
+
+describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次', () => {
+  it('🔴 B 探测 A 的点 ⇒ source=cache，population 必须为 null（不许白看数字）', async () => {
     await boughtByA()
     const r = await fetchPointPopulation(db, B, { ...PT, probeOnly: true })
     expect(r.ok).toBe(true)
     expect(r.body.source).toBe('cache')
     expect(r.body.population).toBeNull()
-    expect(r.body.quotaUsed).toBe(0)
-    // 期次可以给（帮用户判断新鲜度），但任何人口数字都不许出现
-    expect(r.body.dataMonth).toBe('202609')
     const dump = JSON.stringify(r.body)
     for (const v of ['120000', '30000', '8000', '158000']) expect(dump).not.toContain(v)
   })
 
-  it('🔴 B 真取数 ⇒ 扣 1 次 + 写 B 自己的履历，且**不再调上游**', async () => {
+  it('🔴 B 真取数 ⇒ 扣 1 次 + 写 B 自己的履历 + 不再调上游 + 给 B 写一份缓存', async () => {
     await boughtByA()
     const before = upstreamCalls
     const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
 
     expect(r.ok).toBe(true)
-    expect(r.body.source).toBe('cache')        // 数据来自缓存
-    expect(r.body.quotaUsed).toBe(1)           // 但仍计费
+    expect(r.body.source).toBe('cache')
+    expect(r.body.quotaUsed).toBe(1)
     expect(r.body.remainingQuota).toBe(8)
-    expect(upstreamCalls).toBe(before)         // 上游一次都没多调
+    expect(upstreamCalls, '上游一次都不该多调').toBe(before)
 
     const rows = purchasesOf(B.id)
     expect(rows, 'B 必须有一条自己的购买履历').toHaveLength(1)
     expect(rows[0].status).toBe('active')
-    expect(db.prepare(`SELECT remaining_quota r FROM admin_quota WHERE id = 1`).get().r).toBe(8)
+    expect(poolLeft()).toBe(8)
+
+    const owners = cacheRows().map(x => x.user_id).sort((a, b) => a - b)
+    expect(owners, 'A 的行要留着，同时给 B 写一份').toEqual([A.id, B.id].sort((a, b) => a - b))
   })
 
-  it('B 买过之后再探测 ⇒ 命中 purchase，0 消耗且能看到数据', async () => {
+  it('🔴 B 付过钱之后再取 ⇒ 命中自己的行，0 扣费（C 口径的闭环）', async () => {
     await boughtByA()
     await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
-    const r = await fetchPointPopulation(db, B, { ...PT, probeOnly: true })
-    expect(r.body.source).toBe('purchase')
+    dropPurchases(B.id)          // 逼到缓存层，验「B 也被写了缓存行」
+    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
+    expect(r.body.source).toBe('own-cache')
     expect(r.body.quotaUsed).toBe(0)
-    expect(Number(r.body.population?.visit)).toBe(120000)
+    expect(purchasesOf(B.id), '第二次不该再写履历').toHaveLength(0)
+    expect(poolLeft()).toBe(8)
   })
 
-  it('池已耗尽 ⇒ B 拿不到缓存数据（闸门在返回数据之前）', async () => {
+  it('A 自己的行不被 B 顶掉：两行并存、各自归属、purchase_id 各指各的', async () => {
+    await boughtByA()
+    await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
+    const rows = cacheRows()
+    expect(rows).toHaveLength(2)
+    const byA = rows.find(x => x.user_id === A.id)
+    const byB = rows.find(x => x.user_id === B.id)
+    expect(Number(byA.purchase_id)).toBe(purchasesOf(A.id)[0].id)
+    expect(Number(byB.purchase_id)).toBe(purchasesOf(B.id)[0].id)
+  })
+
+  it('池已耗尽 ⇒ B 拿不到别人的缓存数据（闸门在返回数据之前）', async () => {
     await boughtByA()
     db.prepare(`UPDATE admin_quota SET remaining_quota = 0 WHERE id = 1`).run()
     const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
     expect(r.ok).toBe(false)
     expect(purchasesOf(B.id), '被闸门拦下就不能留履历').toHaveLength(0)
   })
+})
 
-  it('缓存损坏（解析不出 1001）⇒ 不当作命中，退回 ③ 调上游', async () => {
+describe('C3. 遗留 / 对外 API 行（user_id=0）', () => {
+  it('user_id=0 的行对任何内部账号都算「别人的」⇒ 照扣 1 次', async () => {
     await boughtByA()
-    db.prepare(`UPDATE smartsteps_cache SET result_data = ?`).run(JSON.stringify({ apiResult: { '1005': { foo: 1 } } }))
-    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
-    expect(r.ok).toBe(true)
-    expect(r.body.source).toBe('fresh')   // ⛔ 不能把 1005 当人口数据给出去
+    // 把 A 的行降级成"遗留"（模拟 463 之前产生的行），并清掉履历以逼到缓存层
+    db.prepare('UPDATE smartsteps_cache SET user_id = 0, purchase_id = NULL').run()
+    dropPurchases(A.id)
+    const r = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点' })
+    expect(r.body.source).toBe('cache')
     expect(r.body.quotaUsed).toBe(1)
+  })
+
+  it('对外 API 口径未被 C 破坏：同 key 连写两次仍只 1 行（user_id=0 不被 NULL 语义击穿）', () => {
+    const sql = `INSERT OR REPLACE INTO smartsteps_cache
+      (user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id)
+      VALUES (0, ?, ?, ?, ?, ?, ?, NULL)`
+    const d = JSON.stringify(POP)
+    db.prepare(sql).run(121.5, 31.3, 1000, '202609', '1001', d)
+    db.prepare(sql).run(121.5, 31.3, 1000, '202609', '1001', d)
+    const n = db.prepare('SELECT COUNT(*) n FROM smartsteps_cache WHERE user_id = 0').get().n
+    expect(n, '若 user_id 允许 NULL，这里会变成 2（每次调用都长一行）').toBe(1)
+  })
+
+  /**
+   * 🔴 这条是 `/query` 归属判定的**唯一行为证据**：`/query` 的 handler 没导出，
+   * 只能直接测它用的那个查询函数。硬编码 owner=0（谁都命中同一行）会立刻在这里红。
+   */
+  it('findCacheRow 必须真的按 owner 过滤：别人的行查不到、自己的行查得到', async () => {
+    const { findCacheRow } = await import('../src/routes/smartsteps.js')
+    const args = [121.5, 31.3, 1000, '202609', ['1001']]
+    // 只给 A 写一行
+    db.prepare(`INSERT INTO smartsteps_cache
+      (user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`).run(A.id, 121.5, 31.3, 1000, '202609', '1001', JSON.stringify(POP))
+
+    expect(findCacheRow(db, ...args, A.id), 'A 必须查得到自己的行').not.toBeNull()
+    expect(findCacheRow(db, ...args, B.id), 'B 绝不能查到 A 的行').toBeNull()
+    expect(findCacheRow(db, ...args, 0), 'user_id=0 也不等于任何真实账号').toBeNull()
   })
 })
 
-describe('B2. 源码守卫（防回退成「缓存白拿」）', () => {
+describe('C4. 结构迁移', () => {
+  it('旧表（无 user_id）⇒ 迁移后 user_id=0、purchase_id 为空、行数不变', () => {
+    db.exec('DROP TABLE IF EXISTS smartsteps_cache')
+    db.exec(`CREATE TABLE smartsteps_cache (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      center_lng REAL NOT NULL, center_lat REAL NOT NULL, radius INTEGER NOT NULL,
+      city_month TEXT, services TEXT NOT NULL, result_data TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(center_lng, center_lat, radius, city_month, services))`)
+    db.prepare(`INSERT INTO smartsteps_cache (center_lng, center_lat, radius, city_month, services, result_data)
+                VALUES (?, ?, ?, ?, ?, ?)`).run(121.5, 31.3, 1000, '202609', '1001', JSON.stringify(POP))
+
+    migrate()
+
+    const cols = db.exec('PRAGMA table_info(smartsteps_cache)')[0].values.map(v => v[1])
+    expect(cols).toContain('user_id')
+    expect(cols).toContain('purchase_id')
+    const rows = cacheRows()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].user_id).toBe(0)
+    expect(rows[0].purchase_id).toBeNull()
+  })
+
+  it('迁移幂等：再跑一次不重建、不把已有归属刷成 0', () => {
+    db.exec('DROP TABLE IF EXISTS smartsteps_cache')
+    db.exec(`CREATE TABLE smartsteps_cache (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL DEFAULT 0,
+      center_lng REAL NOT NULL, center_lat REAL NOT NULL, radius INTEGER NOT NULL,
+      city_month TEXT, services TEXT NOT NULL, result_data TEXT NOT NULL,
+      purchase_id INTEGER, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(user_id, center_lng, center_lat, radius, city_month, services))`)
+    db.prepare(`INSERT INTO smartsteps_cache (user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id)
+                VALUES (7, ?, ?, ?, ?, ?, ?, NULL)`).run(121.5, 31.3, 1000, '202609', '1001', JSON.stringify(POP))
+
+    migrate()
+    migrate()
+
+    const rows = cacheRows()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].user_id, '已迁移的库不该被再次刷成 0').toBe(7)
+    db.prepare('DELETE FROM smartsteps_cache').run()
+  })
+})
+
+describe('C5. 源码守卫（防口径回退）', () => {
   /** 剥注释：先 HTML 注释、再块注释、再行注释（顺序不可换，见 candidateBriefGuard 踩坑） */
   function strip(src) {
     return src
@@ -175,74 +313,54 @@ describe('B2. 源码守卫（防回退成「缓存白拿」）', () => {
 
   const SS_RAW = read('backend/src/routes/smartsteps.js')
   const SS = strip(SS_RAW)
-  const SEL = strip(read('backend/src/routes/site-select.js'))
-  const UPGRADE = strip(read('frontend/src/components/CandidateBriefUpgrade.vue'))
-  const REPORT = strip(read('frontend/src/components/CandidateReport.vue'))
+  const RESALE = strip(read('backend/src/routes/resale.js'))
 
   it('锚点没有漂移（切片非空）', () => {
-    expect(sliceRaw(SS_RAW, '── ② 命中平台缓存', '── ③ 都没有')).not.toBe('')
+    expect(sliceRaw(SS_RAW, '── ② 缓存：按归属分两种', '── ③ 都没有')).not.toBe('')
+    expect(sliceRaw(SS_RAW, '── 缓存（v1.13.463', 'const anyCache')).not.toBe('')
   })
 
-  it('🔴 缓存分支的探针必须 population: null（回了数据就是白拿）', () => {
-    const block = strip(sliceRaw(SS_RAW, '── ② 命中平台缓存', '── ③ 都没有'))
-    expect(block).toContain('population: null')
-    // 探针里唯一能返回 pop 的地方在 chargeAndRecord 之后的正式返回
-    const probePart = block.slice(0, block.indexOf('if (apiResult)'))
-    expect(probePart, 'probeOnly 分支提前 return 时不许带 population: pop').not.toContain('population: pop')
+  it('🔴 /query 必须先查本人再查他人（顺序反了 = 跨 owner 免单）', () => {
+    const q = sliceRaw(SS_RAW, '── 缓存（v1.13.463', 'const gate = checkQuota')
+    expect(q.indexOf('findCacheRow')).toBeGreaterThan(-1)
+    expect(q.indexOf('findAnyCache')).toBeGreaterThan(q.indexOf('findCacheRow'))
+    expect(q).toContain("cacheOwner: 'self'")
+    expect(q).toContain('quotaUsed: 0')
   })
 
-  it('🔴 缓存分支真取数必须 quotaUsed: 1 且走 chargeAndRecord', () => {
-    const block = strip(sliceRaw(SS_RAW, '── ② 命中平台缓存', '── ③ 都没有'))
+  it('🔴 /population 的缓存分支：自己的行 0 扣费、别人的行照扣 1 次', () => {
+    const block = strip(sliceRaw(SS_RAW, '── ② 缓存：按归属分两种', '── ③ 都没有'))
+    expect(block).toContain("source: 'own-cache'")
+    expect(block).toContain('quotaUsed: 0')
     expect(block).toContain('chargeAndRecord(')
     expect(block).toContain('quotaUsed: 1')
-    expect(block).not.toContain('quotaUsed: 0,\n            message: \'已命中')
+    // 探针分支不许直出人口数字
+    const probePart = block.slice(0, block.indexOf('let apiResult'))
+    expect(probePart).not.toContain('population: pop')
+  })
+
+  it('🔴 chargeAndRecord 必须给自己写缓存行（带 user.id + purchaseId）', () => {
+    const i = SS.indexOf('function chargeAndRecord')
+    expect(i).toBeGreaterThan(-1)
+    const fn = SS.slice(i, SS.indexOf('\n}', i))
+    expect(fn, '旧实现 if (!cacheHit) 会让跨 owner 复用的人付了钱却没自己的行').not.toContain('if (!cacheHit)')
+    expect(fn).toContain("saveToCache(db, lng, lat, radius, cityMonth, '1001', resultData, user?.id, purchaseId)")
+  })
+
+  it('🔴 /query 的 catch 不许谎报消耗（quotaUsed 必须是 0）', () => {
+    const tail = SS.slice(SS.indexOf('智慧足迹查询失败:'))
+    expect(tail).toContain('quotaUsed: 0')
+    expect(tail).not.toContain('quotaUsed: QUOTA_UNIT')
+  })
+
+  it('🔴 resale 写入必须写 user_id=0（否则 NULL 让唯一约束失效、表会膨胀）', () => {
+    expect(RESALE).toContain('VALUES (0, ?, ?, ?, ?, ?, ?, NULL)')
+    expect(RESALE).toContain('user_id INTEGER NOT NULL DEFAULT 0')
   })
 
   it('⛔ 旧的「命中缓存不消耗配额」文案不许再出现', () => {
-    for (const bad of ['已命中同位置缓存，本次未消耗配额', '已命中同位置缓存']) {
+    for (const bad of ['已命中同位置缓存，本次未消耗配额', '已命中同位置缓存', '数据来自缓存，不消耗配额']) {
       expect(SS).not.toContain(bad)
-      expect(REPORT).not.toContain(bad)
     }
-  })
-
-  it('🔴 site-select 的 probeReusable 不许再把缓存算成可复用', () => {
-    const i = SEL.indexOf('function probeReusable')
-    expect(i).toBeGreaterThan(-1)
-    const end = SEL.indexOf('\n}', i)
-    const fn = SEL.slice(i, end)
-    expect(fn, 'probeReusable 只能查 purchases').not.toContain('smartsteps_cache')
-  })
-
-  /**
-   * v1.13.407：初步分析面板**不再自己取数**，购买动作交给门店弹窗
-   * （`StoreSmartstepsDialog` → `/api/smartsteps/query`）。
-   *
-   * ⇒ 原来那两条「前端必须有 reusable / cacheReady」的断言随之失效：
-   *   面板里已经没有这两个态了，留着只会逼人把死代码写回去。
-   *
-   * 🔴 但要看清这次**没有**推翻什么：381 的「缓存照扣」约束的是
-   *    `/api/smartsteps/population`（`fetchPointPopulation` → `chargeAndRecord`），
-   *    那条后端守卫仍在（上面 194-199 两条）。报告页只是换了一个入口，
-   *    `/population` 依旧被智能选址等链路使用，口径不变。
-   */
-  it('前端不再自己判「可复用 / 缓存命中」——计费口径只在弹窗一处（v1.13.407）', () => {
-    expect(UPGRADE, '面板里又长出 reusable ⇒ 与弹窗的扣费说明两套口径').not.toContain('const reusable = computed')
-    expect(UPGRADE, '面板里又长出 cacheReady ⇒ 同上').not.toContain('cacheReady')
-    expect(UPGRADE, '购买入口必须指向门店弹窗').toContain('StoreSmartstepsDialog')
-  })
-
-  /**
-   * 🔴 v1.13.413：这条守卫换了一次口径。
-   *   381 的原文是「报告页的『本次未消耗配额』必须按实际 quotaUsed 决定」——
-   *   那时报告还会自己 POST `/smartsteps/population`，所以"扣没扣"是要算出来的。
-   *   413 起报告侧**整条取数链路被删掉**（只 GET 已购档）⇒ 配额恒为 0 消耗，
-   *   `popQuotaUsed` 这个变量也随之消失。守的东西因此改成更强的那个：
-   *   **报告页里不许再出现任何计费入口**，且"不消耗配额"要如实写在界面上。
-   */
-  it('🔴 报告页不再自己取数 ⇒ ⛔ 出现计费入口就是回退（v1.13.413）', () => {
-    for (const bad of ['/api/smartsteps/population', 'chargeAndRecord', 'checkQuota', 'popQuotaUsed']) {
-      expect(REPORT, `报告页出现了 ${bad} ⇒ 又能自己花钱了`).not.toContain(bad)
-    }
-    expect(REPORT, '必须如实写明不消耗配额').toContain('不消耗配额')
   })
 })

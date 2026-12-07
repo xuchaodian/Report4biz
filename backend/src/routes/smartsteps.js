@@ -25,76 +25,131 @@ const SMARTSTEPS_CONFIG = {
 const tokenCache = new NodeCache({ stdTTL: 600, checkperiod: 120 })
 
 /**
- * 初始化缓存表
+ * 初始化缓存表（v1.13.463：加 user_id / purchase_id，UNIQUE 带上归属）
+ *
+ * 🔴 缓存行的归属 = **当初谁付费调了上游产生这一行**：
+ *    · 命中 `user_id = 我` ⇒ 自己付过钱 ⇒ 0 扣费（见 /query、fetchPointPopulation）
+ *    · 命中别人的行（含 user_id=0）⇒ 别人的数据 ⇒ 照扣 1 次
+ *    · `user_id = 0` 专门表示「对外 API(api_keys) 或 463 之前的遗留行」，
+ *      ⛔ 不能用 NULL：SQLite 的唯一约束不把 NULL 当相等（NULL ≠ NULL），
+ *      `INSERT OR REPLACE` 会每次都新增一行 ⇒ resale 每调一次上游表就长一行。
+ *
+ * ⚠️ 已有旧库的结构迁移在 `models/database.js::migrateSmartstepsCacheOwner()`（启动时跑）。
+ *    这里的 `CREATE TABLE IF NOT EXISTS` 只负责「新库直接建对」，改不了已存在的旧表
+ *    （SQLite 改不了 UNIQUE）；索引创建若失败由 catch 兜住，不影响请求路径。
  */
 export function initCacheTable(db) {
   try {
     db.exec(`
       CREATE TABLE IF NOT EXISTS smartsteps_cache (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 0,
         center_lng REAL NOT NULL,
         center_lat REAL NOT NULL,
         radius INTEGER NOT NULL,
         city_month TEXT,
         services TEXT NOT NULL,
         result_data TEXT NOT NULL,
+        purchase_id INTEGER,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(center_lng, center_lat, radius, city_month, services)
+        UNIQUE(user_id, center_lng, center_lat, radius, city_month, services)
       )
     `)
     // 创建索引
-    db.exec(`CREATE INDEX IF NOT EXISTS idx_cache_lookup ON smartsteps_cache(center_lng, center_lat, radius, city_month, services)`)
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_cache_lookup ON smartsteps_cache(user_id, center_lng, center_lat, radius, city_month, services)`)
   } catch (err) {
     console.error('初始化缓存表失败:', err)
   }
 }
 
+/** 坐标归一（5 位小数 ≈ 1 米）—— findCache / saveToCache / findAnyCache 必须同规则 */
+function cacheKey(centerLng, centerLat, radius, cityMonth, services) {
+  const precision = 100000
+  return {
+    lngKey: Math.round(Number(centerLng) * precision) / precision,
+    latKey: Math.round(Number(centerLat) * precision) / precision,
+    radius,
+    cityMonth,
+    servicesStr: Array.isArray(services) ? [...services].sort().join(',') : services
+  }
+}
+
 /**
- * 查找缓存数据
+ * 查找**本人的**缓存行（含 purchase_id，供导出/跳履历）
+ * @returns {{data:object, purchaseId:number|null}|null}
  */
-export function findCache(db, centerLng, centerLat, radius, cityMonth, services) {
+export function findCacheRow(db, centerLng, centerLat, radius, cityMonth, services, userId) {
   try {
-    // 将坐标精度调整为5位小数（约1米精度），避免浮点误差导致缓存不命中
-    const precision = 100000
-    const lngKey = Math.round(centerLng * precision) / precision
-    const latKey = Math.round(centerLat * precision) / precision
-    
-    const servicesStr = Array.isArray(services) ? services.sort().join(',') : services
-    
-    const cached = db.prepare(`
-      SELECT result_data FROM smartsteps_cache 
-      WHERE center_lng = ? AND center_lat = ? AND radius = ? 
-        AND (city_month = ? OR (city_month IS NULL AND ? IS NULL))
-        AND services = ?
-    `).get(lngKey, latKey, radius, cityMonth, cityMonth, servicesStr)
-    
-    if (cached) {
-      return JSON.parse(cached.result_data)
+    const k = cacheKey(centerLng, centerLat, radius, cityMonth, services)
+    const row = db.prepare(`
+      SELECT result_data, purchase_id FROM smartsteps_cache
+       WHERE user_id = ? AND center_lng = ? AND center_lat = ? AND radius = ?
+         AND (city_month = ? OR (city_month IS NULL AND ? IS NULL))
+         AND services = ?
+    `).get(Number(userId) || 0, k.lngKey, k.latKey, radius, cityMonth, cityMonth, k.servicesStr)
+    if (!row) return null
+    // purchase_id 是"产生这行缓存的那笔购买"。履历可能被删（或迁移时为空）⇒
+    // 必须校验存活，否则前端拿着死 id 去 /purchase/:id 会 404、导出也会失败。
+    let pid = Number(row.purchase_id) || null
+    if (pid) {
+      // ⚠️ 必须带 excludeDistrictSql：商圈刷新写的行（store_type='district'、radius=NULL）
+      //   不是"门店购买履历"，跳过去也是空页；顺带满足"店门口径读点必须排除商圈行"的守卫。
+      const alive = db.prepare(`SELECT 1 AS x FROM purchases WHERE id = ? AND ${excludeDistrictSql('')}`).get(pid)
+      if (!alive) pid = null
     }
-    return null
+    return { data: JSON.parse(row.result_data), purchaseId: pid }
   } catch (err) {
-    console.error('查找缓存失败:', err)
+    console.error('查找本人缓存失败:', err)
+    return null
+  }
+}
+
+/**
+ * 查找缓存数据（**只查本人的行**；兼容旧返回形状 = 纯 data）
+ */
+export function findCache(db, centerLng, centerLat, radius, cityMonth, services, userId) {
+  const row = findCacheRow(db, centerLng, centerLat, radius, cityMonth, services, userId)
+  return row ? row.data : null
+}
+
+/**
+ * 查找**任意归属**的缓存行 —— 跨 owner 命中时省掉上游调用（但照样向当前用户计费 1 次）。
+ * @returns {{data:object, ownerId:number}|null}
+ */
+export function findAnyCache(db, centerLng, centerLat, radius, cityMonth, services) {
+  try {
+    const k = cacheKey(centerLng, centerLat, radius, cityMonth, services)
+    const row = db.prepare(`
+      SELECT result_data, user_id FROM smartsteps_cache
+       WHERE center_lng = ? AND center_lat = ? AND radius = ?
+         AND (city_month = ? OR (city_month IS NULL AND ? IS NULL))
+         AND services = ?
+       ORDER BY user_id DESC
+       LIMIT 1
+    `).get(k.lngKey, k.latKey, radius, cityMonth, cityMonth, k.servicesStr)
+    if (!row) return null
+    return { data: JSON.parse(row.result_data), ownerId: Number(row.user_id) || 0 }
+  } catch (err) {
+    console.error('查找任意缓存失败:', err)
     return null
   }
 }
 
 /**
  * 保存数据到缓存
+ * @param {number} userId    归属用户（0 = 对外 API / 遗留）
+ * @param {number|null} purchaseId 产生这行的 purchases.id
  */
-export function saveToCache(db, centerLng, centerLat, radius, cityMonth, services, resultData) {
+export function saveToCache(db, centerLng, centerLat, radius, cityMonth, services, resultData, userId = 0, purchaseId = null) {
   try {
-    // 将坐标精度调整为5位小数
-    const precision = 100000
-    const lngKey = Math.round(centerLng * precision) / precision
-    const latKey = Math.round(centerLat * precision) / precision
-    
-    const servicesStr = Array.isArray(services) ? services.sort().join(',') : services
-    
+    const k = cacheKey(centerLng, centerLat, radius, cityMonth, services)
     db.prepare(`
-      INSERT OR REPLACE INTO smartsteps_cache (center_lng, center_lat, radius, city_month, services, result_data)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(lngKey, latKey, radius, cityMonth || null, servicesStr, JSON.stringify(resultData))
-    
+      INSERT OR REPLACE INTO smartsteps_cache
+        (user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(Number(userId) || 0, k.lngKey, k.latKey, radius, cityMonth || null, k.servicesStr,
+           JSON.stringify(resultData), purchaseId == null ? null : Number(purchaseId))
+
     console.log('数据已缓存')
   } catch (err) {
     console.error('保存缓存失败:', err)
@@ -384,23 +439,33 @@ router.post('/query', authenticate, async (req, res) => {
     }
     const effectiveMonth = monthCheck.month
 
-    // 先检查是否有缓存数据
-    const servicesStr = Array.isArray(services) ? services.sort().join(',') : services
-    const cachedData = findCache(db, centerLng, centerLat, radius, effectiveMonth, services)
-    
-    if (cachedData) {
-      console.log('命中缓存，直接返回数据')
+    // ── 缓存（v1.13.463：先查本人，再查他人）────────────────────────────────
+    // · 本人命中 ⇒ 这份数据是我付过钱取的 ⇒ **0 扣费**、不写新履历，
+    //   并把产生它的 `purchases.id` 带回去（导出报表/跳履历要靠它）。
+    // · 他人命中 ⇒ 省掉一次上游调用（省平台成本），但**照样扣 1 次**，
+    //   在那个事务里写我自己的履历与缓存行 —— 下次我自己命中就是 0 扣费。
+    // · 都没有 ⇒ 调上游（原链路）。
+    // ⚠️ 与 v1.13.381 的关系：那条「缓存不是免单凭据」的口径被**收窄**为
+    //   「别人的缓存不是免单凭据，自己的是」—— 业主 12-07 拍板 C 口径。
+    const me = Number(req.user?.id) || 0
+    const ownCache = findCacheRow(db, centerLng, centerLat, radius, effectiveMonth, services, me)
+    if (ownCache) {
+      console.log(`[cache] 命中本人 #${me} 的历史取数，0 扣费`)
       return res.json({
         success: true,
-        fromCache: true,  // 标记来自缓存
+        fromCache: true,
+        cacheOwner: 'self',
         wkt: buildCircleWkt(centerLng, centerLat, radius),
         centerWgs: gcj02ToWgs84(centerLng, centerLat),
-        data: cachedData,
+        data: ownCache.data,
         quotaUsed: 0,
         remainingQuota: null,
-        message: '数据来自缓存，不消耗配额'
+        purchaseId: ownCache.purchaseId,
+        message: '这是我的历史取数结果，本次不再消耗配额'
       })
     }
+    // 别人（或遗留/对外 API）的行：只用来省上游调用，计费照旧
+    const anyCache = findAnyCache(db, centerLng, centerLat, radius, effectiveMonth, services)
     
     // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
     const gate = checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role })
@@ -430,48 +495,56 @@ router.post('/query', authenticate, async (req, res) => {
 
     // 构建polygons参数（point格式：point(经度 纬度)）
     const wkt = buildCircleWkt(centerLng, centerLat, radius)
-    
-    // 构建请求 - 根据联通API格式
-    const requestBody = {
-      codes: Array.isArray(services) ? services.join(',') : services,
-      cityMonth: effectiveMonth,
-      radius: radius,
-      polygons: wkt  // 直接使用point格式
-    }
-    
-    console.log('智慧足迹查询请求:', JSON.stringify(requestBody, null, 2))
-    
-    // 先获取授权Token
-    const token = await getAuthorization()
-    console.log('获取到Token:', token ? `${token.substring(0, 20)}...` : 'null')
-    
-    // 调用智慧足迹API（需带Token）
-    const response = await fetchWithTimeout(`${SMARTSTEPS_CONFIG.baseUrl}/server/openApi/getData`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'authorization': token
-      },
-      body: JSON.stringify(requestBody)
-    }, SLOW_HTTP_TIMEOUT_MS)
-    
+
     let result = null
     let querySuccess = false
-    
-    if (!response.ok) {
-      const errorText = await response.text()
-      console.error('智慧足迹API错误:', response.status, errorText)
-      result = { error: `API调用失败: ${response.status}` }
+
+    if (anyCache) {
+      // v1.13.463：他人缓存命中 —— 不再打上游（省一次上游计费），
+      // 但下面的事务照样扣 1 次、写我自己的履历与缓存行。
+      result = anyCache.data
+      querySuccess = true
+      console.log(`[cache] 复用他人 #${anyCache.ownerId} 的缓存，仍按 1 次计费`)
     } else {
-      const apiResponse = await response.json()
-      // 解析返回的数据结构
-      if (apiResponse.code === 200) {
-        result = apiResponse.data
-        querySuccess = true
-        console.log('智慧足迹查询成功')
+      // 构建请求 - 根据联通API格式
+      const requestBody = {
+        codes: Array.isArray(services) ? services.join(',') : services,
+        cityMonth: effectiveMonth,
+        radius: radius,
+        polygons: wkt  // 直接使用point格式
+      }
+
+      console.log('智慧足迹查询请求:', JSON.stringify(requestBody, null, 2))
+
+      // 先获取授权Token
+      const token = await getAuthorization()
+      console.log('获取到Token:', token ? `${token.substring(0, 20)}...` : 'null')
+
+      // 调用智慧足迹API（需带Token）
+      const response = await fetchWithTimeout(`${SMARTSTEPS_CONFIG.baseUrl}/server/openApi/getData`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'authorization': token
+        },
+        body: JSON.stringify(requestBody)
+      }, SLOW_HTTP_TIMEOUT_MS)
+
+      if (!response.ok) {
+        const errorText = await response.text()
+        console.error('智慧足迹API错误:', response.status, errorText)
+        result = { error: `API调用失败: ${response.status}` }
       } else {
-        result = { error: `API返回错误码: ${apiResponse.code}` }
-        console.error('智慧足迹API返回错误:', apiResponse)
+        const apiResponse = await response.json()
+        // 解析返回的数据结构
+        if (apiResponse.code === 200) {
+          result = apiResponse.data
+          querySuccess = true
+          console.log('智慧足迹查询成功')
+        } else {
+          result = { error: `API返回错误码: ${apiResponse.code}` }
+          console.error('智慧足迹API返回错误:', apiResponse)
+        }
       }
     }
     
@@ -520,8 +593,10 @@ router.post('/query', authenticate, async (req, res) => {
         if (querySuccess && !isEmptyData) {
           db.prepare(`UPDATE admin_quota SET remaining_quota = remaining_quota - ? WHERE id = 1`).run(QUOTA_UNIT)
 
-          // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）
-          saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result)
+          // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）。
+          // v1.13.463：必须带**我的 user_id** 与本次 purchaseId —— 归属错了，
+          // 下次自己命中就不免费、别人的命中反而免费（正好反过来）。
+          saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result, me, purchaseId)
         }
         db.commitTx()
       } catch (txError) {
@@ -541,18 +616,27 @@ router.post('/query', authenticate, async (req, res) => {
     res.json({
       success: querySuccess,
       refunded: isEmptyData,
+      fromCache: false,                       // v1.13.463：只表示「未扣费」，跨 owner 复用不算
+      cacheOwner: anyCache ? 'other' : 'fresh',
       wkt: wkt,
       centerWgs: gcj02ToWgs84(centerLng, centerLat),
       data: result,
       quotaUsed: actualQuotaUsed,
-      remainingQuota: available,  // 返还时配额不变
+      // 🔴 v1.13.463：原先无条件返 `available`（= 扣费**前**的池值），成功时前端照抄会多显示 1 次。
+      //   口径：没扣费（空数据/失败）才用扣前值，成功必须是扣后值。
+      remainingQuota: isEmptyData
+        ? available
+        : Math.max(0, Number(available) - Number(actualQuotaUsed)),
       purchaseId: purchaseId || null  // 本次查询产生的记录ID（供导出报表使用）
     })
   } catch (error) {
     console.error('智慧足迹查询失败:', error)
     res.status(500).json({ 
       message: error.message,
-      quotaUsed: QUOTA_UNIT,
+      // 🔴 v1.13.463：原先硬编码 `QUOTA_UNIT`。走到这里时代码几乎必然还没进扣费事务
+      //   （扣费与落库同事务，异常在事务前/中 ⇒ 已回滚）⇒ 声明"消耗 1 次"是撒谎。
+      //   前端三入口当前不读这个字段，但别让将来对账的人踩坑。
+      quotaUsed: 0,
       remainingQuota: null  // 无法计算
     })
   }
@@ -630,17 +714,20 @@ function distMeters(lng1, lat1, lng2, lat2) {
  * 🔴 为什么必须抽出来（v1.13.381）：`smartsteps_cache` 命中若照旧返回 `quotaUsed:0`，
  *    A 买过的位置 B 落上去就能白拿数据（P3 实测：B 探测 source=cache、不扣费、无履历）。
  *    业主 11-19 拍板：缓存只用来省平台的上游调用成本，**不是免单凭据**。
+ *    ⚠️ v1.13.463 收窄：只对「别人的行」成立；自己的行由调用方直接 0 扣费返回，不经过这里。
  *    两处（缓存 / 上游）各写一遍「扣费 + 落库」必然漂移 —— 最怕漂成
  *    「扣了钱没写履历」或「写了履历没扣钱」，用户对不上账。
  *
  * @param {object} opts.gate     `checkQuota` 的成功结果（含 pool），必须在调用前拿到
- * @param {boolean} opts.cacheHit 数据来自缓存 ⇒ 不再重复写 cache 表
+ * @param {boolean} opts.cacheHit 数据来自**别人**的缓存 ⇒ 仍要给我自己写一份（v1.13.463 起）
  * @returns {{ok:true, remaining:number, purchaseId:number} | {ok:false, message:string}}
  *   🔴 v1.13.400 起回传 `purchaseId`：报告纸面的「查看全部标签」要跳「购买履历」中
  *      **本次真正用到的那条记录**（缓存/自购/复用三种来源各不相同，⛔ 不能按门店名猜）。
  */
 function chargeAndRecord(db, user, opts = {}) {
-  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData, cacheHit } = opts
+  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData } = opts
+  // ⚠️ opts.cacheHit 保留在调用方签名里（历史语义），v1.13.463 起不再用它决定写不写缓存：
+  //    无论数据来自别人的缓存还是上游，只要扣了我的钱，就必须给我自己留一份。
   const remaining = Number(gate?.pool) - 1
   let purchaseId = null
   db.beginTx()
@@ -657,8 +744,11 @@ function chargeAndRecord(db, user, opts = {}) {
       JSON.stringify({ querySuccess: true, apiResult: resultData, refunded: false })
     )
     purchaseId = Number(ins.lastInsertRowid) || null
-    // ⚠️ 只有真调上游才写缓存；缓存命中再写一次是空转（且会覆盖同 key 的期次）
-    if (!cacheHit) saveToCache(db, lng, lat, radius, cityMonth, '1001', resultData)
+    // v1.13.463：**我付了钱 ⇒ 必须给我自己留一份**（user_id=我 + 本次 purchaseId）。
+    //   即便数据来自别人的缓存（cacheHit=true），这次也是我掏的钱，下次我命中要免费。
+    //   旧实现 `if (!cacheHit)` 只在真调上游时写 ⇒ 跨 owner 复用后我付了钱却没有自己的行，
+    //   下次同一圆又要扣一次 —— 与 C 口径直接矛盾。
+    saveToCache(db, lng, lat, radius, cityMonth, '1001', resultData, user?.id, purchaseId)
     db.commitTx()
     return { ok: true, remaining, purchaseId }
   } catch (txErr) {
@@ -762,25 +852,70 @@ export async function fetchPointPopulation(db, user, opts = {}) {
     console.error('[fetchPointPopulation] 查询已购数据失败:', e.message)
   }
 
-  // ── ② 命中平台缓存：数据已经存在，但**这一账号照样要付 1 次** ─────────
-  // 🔴 v1.13.381（业主 11-19 拍板）：缓存只省平台的上游调用成本，⛔ 不是免单凭据。
-  //    旧实现命中即 `quotaUsed:0` 并把 population 直接返回 ⇒
-  //    A 买过的位置，B 落上去就白拿数据（P3 实测：B 探测 source=cache、无扣费、无履历）。
+  // ── ② 缓存：按归属分两种（v1.13.463）───────────────────────────────
+  //    · **本人的行** ⇒ 这份数据是我自己付过钱取的 ⇒ `quotaUsed:0`（source: own-cache）
+  //    · **别人的行** ⇒ 省一次上游调用，但**照样扣 1 次**，并写我自己的履历与缓存行
+  //    ⚠️ v1.13.381「缓存不是免单凭据」被**收窄**为「别人的缓存不是，自己的是」
+  //       （业主 12-07 拍板 C 口径）。对外 API（resale，user_id=0）仍照扣 1，不受影响。
   try {
     const precision = 100000      // 与 findCache/saveToCache 同规则
     const lngKey = Math.round(gLng * precision) / precision
     const latKey = Math.round(gLat * precision) / precision
-    const cached = db.prepare(`
-      SELECT result_data, city_month FROM smartsteps_cache
-       WHERE center_lng = ? AND center_lat = ? AND radius = ?
-         AND services LIKE '%1001%'
-       ORDER BY city_month DESC
-       LIMIT 1
-    `).get(lngKey, latKey, radius)
-    if (cached) {
-      const pop = parsePopulation1001(cached.result_data)
+    const me = Number(user?.id) || 0
+    const baseSel = `SELECT result_data, city_month, user_id, purchase_id FROM smartsteps_cache
+                      WHERE center_lng = ? AND center_lat = ? AND radius = ?
+                        AND services LIKE '%1001%'`
+    const ownRow = db.prepare(`${baseSel} AND user_id = ? ORDER BY city_month DESC LIMIT 1`)
+      .get(lngKey, latKey, radius, me)
+    const anyRow = ownRow
+      ? null
+      : db.prepare(`${baseSel} ORDER BY user_id DESC, city_month DESC LIMIT 1`)
+        .get(lngKey, latKey, radius)
+
+    if (ownRow) {
+      const ownPop = parsePopulation1001(ownRow.result_data)
+      if (ownPop) {
+        const ownMonth = ownRow.city_month || ''
+        // purchase_id 必须校验存活：履历被删后前端拿它去 /purchase/:id 会 404
+        let ownPid = Number(ownRow.purchase_id) || null
+        if (ownPid && !db.prepare(`SELECT 1 AS x FROM purchases WHERE id = ? AND ${excludeDistrictSql('')}`).get(ownPid)) ownPid = null
+        if (probeOnly) {
+          return {
+            ok: true,
+            body: {
+              success: true,
+              source: 'own-cache',
+              radius,
+              population: null,
+              dataMonth: ownMonth,
+              reused: null,
+              quotaUsed: 0,
+              message: '这是我的历史取数结果，取用不再消耗配额'
+            }
+          }
+        }
+        return {
+          ok: true,
+          body: {
+            success: true,
+            source: 'own-cache',
+            radius,
+            population: ownPop,
+            dataMonth: ownMonth,
+            // 0 扣费的单不写新履历 ⇒ 直接指向产生这行缓存的那笔购买
+            purchaseId: ownPid,
+            reused: null,
+            quotaUsed: 0,
+            message: '这是我的历史取数结果，本次不再消耗配额'
+          }
+        }
+      }
+    }
+
+    if (anyRow) {
+      const pop = parsePopulation1001(anyRow.result_data)
       if (pop) {
-        const cacheMonth = cached.city_month || ''
+        const cacheMonth = anyRow.city_month || ''
         // 探测：只告知「有数据可查」，⛔ 绝不把 population 回给前端 —— 回了就等于白拿
         if (probeOnly) {
           return {
@@ -798,7 +933,7 @@ export async function fetchPointPopulation(db, user, opts = {}) {
           }
         }
         let apiResult = null
-        try { apiResult = JSON.parse(cached.result_data) } catch { /* 坏缓存 ⇒ 落到 ③ 重新取 */ }
+        try { apiResult = JSON.parse(anyRow.result_data) } catch { /* 坏缓存 ⇒ 落到 ③ 重新取 */ }
         if (apiResult) {
           // 真取数：与调上游走**同一道闸门 + 同一段落库**（chargeAndRecord）
           const gate = checkQuota(db, user?.id, 1, { role: user?.role })
@@ -809,7 +944,7 @@ export async function fetchPointPopulation(db, user, opts = {}) {
           const month = cacheMonth || await resolveLatestCityMonth()
           const rec = chargeAndRecord(db, user, {
             gate, lng: gLng, lat: gLat, radius, cityMonth: month,
-            storeName, storeType, resultData: apiResult, cacheHit: true
+            storeName, storeType, resultData: apiResult, cacheHit: false  // v1.13.463：别人的行 ⇒ 给我自己写一份
           })
           if (!rec.ok) return { ok: false, status: 500, body: { message: rec.message } }
           return {

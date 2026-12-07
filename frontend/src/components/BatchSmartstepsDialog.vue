@@ -264,6 +264,8 @@ async function executeBatchQuery() {
   try {
     const radii = getRadiiInMeters()
     let successCount = 0
+    let selfCacheCount = 0  // v1.13.463：命中**自己**的历史数据（0 扣费）
+    let otherCacheCount = 0 // v1.13.463：复用别人的缓存（照扣 1 次，没打上游）
     let emptyCount = 0      // 该月无数据（已返还配额）
     let apiFailCount = 0    // 接口失败（有 response 的业务失败，未扣配额）
     let recoveredCount = 0  // 断线但回查命中（数据在库里，只是响应丢过）
@@ -292,6 +294,9 @@ async function executeBatchQuery() {
             console.log(`[批量购买] ${store.name} 半径${r}m: 暂无数据（已返还配额）`)
             emptyCount++
           } else {
+            // v1.13.463：0 扣费只有「命中自己的历史数据」；复用别人的缓存照样扣了 1 次
+            if (res.data?.fromCache) selfCacheCount++
+            else if (res.data?.cacheOwner === 'other') otherCacheCount++
             successCount++
           }
         } catch (e) {
@@ -350,8 +355,12 @@ async function executeBatchQuery() {
         exportAvailable.value = true
       }
     } else if (successCount > 0) {
-      const bits = [`成功获取 ${successCount} 次`]
-      if (recoveredCount > 0) bits.push(`其中 ${recoveredCount} 次网络中断后已确认`)
+      const bits = [`成功 ${successCount} 次`]
+      const freshCount = Math.max(0, successCount - recoveredCount - selfCacheCount - otherCacheCount)
+      if (freshCount > 0) bits.push(`其中新取数 ${freshCount} 次`)
+      if (selfCacheCount > 0) bits.push(`我的历史数据 ${selfCacheCount} 次（不再扣费）`)
+      if (otherCacheCount > 0) bits.push(`复用已有缓存 ${otherCacheCount} 次（已计费 1 次/次）`)
+      if (recoveredCount > 0) bits.push(`网络中断后已确认 ${recoveredCount} 次`)
       if (emptyCount > 0) bits.push(`无数据 ${emptyCount} 次（不消耗配额）`)
       if (apiFailCount > 0) bits.push(`接口失败 ${apiFailCount} 次（未扣配额）`)
       ElMessage.success(`批量查询完成：${bits.join('，')}`)

@@ -57,6 +57,73 @@ if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true })
 }
 
+/**
+ * v1.13.463：`smartsteps_cache` 从「全局公共缓存」迁成「按用户归属」。
+ *
+ * 目标口径（业主 12-07 拍板 C）：同 owner 命中 = 自己付过钱 ⇒ 0 扣费；
+ * 跨 owner 命中 = 别人的数据 ⇒ 照扣 1 次。`user_id = 0` 表示「对外 API / 463 之前的遗留行」。
+ *
+ * 为什么必须重建表：SQLite 改不了 UNIQUE 约束，而唯一键要从
+ * `(center_lng, center_lat, radius, city_month, services)` 变成
+ * `(user_id, center_lng, center_lat, radius, city_month, services)`。
+ *
+ * 幂等：PRAGMA 查到 `user_id` 就立刻 return（**避免每次重启都整库重写一次**）。
+ * 表还不存在（懒建）时也直接 return —— 之后 initCacheTable 会按新结构建。
+ * 失败一律抛出：带病运行会让 findCache 查不存在的列、所有取数 500，宁可让 pm2 起不来。
+ */
+export function migrateSmartstepsCacheOwner() {
+  const tbl = db.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='smartsteps_cache'`)
+  const exists = !!(tbl[0] && tbl[0].values && tbl[0].values.length)
+  if (!exists) return          // 新库：还没建，交给 initCacheTable
+
+  const info = db.exec(`PRAGMA table_info(smartsteps_cache)`)
+  const cols = (info[0] && info[0].values ? info[0].values : []).map(v => v[1])
+  if (cols.includes('user_id')) return   // 已迁移
+
+  const before = db.exec(`SELECT COUNT(*) FROM smartsteps_cache`)
+  const rowCount = before[0] && before[0].values ? Number(before[0].values[0][0]) : 0
+
+  db.run('BEGIN')
+  try {
+    db.run(`
+      CREATE TABLE smartsteps_cache_v463 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 0,
+        center_lng REAL NOT NULL,
+        center_lat REAL NOT NULL,
+        radius INTEGER NOT NULL,
+        city_month TEXT,
+        services TEXT NOT NULL,
+        result_data TEXT NOT NULL,
+        purchase_id INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(user_id, center_lng, center_lat, radius, city_month, services)
+      )
+    `)
+    // 旧行一律 user_id=0（无法判定当初是谁付的钱 ⇒ 对任何人都不免费，与 v1.13.381 同口径）
+    db.run(`
+      INSERT INTO smartsteps_cache_v463
+        (id, user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id, created_at)
+      SELECT id, 0, center_lng, center_lat, radius, city_month, services, result_data, NULL,
+             COALESCE(created_at, CURRENT_TIMESTAMP)
+        FROM smartsteps_cache
+    `)
+    db.run(`DROP TABLE smartsteps_cache`)
+    db.run(`ALTER TABLE smartsteps_cache_v463 RENAME TO smartsteps_cache`)
+    db.run(`CREATE INDEX IF NOT EXISTS idx_cache_lookup ON smartsteps_cache(user_id, center_lng, center_lat, radius, city_month, services)`)
+    const after = db.exec(`SELECT COUNT(*) FROM smartsteps_cache`)
+    const afterCount = after[0] && after[0].values ? Number(after[0].values[0][0]) : 0
+    if (afterCount !== rowCount) {
+      throw new Error(`行数不一致：迁移前 ${rowCount} / 迁移后 ${afterCount}`)
+    }
+    db.run('COMMIT')
+    console.log(`[migrate] smartsteps_cache: ${rowCount} 行 → user_id=0（含 purchase_id 列）`)
+  } catch (e) {
+    try { db.run('ROLLBACK') } catch { /* 忽略 */ }
+    throw new Error(`smartsteps_cache 归属迁移失败（已回滚）：${e.message}`)
+  }
+}
+
 export async function initDatabase() {
   SQL = await initSqlJs()
 
@@ -1412,6 +1479,9 @@ export async function initDatabase() {
   db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON report_shares(token)`)
   // 弹窗按「本人 + 点位」取当前有效分享
   db.run(`CREATE INDEX IF NOT EXISTS idx_share_user_cand ON report_shares(user_id, candidate_id, updated_at DESC)`)
+
+  // ── v1.13.463：smartsteps_cache 加归属列（必须在任何读取缓存之前完成）──
+  migrateSmartstepsCacheOwner()
 
   // 保存数据库
   saveDatabase()

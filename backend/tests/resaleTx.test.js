@@ -108,17 +108,22 @@ beforeAll(async () => {
   db.prepare(`INSERT INTO api_keys (company_name, api_key, balance, status, mock) VALUES (?, ?, ?, 'active', 0)`)
     .run('测试客户-144', KEY_HASH, 5)
   db.exec(`UPDATE admin_quota SET remaining_quota = 100 WHERE id = 1`)
+  // v1.13.463：缓存表加了 user_id / purchase_id（对外 API 写 user_id=0）。
+  // ⚠️ 这里必须与 src/routes/resale.js 的建表语句同构 —— 旧结构会让 INSERT 报错，
+  //    而 saveToCache 是**吞异常**的（缓存非账目），于是测试表现为「缓存行 0 条」。
   db.exec(`
     CREATE TABLE IF NOT EXISTS smartsteps_cache (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL DEFAULT 0,
       center_lng REAL NOT NULL,
       center_lat REAL NOT NULL,
       radius INTEGER NOT NULL,
       city_month TEXT,
       services TEXT NOT NULL,
       result_data TEXT NOT NULL,
+      purchase_id INTEGER,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(center_lng, center_lat, radius, city_month, services)
+      UNIQUE(user_id, center_lng, center_lat, radius, city_month, services)
     )
   `)
   db.exec(`DELETE FROM smartsteps_cache`)

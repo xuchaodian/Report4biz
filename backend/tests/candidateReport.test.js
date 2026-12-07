@@ -480,7 +480,9 @@ describe('H. 打通「我的门店」已购数据（后端取数优先级）', (
   it('🔴 probeOnly 必须只查复用 —— ⛔ 不碰闸门、不调上游', () => {
     // ① 缓存分支里的探测：只报「有数据可查」，⛔ 不许回 population
     const cacheProbe = stripLineComments(ifBlockAt(SS, 'if (probeOnly) {'))
-    expect(cacheProbe).toContain('source: \'cache\'')
+    // v1.13.463：缓存分支拆成「自己的行（own-cache，0 扣费）」与「别人的行（cache，照扣）」
+    // 两段探测，都是同一个承诺：只报有数据、不回数字。
+    expect(cacheProbe).toMatch(/source: '(cache|own-cache)'/)
     expect(cacheProbe, '缓存探测回了数据就等于白拿').toContain('population: null')
     expect(cacheProbe).not.toContain('checkQuota')
     expect(cacheProbe).not.toContain('getData')

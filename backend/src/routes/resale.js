@@ -93,23 +93,30 @@ async function getAuthorization() {
   }
 }
 
-// ===== 缓存（复用 smartsteps_cache 表，同 key 规则，与主系统共享）=====
+// ===== 缓存（复用 smartsteps_cache 表，与主系统共享）=====
+// 🔴 v1.13.463：表加了 `user_id` 归属列（主系统按用户归属计费）。
+//    对外 API（第三方客户）**不参与** C 口径 —— 它一直是「缓存命中照扣 1 次」（v1.13.382），
+//    所以这里写入一律标 `user_id = 0`（0 = 对外 API / 遗留），读取**不加 owner 条件**（跨 owner 照扣 1）。
+//    ⚠️ 必须写 0 而不是不写：`user_id` 若为 NULL，SQLite 唯一约束不把 NULL 当相等，
+//    `INSERT OR REPLACE` 每次都会新增一行 ⇒ 每调一次上游表就长一行。
 function initCacheTable(db) {
   try {
     db.exec(`
       CREATE TABLE IF NOT EXISTS smartsteps_cache (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 0,
         center_lng REAL NOT NULL,
         center_lat REAL NOT NULL,
         radius INTEGER NOT NULL,
         city_month TEXT,
         services TEXT NOT NULL,
         result_data TEXT NOT NULL,
+        purchase_id INTEGER,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        UNIQUE(center_lng, center_lat, radius, city_month, services)
+        UNIQUE(user_id, center_lng, center_lat, radius, city_month, services)
       )
     `)
-    db.exec(`CREATE INDEX IF NOT EXISTS idx_cache_lookup ON smartsteps_cache(center_lng, center_lat, radius, city_month, services)`)
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_cache_lookup ON smartsteps_cache(user_id, center_lng, center_lat, radius, city_month, services)`)
   } catch (err) {
     console.error('初始化缓存表失败:', err)
   }
@@ -136,9 +143,11 @@ function findCache(db, centerLng, centerLat, radius, cityMonth, services) {
 function saveToCache(db, centerLng, centerLat, radius, cityMonth, services, resultData) {
   try {
     const servicesStr = Array.isArray(services) ? services.sort().join(',') : services
+    // v1.13.463：对外 API 产生的缓存行统一 user_id=0（理由见上方注释）
     db.prepare(`
-      INSERT OR REPLACE INTO smartsteps_cache (center_lng, center_lat, radius, city_month, services, result_data)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO smartsteps_cache
+        (user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id)
+      VALUES (0, ?, ?, ?, ?, ?, ?, NULL)
     `).run(centerLng, centerLat, radius, cityMonth || null, servicesStr, JSON.stringify(resultData))
   } catch (e) {
     console.error('写入缓存失败:', e)

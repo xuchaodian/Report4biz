@@ -190,7 +190,7 @@
         <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
         <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
         <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
-        <li class="confirm-note">同门店、同月份、此前买过的半径会命中缓存：不扣配额，也不再生成新履历。</li>
+        <li class="confirm-note">同门店、同月份，此前<strong>自己</strong>买过的半径会命中缓存：不扣配额、不再生成新履历；命中<strong>别人</strong>的同参数数据仍按 1 次计费。</li>
       </ul>
     </div>
     <template #footer>
@@ -1308,7 +1308,7 @@ async function executeQuery(event) {
       await loadQuota()
 
       const sum = summarizeQueryItems(items)
-      const { okCount, cachedCount, refundCount, failCount, paidCount } = sum
+      const { okCount, selfCacheCount, otherCacheCount, refundCount, failCount, paidCount } = sum
 
       if (quotaBlocked) {
         ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
@@ -1320,10 +1320,12 @@ async function executeQuery(event) {
         else ElMessage.warning(msg)
       } else {
         const bits = []
-        const freshCount = paidCount - recoveredCount
+        // 🔴 v1.13.463：paidCount 已含「复用别人的缓存」，算新取数要再减掉
+        const freshCount = Math.max(0, paidCount - recoveredCount - otherCacheCount)
         if (freshCount > 0) bits.push(`新取数 ${freshCount} 个圆`)
         if (recoveredCount > 0) bits.push(`服务端已生成 ${recoveredCount} 个（响应中断，未重复扣费）`)
-        if (cachedCount > 0) bits.push(`命中缓存 ${cachedCount} 个（不扣费）`)
+        if (selfCacheCount > 0) bits.push(`我的历史数据 ${selfCacheCount} 个（不再扣费）`)
+        if (otherCacheCount > 0) bits.push(`复用已有缓存 ${otherCacheCount} 个（已计费 1 次/个）`)
         if (refundCount > 0) bits.push(`无数据返还 ${refundCount} 个`)
         if (failCount > 0) bits.push(`失败 ${failCount} 个`)
         if (uncertainCount > 0) bits.push(`结果未知 ${uncertainCount} 个（请到履历确认）`)

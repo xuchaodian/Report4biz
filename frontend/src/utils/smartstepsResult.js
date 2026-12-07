@@ -49,9 +49,17 @@ export function classifyQueryResponse(res) {
 export function summarizeQueryItems(items) {
   const list = Array.isArray(items) ? items : []
   const okItems = list.filter((x) => x && x.ok)
+  // 🔴 v1.13.463：0 扣费只有一种 —— 命中**自己**的历史缓存（后端 `fromCache:true`）。
+  //   跨 owner 复用虽然也没打上游，但**照样扣了 1 次**（`cacheOwner:'other'`）⇒ 必须算付费，
+  //   否则提示写"不扣费"而实际扣了钱，比不提示更糟。
+  const selfCacheItems = okItems.filter((x) => x.res && x.res.fromCache)
+  const otherCacheItems = okItems.filter((x) => x.res && !x.res.fromCache && x.res.cacheOwner === 'other')
   return {
     okCount: okItems.length,
-    cachedCount: okItems.filter((x) => x.res && x.res.fromCache).length,
+    // cachedCount 是旧名，保留给既有调用；语义等价于 selfCacheCount
+    cachedCount: selfCacheItems.length,
+    selfCacheCount: selfCacheItems.length,
+    otherCacheCount: otherCacheItems.length,
     // 断线恢复命中的圆：数据是服务端已生成的真实结果，只是响应没回来过
     recoveredCount: okItems.filter((x) => x && x.recovered === true).length,
     // 失败优先：catch 分支（无 res）与上游 apiFailed（有 res 但写了 error）都算
@@ -60,7 +68,8 @@ export function summarizeQueryItems(items) {
     uncertainCount: list.filter((x) => x && x.uncertain === true).length,
     // 真·无数据（已返还）：必须把「有 error 的」排除掉
     refundCount: list.filter((x) => x && x.res && x.res.refunded && !x.error).length,
-    paidCount: okItems.length - okItems.filter((x) => x.res && x.res.fromCache).length
+    // 付费（真扣配额）的圆 = 成功的圆 − 命中自己缓存的圆（跨 owner 复用已含在付费里）
+    paidCount: okItems.length - selfCacheItems.length
   }
 }
 
