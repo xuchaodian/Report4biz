@@ -10,6 +10,8 @@ import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
 import { UNICOM_REPORT_RADII } from '../utils/siteSelectConfig.js'
 // 🔴 v1.13.457：账期只能问上游（免费探测），⛔ 别再在这里写「当前月 − N」的日历推算
 import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth } from '../utils/unicomMonth.js'
+// 🔴 v1.13.464：同账号付费取数串行队列（业主 12-07 拍板 A 口径）
+import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 
 const router = express.Router()
 
@@ -439,195 +441,228 @@ router.post('/query', authenticate, async (req, res) => {
     }
     const effectiveMonth = monthCheck.month
 
-    // ── 缓存（v1.13.463：先查本人，再查他人）────────────────────────────────
-    // · 本人命中 ⇒ 这份数据是我付过钱取的 ⇒ **0 扣费**、不写新履历，
-    //   并把产生它的 `purchases.id` 带回去（导出报表/跳履历要靠它）。
-    // · 他人命中 ⇒ 省掉一次上游调用（省平台成本），但**照样扣 1 次**，
-    //   在那个事务里写我自己的履历与缓存行 —— 下次我自己命中就是 0 扣费。
-    // · 都没有 ⇒ 调上游（原链路）。
-    // ⚠️ 与 v1.13.381 的关系：那条「缓存不是免单凭据」的口径被**收窄**为
-    //   「别人的缓存不是免单凭据，自己的是」—— 业主 12-07 拍板 C 口径。
-    const me = Number(req.user?.id) || 0
-    const ownCache = findCacheRow(db, centerLng, centerLat, radius, effectiveMonth, services, me)
-    if (ownCache) {
-      console.log(`[cache] 命中本人 #${me} 的历史取数，0 扣费`)
-      return res.json({
-        success: true,
-        fromCache: true,
-        cacheOwner: 'self',
-        wkt: buildCircleWkt(centerLng, centerLat, radius),
-        centerWgs: gcj02ToWgs84(centerLng, centerLat),
-        data: ownCache.data,
-        quotaUsed: 0,
-        remainingQuota: null,
-        purchaseId: ownCache.purchaseId,
-        message: '这是我的历史取数结果，本次不再消耗配额'
-      })
-    }
-    // 别人（或遗留/对外 API）的行：只用来省上游调用，计费照旧
-    const anyCache = findAnyCache(db, centerLng, centerLat, radius, effectiveMonth, services)
+    // 🔴 v1.13.464（A 口径）：同账号付费取数**串行**。
+    //   缓存检查必须在队列**内部** —— 两人同店同半径并发时，先到的还没写缓存，
+    //   后到的若在队列外查就照样 miss ⇒ 各调一次上游、各扣 1 次，
+    //   而 saveToCache 是 INSERT OR REPLACE、唯一键含 user_id ⇒ 只留 1 行，付两次只得一份数据。
+    return await runExclusive(userQueueKey(req.user), async () => {
+
+      // ── 缓存（v1.13.463：先查本人，再查他人）────────────────────────────────
+      // · 本人命中 ⇒ 这份数据是我付过钱取的 ⇒ **0 扣费**、不写新履历，
+      //   并把产生它的 `purchases.id` 带回去（导出报表/跳履历要靠它）。
+      // · 他人命中 ⇒ 省掉一次上游调用（省平台成本），但**照样扣 1 次**，
+      //   在那个事务里写我自己的履历与缓存行 —— 下次我自己命中就是 0 扣费。
+      // · 都没有 ⇒ 调上游（原链路）。
+      // ⚠️ 与 v1.13.381 的关系：那条「缓存不是免单凭据」的口径被**收窄**为
+      //   「别人的缓存不是免单凭据，自己的是」—— 业主 12-07 拍板 C 口径。
+      const me = Number(req.user?.id) || 0
+      const ownCache = findCacheRow(db, centerLng, centerLat, radius, effectiveMonth, services, me)
+      if (ownCache) {
+        console.log(`[cache] 命中本人 #${me} 的历史取数，0 扣费`)
+        return res.json({
+          success: true,
+          fromCache: true,
+          cacheOwner: 'self',
+          wkt: buildCircleWkt(centerLng, centerLat, radius),
+          centerWgs: gcj02ToWgs84(centerLng, centerLat),
+          data: ownCache.data,
+          quotaUsed: 0,
+          remainingQuota: null,
+          purchaseId: ownCache.purchaseId,
+          message: '这是我的历史取数结果，本次不再消耗配额'
+        })
+      }
+      // 别人（或遗留/对外 API）的行：只用来省上游调用，计费照旧
+      const anyCache = findAnyCache(db, centerLng, centerLat, radius, effectiveMonth, services)
     
-    // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
-    const gate = checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role })
-    available = gate.pool
+      // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
+      const gate = checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role })
+      available = gate.pool
 
-    if (!gate.ok) {
-      const err = buildGateError(gate)
-      return res.status(err.status).json(err.body)
-    }
+      if (!gate.ok) {
+        const err = buildGateError(gate)
+        return res.status(err.status).json(err.body)
+      }
     
-    // Mock 模式：跳过联通API调用，返回模拟数据（不消耗配额，方便测试）
-    if (mock) {
-      console.log('[Mock] 模式开启，返回模拟数据')
-      const mockResult = generateMockData(services)
-      return res.json({
-        success: true,
-        refunded: false,
-        mock: true,
-        wkt: buildCircleWkt(centerLng, centerLat, radius),
-        centerWgs: gcj02ToWgs84(centerLng, centerLat),
-        data: mockResult,
-        quotaUsed: 0,
-        remainingQuota: available,
-        message: '模拟数据（测试模式，不消耗配额）'
-      })
-    }
-
-    // 构建polygons参数（point格式：point(经度 纬度)）
-    const wkt = buildCircleWkt(centerLng, centerLat, radius)
-
-    let result = null
-    let querySuccess = false
-
-    if (anyCache) {
-      // v1.13.463：他人缓存命中 —— 不再打上游（省一次上游计费），
-      // 但下面的事务照样扣 1 次、写我自己的履历与缓存行。
-      result = anyCache.data
-      querySuccess = true
-      console.log(`[cache] 复用他人 #${anyCache.ownerId} 的缓存，仍按 1 次计费`)
-    } else {
-      // 构建请求 - 根据联通API格式
-      const requestBody = {
-        codes: Array.isArray(services) ? services.join(',') : services,
-        cityMonth: effectiveMonth,
-        radius: radius,
-        polygons: wkt  // 直接使用point格式
+      // Mock 模式：跳过联通API调用，返回模拟数据（不消耗配额，方便测试）
+      if (mock) {
+        console.log('[Mock] 模式开启，返回模拟数据')
+        const mockResult = generateMockData(services)
+        return res.json({
+          success: true,
+          refunded: false,
+          mock: true,
+          wkt: buildCircleWkt(centerLng, centerLat, radius),
+          centerWgs: gcj02ToWgs84(centerLng, centerLat),
+          data: mockResult,
+          quotaUsed: 0,
+          remainingQuota: available,
+          message: '模拟数据（测试模式，不消耗配额）'
+        })
       }
 
-      console.log('智慧足迹查询请求:', JSON.stringify(requestBody, null, 2))
+      // 构建polygons参数（point格式：point(经度 纬度)）
+      const wkt = buildCircleWkt(centerLng, centerLat, radius)
 
-      // 先获取授权Token
-      const token = await getAuthorization()
-      console.log('获取到Token:', token ? `${token.substring(0, 20)}...` : 'null')
+      let result = null
+      let querySuccess = false
 
-      // 调用智慧足迹API（需带Token）
-      const response = await fetchWithTimeout(`${SMARTSTEPS_CONFIG.baseUrl}/server/openApi/getData`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'authorization': token
-        },
-        body: JSON.stringify(requestBody)
-      }, SLOW_HTTP_TIMEOUT_MS)
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        console.error('智慧足迹API错误:', response.status, errorText)
-        result = { error: `API调用失败: ${response.status}` }
+      if (anyCache) {
+        // v1.13.463：他人缓存命中 —— 不再打上游（省一次上游计费），
+        // 但下面的事务照样扣 1 次、写我自己的履历与缓存行。
+        result = anyCache.data
+        querySuccess = true
+        console.log(`[cache] 复用他人 #${anyCache.ownerId} 的缓存，仍按 1 次计费`)
       } else {
-        const apiResponse = await response.json()
-        // 解析返回的数据结构
-        if (apiResponse.code === 200) {
-          result = apiResponse.data
-          querySuccess = true
-          console.log('智慧足迹查询成功')
+        // 构建请求 - 根据联通API格式
+        const requestBody = {
+          codes: Array.isArray(services) ? services.join(',') : services,
+          cityMonth: effectiveMonth,
+          radius: radius,
+          polygons: wkt  // 直接使用point格式
+        }
+
+        console.log('智慧足迹查询请求:', JSON.stringify(requestBody, null, 2))
+
+        // 先获取授权Token
+        const token = await getAuthorization()
+        console.log('获取到Token:', token ? `${token.substring(0, 20)}...` : 'null')
+
+        // 调用智慧足迹API（需带Token）
+        const response = await fetchWithTimeout(`${SMARTSTEPS_CONFIG.baseUrl}/server/openApi/getData`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'authorization': token
+          },
+          body: JSON.stringify(requestBody)
+        }, SLOW_HTTP_TIMEOUT_MS)
+
+        if (!response.ok) {
+          const errorText = await response.text()
+          console.error('智慧足迹API错误:', response.status, errorText)
+          result = { error: `API调用失败: ${response.status}` }
         } else {
-          result = { error: `API返回错误码: ${apiResponse.code}` }
-          console.error('智慧足迹API返回错误:', apiResponse)
+          const apiResponse = await response.json()
+          // 解析返回的数据结构
+          if (apiResponse.code === 200) {
+            result = apiResponse.data
+            querySuccess = true
+            console.log('智慧足迹查询成功')
+          } else {
+            result = { error: `API返回错误码: ${apiResponse.code}` }
+            console.error('智慧足迹API返回错误:', apiResponse)
+          }
         }
       }
-    }
     
-    // 检测返回数据是否全为0/空（需要返还配额）
-    const isEmptyData = !querySuccess ? true : checkIfDataIsEmpty(result)
+      // 检测返回数据是否全为0/空（需要返还配额）
+      const isEmptyData = !querySuccess ? true : checkIfDataIsEmpty(result)
     
-    // 实际扣减的配额（查询失败或空数据时为0）
-    let actualQuotaUsed = isEmptyData ? 0 : QUOTA_UNIT
+      // 实际扣减的配额（查询失败或空数据时为0）
+      let actualQuotaUsed = isEmptyData ? 0 : QUOTA_UNIT
     
-    // 落库+扣配额+写缓存 → 事务化：三者要么全部生效，要么全部回滚，
-    // 杜绝"有履历没扣配额 / 扣了配额没履历"的中间不一致状态（方案A, v1.13.86）
-    let purchaseId = null
-    try {
-      db.beginTx()
+      // 落库+扣配额+写缓存 → 事务化：三者要么全部生效，要么全部回滚，
+      // 杜绝"有履历没扣配额 / 扣了配额没履历"的中间不一致状态（方案A, v1.13.86）
+      let purchaseId = null
       try {
-        const recordStatus = (querySuccess && !isEmptyData) ? 'active' : 'failed'
-        const insertResult = db.prepare(`
-          INSERT INTO purchases (
-            user_id, store_name, store_type, center_lng, center_lat, radius,
-            city_month, quota_used, status, result_data
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          req.user.id,
-          storeName || '',
-          storeType || '',
-          centerLng,
-          centerLat,
-          // 🔴 v1.13.408：**只写本次真正取数的那一个圆**。
-          //   老实现写的是 `radii`（用户填的全部半径），但上游请求体只有一个 `radius`
-          //   （见上面 requestBody）—— 记录写着「买了 500/1000/1500 三档」，
-          //   实际只有 500 米那一份数据。两个后果都很硬：
-          //     ① 履历半径列对不上账（显示多档、实际一档）；
-          //     ② `/api/smartsteps/population` 的复用判据是「同半径」，
-          //        按 1500 米做立项报告会被判「已购可复用」⇒ 拿 500 米的数据当 1500 米用
-          //        （面积差 9 倍）。
-          //   ⇒ 记录口径必须等于扣费口径：一个圆 = 一次配额 = 一行 purchases。
-          JSON.stringify([radius]),
-          effectiveMonth,
-          actualQuotaUsed,
-          recordStatus,
-          JSON.stringify({ querySuccess, apiResult: result, refunded: isEmptyData })
-        )
-        purchaseId = insertResult.lastInsertRowid
+        db.beginTx()
+        try {
+          const recordStatus = (querySuccess && !isEmptyData) ? 'active' : 'failed'
+          const insertResult = db.prepare(`
+            INSERT INTO purchases (
+              user_id, store_name, store_type, center_lng, center_lat, radius,
+              city_month, quota_used, status, result_data
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            req.user.id,
+            storeName || '',
+            storeType || '',
+            centerLng,
+            centerLat,
+            // 🔴 v1.13.408：**只写本次真正取数的那一个圆**。
+            //   老实现写的是 `radii`（用户填的全部半径），但上游请求体只有一个 `radius`
+            //   （见上面 requestBody）—— 记录写着「买了 500/1000/1500 三档」，
+            //   实际只有 500 米那一份数据。两个后果都很硬：
+            //     ① 履历半径列对不上账（显示多档、实际一档）；
+            //     ② `/api/smartsteps/population` 的复用判据是「同半径」，
+            //        按 1500 米做立项报告会被判「已购可复用」⇒ 拿 500 米的数据当 1500 米用
+            //        （面积差 9 倍）。
+            //   ⇒ 记录口径必须等于扣费口径：一个圆 = 一次配额 = 一行 purchases。
+            JSON.stringify([radius]),
+            effectiveMonth,
+            actualQuotaUsed,
+            recordStatus,
+            JSON.stringify({ querySuccess, apiResult: result, refunded: isEmptyData })
+          )
+          purchaseId = insertResult.lastInsertRowid
 
-        // 仅在查询成功且非空数据时扣减配额和缓存（与 INSERT 同事务，任一步失败整体回滚）
-        if (querySuccess && !isEmptyData) {
-          db.prepare(`UPDATE admin_quota SET remaining_quota = remaining_quota - ? WHERE id = 1`).run(QUOTA_UNIT)
+          // 仅在查询成功且非空数据时扣减配额和缓存（与 INSERT 同事务，任一步失败整体回滚）
+          if (querySuccess && !isEmptyData) {
+            // 🔴 v1.13.464（B 口径）：**条件扣减**。原先是无条件 `- 1`，而闸门
+            //   `checkQuota` 只读不占 —— 跨账号并发时两个都读到「剩 1」并放行，池被扣成负数，
+            //   而池是与联通结算的**硬边界**（等于平台欠上游一次）。
+            //   带上 `remaining_quota >= ?`：没扣到行（changes=0）就整笔回滚。
+            //   ⚠️ 走到这里上游已经花掉一次（钱收不回），所以只可能发生在**跨账号**并发；
+            //      同账号已被 v1.13.464 的串行队列挡住。
+            const decremented = db.prepare(
+              `UPDATE admin_quota SET remaining_quota = remaining_quota - ? WHERE id = 1 AND remaining_quota >= ?`
+            ).run(QUOTA_UNIT, QUOTA_UNIT)
+            if (!decremented.changes) {
+              const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
+              raceErr.code = 'POOL_RACE'
+              throw raceErr
+            }
 
-          // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）。
-          // v1.13.463：必须带**我的 user_id** 与本次 purchaseId —— 归属错了，
-          // 下次自己命中就不免费、别人的命中反而免费（正好反过来）。
-          saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result, me, purchaseId)
+            // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）。
+            // v1.13.463：必须带**我的 user_id** 与本次 purchaseId —— 归属错了，
+            // 下次自己命中就不免费、别人的命中反而免费（正好反过来）。
+            saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result, me, purchaseId)
+          }
+          db.commitTx()
+        } catch (txError) {
+          try { db.rollbackTx() } catch (rollbackError) {
+            console.error('事务回滚失败:', rollbackError)
+          }
+          throw txError
         }
-        db.commitTx()
-      } catch (txError) {
-        try { db.rollbackTx() } catch (rollbackError) {
-          console.error('事务回滚失败:', rollbackError)
+      } catch (dbError) {
+        // 🔴 v1.13.464：条件扣减没扣到（跨账号并发把池用尽）⇒ 必须**如实拒绝**。
+        //   若按下面的"未扣费"路径返回 200，就等于池已经空了还白送一份数据。
+        //   兜底已经取回的上游数据只能丢弃 —— 这是池见底时唯一诚实的选择。
+        if (dbError?.code === 'POOL_RACE') {
+          console.error(`[POOL_RACE] 池在取数期间被用尽，本次不交付 store=${storeName || ''} radius=${radius}`)
+          return res.status(409).json({
+            success: false,
+            code: 'pool_race',
+            message: dbError.message,
+            quotaUsed: 0,
+            remainingQuota: 0
+          })
         }
-        throw txError
+        // 事务整体失败：履历未写、配额未扣（已回滚），对外按"实际扣减0"返回，保持与购买履历/对账口径一致
+        console.error(`记录配额使用失败(事务已回滚，未扣配额) store=${storeName || ''} radius=${radius}:`, dbError)
+        purchaseId = null
+        actualQuotaUsed = 0
       }
-    } catch (dbError) {
-      // 事务整体失败：履历未写、配额未扣（已回滚），对外按"实际扣减0"返回，保持与购买履历/对账口径一致
-      console.error(`记录配额使用失败(事务已回滚，未扣配额) store=${storeName || ''} radius=${radius}:`, dbError)
-      purchaseId = null
-      actualQuotaUsed = 0
-    }
     
-    // 返回结果（包含扣减后的配额，空数据时返还）
-    res.json({
-      success: querySuccess,
-      refunded: isEmptyData,
-      fromCache: false,                       // v1.13.463：只表示「未扣费」，跨 owner 复用不算
-      cacheOwner: anyCache ? 'other' : 'fresh',
-      wkt: wkt,
-      centerWgs: gcj02ToWgs84(centerLng, centerLat),
-      data: result,
-      quotaUsed: actualQuotaUsed,
-      // 🔴 v1.13.463：原先无条件返 `available`（= 扣费**前**的池值），成功时前端照抄会多显示 1 次。
-      //   口径：没扣费（空数据/失败）才用扣前值，成功必须是扣后值。
-      remainingQuota: isEmptyData
-        ? available
-        : Math.max(0, Number(available) - Number(actualQuotaUsed)),
-      purchaseId: purchaseId || null  // 本次查询产生的记录ID（供导出报表使用）
+      // 返回结果（包含扣减后的配额，空数据时返还）
+      res.json({
+        success: querySuccess,
+        refunded: isEmptyData,
+        fromCache: false,                       // v1.13.463：只表示「未扣费」，跨 owner 复用不算
+        cacheOwner: anyCache ? 'other' : 'fresh',
+        wkt: wkt,
+        centerWgs: gcj02ToWgs84(centerLng, centerLat),
+        data: result,
+        quotaUsed: actualQuotaUsed,
+        // 🔴 v1.13.463：原先无条件返 `available`（= 扣费**前**的池值），成功时前端照抄会多显示 1 次。
+        //   口径：没扣费（空数据/失败）才用扣前值，成功必须是扣后值。
+        remainingQuota: isEmptyData
+          ? available
+          : Math.max(0, Number(available) - Number(actualQuotaUsed)),
+        purchaseId: purchaseId || null  // 本次查询产生的记录ID（供导出报表使用）
+      })
     })
   } catch (error) {
     console.error('智慧足迹查询失败:', error)
@@ -732,7 +767,17 @@ function chargeAndRecord(db, user, opts = {}) {
   let purchaseId = null
   db.beginTx()
   try {
-    db.prepare(`UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1`).run()
+    // 🔴 v1.13.464（B 口径）：条件扣减，与 /query 同一条铁律 —— 池是与联通结算的硬边界，
+    //   `UPDATE` 必须自带 `remaining_quota >= 1`，否则跨账号并发会把池扣成负数。
+    //   没扣到行 ⇒ 抛 POOL_RACE，由下面的 catch 转成 409（不交付数据、不写履历）。
+    const decremented = db.prepare(
+      `UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1 AND remaining_quota >= 1`
+    ).run()
+    if (!decremented.changes) {
+      const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
+      raceErr.code = 'POOL_RACE'
+      throw raceErr
+    }
     const ins = db.prepare(`
       INSERT INTO purchases (user_id, store_name, store_type, center_lng, center_lat, radius,
                              city_month, quota_used, status, result_data)
@@ -753,6 +798,10 @@ function chargeAndRecord(db, user, opts = {}) {
     return { ok: true, remaining, purchaseId }
   } catch (txErr) {
     try { db.rollbackTx() } catch { /* 忽略 */ }
+    if (txErr?.code === 'POOL_RACE') {
+      console.error(`[POOL_RACE][population] 池在取数期间被用尽，本次不交付 user=${user?.id} radius=${radius}`)
+      return { ok: false, status: 409, code: 'pool_race', message: txErr.message }
+    }
     console.error('[fetchPointPopulation] 落库失败:', txErr.message)
     return { ok: false, message: '人口数据已取到但落库失败，请重试' }
   }
@@ -782,6 +831,14 @@ function chargeAndRecord(db, user, opts = {}) {
  * @returns {Promise<{ok:boolean, status?:number, body:object}>} 不直接写 res，便于批量串行调用
  */
 export async function fetchPointPopulation(db, user, opts = {}) {
+  // 🔴 v1.13.464（A 口径）：同一账号**串行**。缓存检查（① 复用已购 / ② 缓存）与配额闸门
+  //   必须在队列**内部**重读 —— 放在外面排队就白排了：先到的那个还没写缓存/扣余额，
+  //   后到的照样读到旧状态，两个都调上游、都扣费（同店同半径 ⇒ 付两次只得一份数据）。
+  //   校验类分支（缺坐标/半径越界）也一起排队，开销是微秒级，换来语义简单。
+  return runExclusive(userQueueKey(user), () => fetchPointPopulationLocked(db, user, opts))
+}
+
+async function fetchPointPopulationLocked(db, user, opts = {}) {
   const gLng = Number(opts.lng)
   const gLat = Number(opts.lat)
   const radius = Number(opts.radius)
@@ -946,7 +1003,9 @@ export async function fetchPointPopulation(db, user, opts = {}) {
             gate, lng: gLng, lat: gLat, radius, cityMonth: month,
             storeName, storeType, resultData: apiResult, cacheHit: false  // v1.13.463：别人的行 ⇒ 给我自己写一份
           })
-          if (!rec.ok) return { ok: false, status: 500, body: { message: rec.message } }
+          // 🔴 v1.13.464：把 chargeAndRecord 的 status/code 透出去（POOL_RACE ⇒ 409），
+          //   否则并发把池用尽时前端只看到 500「落库失败」，会误导成重试就好。
+          if (!rec.ok) return { ok: false, status: rec.status || 500, body: { message: rec.message, ...(rec.code ? { code: rec.code } : {}) } }
           return {
             ok: true,
             body: {
@@ -1026,7 +1085,7 @@ export async function fetchPointPopulation(db, user, opts = {}) {
     gate, lng: gLng, lat: gLat, radius, cityMonth,
     storeName, storeType, resultData: result, cacheHit: false
   })
-  if (!rec.ok) return { ok: false, status: 500, body: { message: rec.message } }
+  if (!rec.ok) return { ok: false, status: rec.status || 500, body: { message: rec.message, ...(rec.code ? { code: rec.code } : {}) } }
 
   return {
     ok: true,

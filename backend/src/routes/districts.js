@@ -316,7 +316,18 @@ router.post('/refresh', authenticate, async (req, res) => {
     //   都能排除它（`purchaseScope.storeOnlySql()`），而配额求和处照常计入。
     db.beginTx()
     try {
-      db.prepare(`UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1`).run()
+      // 🔴 v1.13.464（B 口径）：条件扣减。原先无条件 `- 1`，而闸门只读不占 ⇒ 并发会把池扣成
+      //   负数，池是与联通结算的硬边界。没扣到行就直接抛，由外层转 409。
+      //   ⚠️ 本端点**没有**接同账号串行队列（前端可能并发刷多个商圈，排队会 10×15 秒地累积），
+      //      所以这里是它唯一的一道并发防线。
+      const decremented = db.prepare(
+        `UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1 AND remaining_quota >= 1`
+      ).run()
+      if (!decremented.changes) {
+        const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
+        raceErr.code = 'POOL_RACE'
+        throw raceErr
+      }
       db.prepare(`INSERT OR REPLACE INTO district_cache (city, name, polygon_key, city_month, result_data) VALUES (?, ?, ?, ?, ?)`)
         .run(city, name, polygonKey, cityMonth, JSON.stringify(result))
       // 商圈是多边形、没有半径概念 ⇒ radius 写 NULL（复用判据 `radiusIncludes(null, r)` 恒 false，
@@ -357,6 +368,10 @@ router.post('/refresh', authenticate, async (req, res) => {
       population: parsePopulation1001(result)
     })
   } catch (e) {
+    if (e?.code === 'POOL_RACE') {
+      console.error(`[Districts][POOL_RACE] ${city}/${name} 池在取数期间被用尽，本次不交付`)
+      return res.status(409).json({ success: false, code: 'pool_race', message: e.message, quotaUsed: 0 })
+    }
     console.error('[Districts] 刷新商圈失败:', e)
     res.status(500).json({ message: '刷新失败，请稍后重试' })
   }
