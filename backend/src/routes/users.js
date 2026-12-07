@@ -74,6 +74,24 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
     // 保护使用（禁用非 admin 选项 + 提示）。后端 PUT 的校验才是权威，两处口径必须一致。
     const adminCount = db.prepare(`SELECT COUNT(*) AS c FROM users WHERE role = 'admin'`).get()?.c || 0
 
+    // v1.13.465：全库角色分布 —— 用户列表标题行右侧「共 N 人：VIP x / 普通 y / 管理员 z」
+    //   🔴 与 adminCount 同一惯例：**全表计数，不受 company 筛选影响**。
+    //      「注册的用户数」是资产总量，会随筛选跳动的数字没法当口径用。
+    //   ⚠️ 已停用账号**仍然计入**（它们确实注册过；当前库 0 个，但口径要写死，
+    //      否则将来有停用账号时总数会莫名变小）。停用行的 role 并未被改写，故无需额外处理。
+    //   ⚠️ 未收录的角色（将来扩 role）落进 other，不丢行；前端把 other 并入普通一侧，
+    //      以保证分项之和恒等于总数。
+    const roleCounts = { vip: 0, trial: 0, admin: 0, user: 0, other: 0 }
+    for (const row of db.prepare(`SELECT role, COUNT(*) AS c FROM users GROUP BY role`).all()) {
+      const key = String(row?.role ?? '').trim()
+      if (Object.prototype.hasOwnProperty.call(roleCounts, key)) {
+        roleCounts[key] = row.c || 0
+      } else {
+        roleCounts.other += row.c || 0
+      }
+    }
+    roleCounts.total = db.prepare(`SELECT COUNT(*) AS c FROM users`).get()?.c || 0
+
     // 计算已分配的配额总和（v1.13.446 起**含 admin**）
     // **admin 也计入已分配** —— 闸门不再对 admin 例外，它手里的额度是真实占用的池。
     //   仍排除 admin 会让「可用 = 总配额 − 已分配」虚高，进而允许超额分配。
@@ -100,6 +118,7 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
     res.json({ 
       users: usersWithQuota,
       adminCount,
+      roleCounts,   // v1.13.465：全库角色分布（标题行「共 N 人：VIP/普通/管理员」）
       quotaInfo: {
         initialQuota,     // 初始总配额（我手动输入的值）
         remainingQuota,   // 当前剩余配额（实际可查询的次数）

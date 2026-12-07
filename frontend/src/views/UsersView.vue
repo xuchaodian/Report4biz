@@ -119,7 +119,25 @@
 
     <!-- 用户表格 -->
     <div class="users-table">
-      <div class="table-title">用户列表</div>
+      <!-- v1.13.465：标题行右侧显示全库注册用户数（VIP / 普通 / 管理员三段）。
+           🔴 数字是**全库口径**，不随下方公司筛选跳动（筛选只缩窄列表，不改变账号总量）；
+              tooltip 里把口径写明，避免被当成「当前列表条数」。
+           ⚠️ 不加 role="status"：这是加载完就固定的静态汇总，不是需要播报的动态消息，
+              加了反而会在每次刷新时打断读屏；完整语义由 aria-label 一次给足。 -->
+      <div class="table-toolbar">
+        <div class="table-title">用户列表</div>
+        <div class="table-counts">
+          <el-tooltip
+            content="全库注册账号，不受「按公司筛选」影响；已停用账号仍计入"
+            placement="top"
+            :show-after="0"
+          >
+            <span :aria-label="roleSummaryLabel">
+              共 <b>{{ roleSummary.total }}</b> 人：VIP <b>{{ roleSummary.vip }}</b> / 普通 <b>{{ roleSummary.normal }}</b> / 管理员 <b>{{ roleSummary.admin }}</b>
+            </span>
+          </el-tooltip>
+        </div>
+      </div>
       <el-table
         ref="usersTableRef"
         :data="users"
@@ -863,6 +881,8 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import api from '@/utils/api'
 import { formatVipUntil, isVipExpiredByRole, isVipExpiringByRole } from '@/utils/vipUntil'
+// v1.13.465：角色排序 + 角色分布汇总（纯函数，单测在 backend/tests/userRoleOrder.test.js）
+import { sortUsersByRole, summarizeRoleCounts } from '@/utils/userRoleOrder'
 import OrgBindingPanel from '@/components/org/OrgBindingPanel.vue'
 
 const userStore = useUserStore()
@@ -904,6 +924,19 @@ const vipApplications = ref([])
 const vipReviewingId = ref(null)
 
 const users = ref([])
+// v1.13.465：全库角色分布（来自 GET /users 的 roleCounts，**全表计数**、不受公司筛选影响）。
+// 默认全 0 ⇒ 请求失败时标题行显示「共 0 人：VIP 0 / 普通 0 / 管理员 0」，
+// 不臆造数字，也不残留上一次的旧值（每次成功响应整体覆盖）。
+const roleCounts = ref({ vip: 0, trial: 0, admin: 0, user: 0, other: 0, total: 0 })
+const roleSummary = computed(() => summarizeRoleCounts(roleCounts.value))
+const roleSummaryText = computed(
+  () => `共 ${roleSummary.value.total} 人：VIP ${roleSummary.value.vip} / 普通 ${roleSummary.value.normal} / 管理员 ${roleSummary.value.admin}`
+)
+// WCAG 2.5.3：「标签必须包含可见文本」⇒ aria-label 以可见文案开头，再补口径说明，
+// 这样读屏用户听到的信息不比鼠标悬停 tooltip 的少。
+const roleSummaryLabel = computed(
+  () => `${roleSummaryText.value}。全库注册账号，不受「按公司筛选」影响；已停用账号仍计入`
+)
 // v1.13.202：「最后一个管理员」保护所需 —— 库内管理员总数（来自 GET /users，**不受公司筛选影响**）。
 // ⚠️ 权威校验在后端 PUT /users/:id，这里只用于禁用非 admin 选项 + 说明原因。
 // 默认 0（＝不拦截）⇒ 请求异常/字段缺失时退回改动前行为，绝不误禁用。
@@ -1447,7 +1480,15 @@ const fetchUsers = async () => {
       params.company = filterCompany.value
     }
     const data = await api.get('/users', { params })
-    users.value = data.users
+    // v1.13.465：角色优先排序（VIP → 试用 → 管理员 → 普通），同角色内保持后端
+    //   `ORDER BY created_at DESC` 的「新号在上」。点「公司」表头排序时 el-table
+    //   会用内部顺序覆盖显示，data 本身不动 ⇒ 只影响默认视图，不抢用户的手动排序。
+    users.value = sortUsersByRole(data.users)
+    // v1.13.465：全库角色分布 —— 标题行「共 N 人：VIP / 普通 / 管理员」
+    //   ⚠️ 与 users 不同源：这里**不随公司筛选变化**（后端全表计数）
+    if (data.roleCounts) {
+      roleCounts.value = data.roleCounts
+    }
     // v1.13.202：库内管理员总数（不受公司筛选影响）——「最后一个管理员」保护用
     if (typeof data.adminCount === 'number') {
       adminCount.value = data.adminCount
@@ -1710,7 +1751,9 @@ const handleResetPassword = async (row) => {
 
 // v1.13.461：这三个来源都会改变「表格上方」的高度（卡片换行 / 提示条出现消失 / 页签切换）
 // ⇒ 变化后重算可用高度。⚠️ 必须放在 quotaPendingCount 定义之后（setup 里 watch 会立即取值）。
-watch([activeTab, vipPendingCount, quotaPendingCount], () => nextTick(recalcTableHeight))
+// v1.13.465：roleCounts 变化（首次加载 / 刷新）会让标题行文字从「共 0 人…」变长，
+// 窄屏下可能多折一行 ⇒ 表格距内容顶部的偏移变了，须重算 max-height。
+watch([activeTab, vipPendingCount, quotaPendingCount, roleCounts], () => nextTick(recalcTableHeight))
 
 onMounted(async () => {
   fetchUsers()
@@ -1915,11 +1958,36 @@ onUnmounted(() => {
   padding: 15px;
   overflow: auto;
 
+  /* v1.13.465：标题行 = 左「用户列表」+ 右「共 N 人：VIP / 普通 / 管理员」。
+     align-items: baseline ⇒ 15px 标题与 13px 计数在同一文字基线上（不居中，居中会显飘）。
+     flex-wrap 兜底：窄屏放不下时计数整块落到下一行，不会把标题挤成两行。 */
+  .table-toolbar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 16px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+
   .table-title {
     font-size: 15px;
     font-weight: 600;
     color: #333;
-    margin-bottom: 12px;
+    /* 间距上移到 .table-toolbar，两处都写会变成 24px */
+    margin-bottom: 0;
+  }
+
+  .table-counts {
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+    white-space: nowrap;
+
+    b {
+      color: #333;
+      font-weight: 600;
+    }
   }
 }
 
