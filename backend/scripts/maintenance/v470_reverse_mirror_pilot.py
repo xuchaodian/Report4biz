@@ -32,7 +32,18 @@ import time
 MEMBER_USER = 27          # 试点子公司
 OWNER_USER = 26           # 总部（泉膳中国）
 KIND = 'markers'
-ORIGIN_OWNER_LABEL = '泉膳(中国)投资有限公司'
+
+
+def display_name(conn, uid):
+    """与 backend/src/routes/sync.js::displayName 同口径：company 优先，其次 username。
+
+    ⚠️ 必须取**子公司**的名字，不能写死总部公司名 —— 总部侧只读镜像的 403 文案是
+    「该门店由「{origin_owner}」同步维护，不能在此修改」，写错就变成总部指向自己。
+    """
+    row = conn.execute('SELECT company, username FROM users WHERE id = ?', (uid,)).fetchone()
+    if not row:
+        return '账号 #%d' % uid
+    return (row[0] or '').strip() or (row[1] or '').strip() or ('账号 #%d' % uid)
 
 
 def open_db(path, readonly):
@@ -167,6 +178,8 @@ def main():
         return 0
 
     # ---------- 写库 ----------
+    source_label = display_name(conn, MEMBER_USER)
+    print('\n总部镜像行的 origin_owner（403 文案里的来源方）：%s' % source_label)
     conn.close()
     conn = open_db(args.db, False)
     conn.execute('PRAGMA foreign_keys = ON')
@@ -187,7 +200,7 @@ def main():
                 "UPDATE %s SET sync_readonly = 1, origin_user_id = ?, origin_row_id = ?, "
                 "       origin_owner = ?, updated_at = datetime('now') "
                 " WHERE id = ? AND user_id = ? AND sync_readonly = 0 AND origin_user_id IS NULL" % KIND,
-                (MEMBER_USER, p['memberId'], ORIGIN_OWNER_LABEL, p['ownerId'], OWNER_USER))
+                (MEMBER_USER, p['memberId'], source_label, p['ownerId'], OWNER_USER))
             if r2.rowcount != 1:
                 raise RuntimeError('总部行 %s 更新 %d 行（期望 1）' % (p['ownerId'], r2.rowcount))
         conn.commit()
