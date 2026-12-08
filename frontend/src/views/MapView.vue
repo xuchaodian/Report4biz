@@ -1969,6 +1969,7 @@ import { useUserStore } from '@/stores/user'
 import { currentUidOr } from '@/utils/currentUser.js'
 import { scopeBrandsFor, groupByBrand, compPointsForBrand, normBrand, resolveBrandOwners } from '@/utils/brandScope.js'
 import { authHeaders } from '@/utils/authHeaders.js'
+import { saveDraggedPosition } from '@/utils/mapMarkerDrag.js'
 import AiAssistant from '@/components/AiAssistant.vue'
 import PoiResultPanel from '@/components/PoiResultPanel.vue'
 import PoiSearchPanel from '@/components/map/PoiSearchPanel.vue'
@@ -3271,6 +3272,47 @@ let onMapContextMenuRef = null  // document 捕获级右键监听引用（用于
 const hideContextMenu = () => { contextMenu.visible = false }
 // 🔒 地图锁定：开启后拖动地图时即使碰到图标也无视（图标不可拖动，地图正常拖动）
 const mapLocked = ref(localStorage.getItem('mapLocked') === '1')
+
+// ════════════════════════════════════════════════════════════════════════════
+// 图标拖拽落点 · 统一出口（v1.13.469 修 bug）
+// ----------------------------------------------------------------------------
+// 🔴 旧写法是「await store.updateX(...) 之后无条件 ElMessage.success」：
+//    集团/子公司成员名下的门店是**只读镜像行**（`sync_readonly = 1`），后端按规则 4
+//    返回 403 ⇒ 前端却弹「坐标已更新」，刷新后位置复原 = 用户看到的「拖了但改不了」。
+// 🔴 失败必须三步齐：① 回滚图标到 `row` 上的坐标 ② 显示后端 message（含「请先脱离同步」）
+//    ③ ⛔ 不许弹成功。判定与回滚口径全在 `utils/mapMarkerDrag.js`（可单测）。
+// ════════════════════════════════════════════════════════════════════════════
+const applyMarkerDrag = async ({ marker, row, confirmText, okText, save }) => {
+  const res = await saveDraggedPosition({
+    latlng: marker.getLatLng(),
+    row,
+    save,
+    locked: mapLocked.value,
+    // 只读镜像行走不到这里（helper 内部跳过确认框，直接交由后端给权威文案）
+    confirm: () => ElMessageBox.confirm(confirmText, '确认移动', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      type: 'warning'
+    }).then(() => true).catch(() => false)
+  })
+
+  if (res.status === 'ok') {
+    ElMessage.success(okText)
+    return res
+  }
+  if (res.status === 'noop') return res
+
+  // 回滚：helper 只在成功时推进 row 坐标，所以这里拿到的仍是原位置
+  marker.setLatLng([Number(row.latitude), Number(row.longitude)])
+  if (res.status === 'locked') {
+    ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
+  } else if (res.status === 'cancel') {
+    ElMessage.info('已取消移动')
+  } else {
+    ElMessage.error(res.message || '坐标更新失败')
+  }
+  return res
+}
 // 切换所有 marker 的可拖动状态（锁定 → 全部 disable，拖动地图碰到图标也无视）
 const applyMapLockToMarkers = () => {
   const layers = [businessLayer, competitorLayer, brandStoreLayer, shoppingCenterLayer, allStoreClusterGroup]
@@ -7201,45 +7243,13 @@ const loadMarkers = async (skipFetch = false) => {
     })
 
     // 拖拽结束更新坐标
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([markerData.latitude, markerData.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      // 检查位置是否真的变化了（阈值约11米）
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - markerData.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - markerData.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        // 位置有变化，询问用户确认
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动 "${markerData.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await markerStore.updateMarker(markerData.id, {
-            latitude: latlng.lat,
-            longitude: latlng.lng
-          })
-          ElMessage.success('坐标已更新')
-        } else {
-          // 用户取消，恢复原位置
-          marker.setLatLng([markerData.latitude, markerData.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: markerData,
+      confirmText: `确定要移动"${markerData.name}" 到新位置吗？`,
+      okText: '坐标已更新',
+      save: (lat, lng) => markerStore.updateMarker(markerData.id, { latitude: lat, longitude: lng })
+    }))
 
     marker._storeId = markerData.id
     myStoreMarkerMap[markerData.id] = marker
@@ -7408,39 +7418,13 @@ const reloadBusinessLayer = () => {
     marker.on('mousedown', (e) => {
       L.DomEvent.stopPropagation(e)
     })
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([markerData.latitude, markerData.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - markerData.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - markerData.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动 "${markerData.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await markerStore.updateMarker(markerData.id, { latitude: latlng.lat, longitude: latlng.lng })
-          ElMessage.success('坐标已更新')
-        } else {
-          marker.setLatLng([markerData.latitude, markerData.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: markerData,
+      confirmText: `确定要移动"${markerData.name}" 到新位置吗？`,
+      okText: '坐标已更新',
+      save: (lat, lng) => markerStore.updateMarker(markerData.id, { latitude: lat, longitude: lng })
+    }))
     marker._storeId = markerData.id
     myStoreMarkerMap[markerData.id] = marker
     businessLayer.addLayer(marker)
@@ -7549,42 +7533,13 @@ const loadCompetitors = async (skipFetch = false) => {
     })
 
     // 拖拽结束更新坐标
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([comp.latitude, comp.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - comp.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - comp.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动竞品 "${comp.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await competitorStore.updateCompetitor(comp.id, {
-            latitude: latlng.lat,
-            longitude: latlng.lng
-          })
-          ElMessage.success('竞品坐标已更新')
-        } else {
-          marker.setLatLng([comp.latitude, comp.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: comp,
+      confirmText: `确定要移动竞品 "${comp.name}" 到新位置吗？`,
+      okText: '竞品坐标已更新',
+      save: (lat, lng) => competitorStore.updateCompetitor(comp.id, { latitude: lat, longitude: lng })
+    }))
 
     competitorLayer.addLayer(marker)
   })
@@ -7630,39 +7585,13 @@ const reloadCompetitorLayer = () => {
     marker.on('mousedown', (e) => {
       L.DomEvent.stopPropagation(e)
     })
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([comp.latitude, comp.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - comp.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - comp.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动竞品 "${comp.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await competitorStore.updateCompetitor(comp.id, { latitude: latlng.lat, longitude: latlng.lng })
-          ElMessage.success('竞品坐标已更新')
-        } else {
-          marker.setLatLng([comp.latitude, comp.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: comp,
+      confirmText: `确定要移动竞品 "${comp.name}" 到新位置吗？`,
+      okText: '竞品坐标已更新',
+      save: (lat, lng) => competitorStore.updateCompetitor(comp.id, { latitude: lat, longitude: lng })
+    }))
     competitorLayer.addLayer(marker)
   })
 
@@ -7776,39 +7705,13 @@ const loadBrandStores = async (skipFetch = false) => {
       L.DomEvent.stopPropagation(e)
     })
 
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([store.latitude, store.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - store.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - store.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动品牌门店 "${store.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await brandStoreStore.updateBrandStore(store.id, { latitude: latlng.lat, longitude: latlng.lng })
-          ElMessage.success('品牌门店坐标已更新')
-        } else {
-          marker.setLatLng([store.latitude, store.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: store,
+      confirmText: `确定要移动品牌门店 "${store.name}" 到新位置吗？`,
+      okText: '品牌门店坐标已更新',
+      save: (lat, lng) => brandStoreStore.updateBrandStore(store.id, { latitude: lat, longitude: lng })
+    }))
 
     brandStoreLayer.addLayer(marker)
     brandMarkerMap[store.id] = marker  // 保存到映射表
@@ -7840,39 +7743,13 @@ const reloadBrandStoreLayer = () => {
     marker.on('mousedown', (e) => {
       L.DomEvent.stopPropagation(e)
     })
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([store.latitude, store.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - store.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - store.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动品牌门店 "${store.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await brandStoreStore.updateBrandStore(store.id, { latitude: latlng.lat, longitude: latlng.lng })
-          ElMessage.success('品牌门店坐标已更新')
-        } else {
-          marker.setLatLng([store.latitude, store.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: store,
+      confirmText: `确定要移动品牌门店 "${store.name}" 到新位置吗？`,
+      okText: '品牌门店坐标已更新',
+      save: (lat, lng) => brandStoreStore.updateBrandStore(store.id, { latitude: lat, longitude: lng })
+    }))
     brandStoreLayer.addLayer(marker)
     brandMarkerMap[store.id] = marker
   })
@@ -7958,39 +7835,13 @@ const loadShoppingCenters = async (skipFetch = false) => {
       L.DomEvent.stopPropagation(e)
     })
 
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([store.latitude, store.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - store.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - store.longitude) > threshold
-
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动购物中心 "${store.name}" 到新位置吗？`,
-          '确认移动',
-          {
-            confirmButtonText: '确定',
-            cancelButtonText: '取消',
-            type: 'warning'
-          }
-        ).then(() => true).catch(() => false)
-
-        if (confirmed) {
-          await shoppingCenterStore.updateShoppingCenter(store.id, { latitude: latlng.lat, longitude: latlng.lng })
-          ElMessage.success('购物中心坐标已更新')
-        } else {
-          marker.setLatLng([store.latitude, store.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: store,
+      confirmText: `确定要移动购物中心 "${store.name}" 到新位置吗？`,
+      okText: '购物中心坐标已更新',
+      save: (lat, lng) => shoppingCenterStore.updateShoppingCenter(store.id, { latitude: lat, longitude: lng })
+    }))
 
     shoppingCenterLayer.addLayer(marker)
     shoppingCenterMarkerMap[store.id] = marker
@@ -8018,32 +7869,13 @@ const reloadShoppingCenterLayer = () => {
     const marker = L.marker([store.latitude, store.longitude], { icon, draggable: !mapLocked.value })
     marker.bindPopup(`<div style="min-width:200px;font-size:13px;"><h4 style="margin:0 0 8px 0;color:${store.icon_color || '#e6a23c'};">🏬 ${store.name}</h4><p style="margin:4px 0;"><strong>地址:</strong> ${(store.city || '') + (store.district || '') + (store.address || '-')}</p>${store.stars ? `<p style="margin:4px 0;"><strong>星级:</strong> ⭐ ${store.stars}</p>` : ''}${store.comments ? `<p style="margin:4px 0;"><strong>评论数:</strong> ${store.comments.toLocaleString()}</p>` : ''}</div>`)
     marker.on('mousedown', (e) => { L.DomEvent.stopPropagation(e) })
-    marker.on('dragend', async (e) => {
-      
-            // 🔒 地图锁定：锁定时恢复原位置并忽略（避免拖动地图时误触图标移动）
-            if (mapLocked.value) {
-              e.target.setLatLng([store.latitude, store.longitude])
-              ElMessage.info('地图已锁定，已忽略图标拖动（地图右键菜单可解锁）')
-              return
-            }
-      const latlng = e.target.getLatLng()
-      const threshold = 0.0001
-      const latChanged = Math.abs(latlng.lat - store.latitude) > threshold
-      const lngChanged = Math.abs(latlng.lng - store.longitude) > threshold
-      if (latChanged || lngChanged) {
-        const confirmed = await ElMessageBox.confirm(
-          `确定要移动购物中心 "${store.name}" 到新位置吗？`,
-          '确认移动', { confirmButtonText: '确定', cancelButtonText: '取消', type: 'warning' }
-        ).then(() => true).catch(() => false)
-        if (confirmed) {
-          await shoppingCenterStore.updateShoppingCenter(store.id, { latitude: latlng.lat, longitude: latlng.lng })
-          ElMessage.success('购物中心坐标已更新')
-        } else {
-          marker.setLatLng([store.latitude, store.longitude])
-          ElMessage.info('已取消移动')
-        }
-      }
-    })
+    marker.on('dragend', (e) => applyMarkerDrag({
+      marker: e.target,
+      row: store,
+      confirmText: `确定要移动购物中心 "${store.name}" 到新位置吗？`,
+      okText: '购物中心坐标已更新',
+      save: (lat, lng) => shoppingCenterStore.updateShoppingCenter(store.id, { latitude: lat, longitude: lng })
+    }))
     shoppingCenterLayer.addLayer(marker)
     shoppingCenterMarkerMap[store.id] = marker
   })
