@@ -255,7 +255,21 @@ describe('E. 源码守卫', () => {
     const src = SRC('src/routes/purchase.js')
     expect(src).toContain('includeFailed')
     expect(src).toContain('statusWhere')
-    // 不允许再出现写死的 `AND p.status = 'active'` 单条件主查询
-    expect(src).not.toContain("WHERE p.user_id IN (${placeholders(ids.length)}) AND p.status = 'active'")
+    // 🔴 v1.13.468：断言收窄到 `/history` 处理块内。
+    //   原来在**全文**里禁 `WHERE p.user_id IN (…) AND p.status = 'active'`，
+    //   而 v1.13.468 新增的 `/store-counts` 半径查询（给「门店对比」按档位筛店）
+    //   恰恰合法地需要 active-only ⇒ 全文断言会误伤，且它本来也管不到别的端点
+    //   （那些端点写死 active 是对的：退款行不该被当成已购）。
+    //   本用例真正要保证的是「/history 自己不写死」，所以只看它这一段。
+    const from = "router.get('/history'"
+    const to = "router.get('/visible-scope'"
+    const i = src.indexOf(from)
+    const j = src.indexOf(to)
+    expect(i, '找不到 /history 处理块').toBeGreaterThan(-1)
+    expect(j, '找不到 /history 块的结束锚点').toBeGreaterThan(i)
+    const history = src.slice(i, j)
+    expect(history, '/history 没在用 statusWhere').toContain('statusWhere')
+    // 不允许在 /history 里出现写死的 `AND p.status = 'active'`
+    expect(history).not.toContain("WHERE p.user_id IN (${placeholders(ids.length)}) AND p.status = 'active'")
   })
 })

@@ -603,13 +603,17 @@
     </el-dialog>
 
     <!-- 门店对比对话框 -->
-    <el-dialog v-model="storeCompareVisible" :title="'半径' + storeCompareRadius + '公里门店对比'" width="900px" draggable :show-close="true" @close="storeCompareVisible = false">
+    <el-dialog v-model="storeCompareVisible" :title="'半径 ' + formatKm(storeCompareRadius * 1000) + ' 门店对比'" width="900px" draggable :show-close="true" @close="storeCompareVisible = false">
       <template v-if="storeCompareStep === 1">
-        <div style="margin-bottom: 15px; display: flex; align-items: center; gap: 15px;">
+        <!-- v1.13.468：分析半径由「0.5 起步的数字框」改成下拉，只列**库里真有购买数据**的档位。
+             原实现有两个坑：① 生产库存在 320 档，而 min=0.5/step=0.5 根本选不到它；
+             ② 能选到没人买过的半径，选完进分析才发现整列「无数据」。 -->
+        <div style="margin-bottom: 15px; display: flex; align-items: center; gap: 12px;">
           <span style="font-size: 13px; color: #666;">分析半径：</span>
-          <el-input-number v-model="storeCompareRadius" :min="0.5" :max="10" :step="0.5" size="small" />
-          <span style="font-size: 12px; color: #999;">公里</span>
-          <span style="font-size: 12px; color: #999; margin-left: 5px;">（用于计算圆内门店与竞品数量）</span>
+          <el-select v-model="storeCompareRadius" size="small" placeholder="请选择半径"
+            style="width: 150px;" :disabled="!storeCompareRadiusOptions.length">
+            <el-option v-for="r in storeCompareRadiusOptions" :key="r" :label="formatKm(r * 1000)" :value="r" />
+          </el-select>
         </div>
         <div style="margin-bottom: 12px; display: flex; align-items: center; gap: 10px;">
           <el-input v-model="storeCompareKeyword" placeholder="输入门店名称搜索" style="width: 300px;" clearable>
@@ -623,7 +627,10 @@
             {{ store.name }}
           </el-tag>
         </div>
-        <div style="max-height: 300px; overflow-y: auto; border: 1px solid #ebeef5; border-radius: 4px;">
+        <div v-if="!storeCompareRadiusOptions.length" style="padding: 32px 12px; text-align: center; color: #999; font-size: 13px; border: 1px dashed #dcdfe6; border-radius: 4px;">
+          当前账号还没有联通人口购买记录，请先购买或导入数据后再做对比
+        </div>
+        <div v-else style="max-height: 300px; overflow-y: auto; border: 1px solid #ebeef5; border-radius: 4px;">
           <div v-for="store in storeCompareFiltered" :key="store.id"
             style="display: flex; align-items: center; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid #f0f0f0;"
             :style="{ background: storeCompareSelected.some(s => s.id === store.id) ? 'var(--el-color-primary-light-9)' : 'white' }"
@@ -639,7 +646,11 @@
             </div>
           </div>
         </div>
-        <div style="margin-top: 8px; font-size: 12px; color: #999;">共 {{ storeCompareFiltered.length }} 家门店</div>
+        <!-- v1.13.468：点了半径就只剩「这家店买过该档」的店，必须说清被隐藏了多少，
+             否则用户会以为门店丢了（3097 家门店里目前只有十几家有购买记录）。 -->
+        <div v-if="storeCompareRadiusOptions.length" style="margin-top: 8px; font-size: 12px; color: #999;">
+          共 {{ storeCompareFiltered.length }} 家门店<template v-if="storeCompareHiddenCount > 0">（已隐藏 {{ storeCompareHiddenCount }} 家未购买 {{ formatKm(storeCompareRadius * 1000) }} 数据）</template>
+        </div>
       </template>
 
       <template v-if="storeCompareStep === 2">
@@ -671,7 +682,7 @@
                            （列宽约 229px）里会把三列的表头文字挤到一起，实测几乎贴边。 -->
                       <div v-if="r.radiusMismatch" class="cmp-head__line">
                         <span class="cmp-radius--actual"
-                          :title="`该门店没有 ${storeCompareRadius} 公里数据，本次用的是 ${formatKm(r.actualRadiusM)} 的记录`">实际 {{ formatKm(r.actualRadiusM) }}</span>
+                          :title="`该门店没有 ${formatKm(storeCompareRadius * 1000)} 数据，本次用的是 ${formatKm(r.actualRadiusM)} 的记录`">实际 {{ formatKm(r.actualRadiusM) }}</span>
                       </div>
                     </template>
                     <span v-else class="cmp-src--none">无购买记录</span>
@@ -2250,11 +2261,15 @@ onMounted(async () => {
     const stores = markerStore.markers.filter(m => storeIds.includes(m.id))
     if (stores.length >= 2) {
       storeCompareSelected.value = stores
-      storeCompareRadius.value = radius || 2
+      // v1.13.468：AI 传的是公里（默认 2），但下拉只列有数据的档位 ⇒ 先映射到最近的一档
+      storeCompareRadius.value = pickCompareRadius(radius || 2)
       // 短暂延迟后打开对话框，确保DOM已渲染
       setTimeout(() => {
         storeCompareVisible.value = true
         storeCompareStep.value = 1
+        // 半径可能已被「最近档位」改写（AI 给的档位库里没有）⇒ 按最终档位再清一次已选，
+        // 否则会出现「已选 3 家、2 家整列无数据」
+        pruneStoreCompareSelected(storeCompareRadius.value)
       }, 500)
     }
   }
@@ -2338,19 +2353,72 @@ const storeCompareResults = ref([])
 const storeCompareTableData = ref([])
 const storeCompareSelected = ref([])
 
-// 筛选门店列表
+/**
+ * v1.13.468：该门店是否「买过」某个半径（米）。
+ * 数据来自 `/api/purchase/store-counts` 的 `radii`（v1.13.468 新增字段，一次请求全量带回）。
+ * ⛔ 不要在弹窗里逐店调 `/by-store/:name` —— 生产库 3000+ 门店就是 3000+ 次请求。
+ * ⚠️ 判据用 ±1 米（只为吃掉公里↔米的浮点误差，例如 0.32*1000=320.00000000000006），
+ *    ⛔ 不用「开始分析」里的 ±500 米容差：这里要回答的是「有没有买过这一档」，
+ *    容差匹配进去的相邻档会在分析页被标成「实际 X 公里」，那正是本次要避免的。
+ */
+function storeHasRadius(store, radiusM) {
+  const info = storePurchaseCount.value[store?.name]
+  const radii = info && Array.isArray(info.radii) ? info.radii : []
+  const target = Math.round(Number(radiusM))
+  if (!(target > 0)) return false
+  return radii.some(r => Math.abs(Math.round(Number(r)) - target) <= 1)
+}
+
+/** 分析半径下拉的选项（公里）：只取「确实有门店买过」的档位，升序 */
+const storeCompareRadiusOptions = computed(() => {
+  const set = new Set()
+  for (const m of markerStore.markers) {
+    const info = storePurchaseCount.value[m.name]
+    if (info && Array.isArray(info.radii)) info.radii.forEach(r => set.add(Math.round(Number(r))))
+  }
+  return [...set]
+    .filter(r => Number.isFinite(r) && r > 0)
+    .sort((a, b) => a - b)
+    .map(r => r / 1000)
+})
+
+/** 在「有数据的档位」里取离 targetKm 最近的一档（默认半径、AI 传参都走这里） */
+function pickCompareRadius(targetKm) {
+  const opts = storeCompareRadiusOptions.value
+  const target = Number(targetKm) || 2
+  if (!opts.length) return target
+  return opts.reduce((best, r) => (Math.abs(r - target) < Math.abs(best - target) ? r : best), opts[0])
+}
+
+// 筛选门店列表：关键词 + **只保留买过当前半径的店**
 const storeCompareFiltered = computed(() => {
   const kw = storeCompareKeyword.value.toLowerCase()
   const selectedIds = new Set(storeCompareSelected.value.map(s => s.id))
+  const radiusM = Math.round(storeCompareRadius.value * 1000)
   const result = [...storeCompareSelected.value]
   markerStore.markers.forEach(s => {
     if (!selectedIds.has(s.id)) {
       if (!kw || s.name?.toLowerCase().includes(kw) || s.brand?.toLowerCase().includes(kw)) {
+        // v1.13.468：没买过这一档的店不列出来 —— 选进去必然整列「无数据」
+        if (!storeHasRadius(s, radiusM)) return
         result.push(s)
       }
     }
   })
   return result
+})
+
+/** v1.13.468：仅因「没有该半径数据」被隐藏的门店数（关键词筛掉的另算，避免数字对不上） */
+const storeCompareHiddenCount = computed(() => {
+  const kw = storeCompareKeyword.value.toLowerCase()
+  const selectedIds = new Set(storeCompareSelected.value.map(s => s.id))
+  const radiusM = Math.round(storeCompareRadius.value * 1000)
+  if (!(radiusM > 0)) return 0
+  return markerStore.markers.filter(s => {
+    if (selectedIds.has(s.id)) return false
+    if (kw && !(s.name?.toLowerCase().includes(kw) || s.brand?.toLowerCase().includes(kw))) return false
+    return !storeHasRadius(s, radiusM)
+  }).length
 })
 
 const removeStoreCompare = (store) => {
@@ -2366,21 +2434,47 @@ const toggleStoreCompare = (store) => {
   }
 }
 
+/**
+ * v1.13.468：切换分析半径后，把「没有该档数据」的已选门店移出已选。
+ * 为什么必须清：已选门店在列表里**无条件置顶显示**，不清就会出现
+ * 「已选 3 家 → 分析结果里 2 家整列无数据」，而用户以为是自己选错了店。
+ */
+function pruneStoreCompareSelected(radiusKm) {
+  const radiusM = Math.round(Number(radiusKm) * 1000)
+  if (!(radiusM > 0)) return
+  const removed = storeCompareSelected.value.filter(s => !storeHasRadius(s, radiusM))
+  if (!removed.length) return
+  storeCompareSelected.value = storeCompareSelected.value.filter(s => storeHasRadius(s, radiusM))
+  ElMessage.info(
+    `已移除 ${removed.length} 家未购买 ${formatKm(radiusM)} 数据的门店：${removed.map(s => s.name).join('、')}`
+  )
+}
+
+// 只在「选择门店」这一步、弹窗打开时清；关着弹窗改值（如 AI 传参）由调用方自己清，
+// 否则会对着还没显示的界面弹 Toast。
+watch(storeCompareRadius, (nv) => {
+  if (!storeCompareVisible.value || storeCompareStep.value !== 1) return
+  pruneStoreCompareSelected(nv)
+})
+
 const showStoreCompareDialog = () => {
   storeCompareStep.value = 1
   storeCompareKeyword.value = ''
-  storeCompareRadius.value = 2
+  // v1.13.468：默认不再写死 2 公里 —— 库里没这档时下拉会显示空值、列表也空
+  storeCompareRadius.value = pickCompareRadius(2)
   storeCompareSelected.value = []
   storeCompareResults.value = []
   storeCompareTableData.value = []
   storeCompareVisible.value = true
 }
 
-/** 半径米数 → 展示文本（500 ⇒ `0.5 公里`、1000 ⇒ `1 公里`） */
+/** 半径米数 → 展示文本（320 ⇒ `0.32 公里`、500 ⇒ `0.5 公里`、1000 ⇒ `1 公里`） */
 function formatKm(m) {
   const n = Number(m)
   if (!Number.isFinite(n) || n <= 0) return ''
-  return `${Math.round(n / 100) / 10} 公里`
+  // v1.13.468：原实现是 `Math.round(n/100)/10`（按 100 米取整）⇒ 320 米显示成「0.3 公里」，
+  //   而生产库真有 320 档。改成保留两位小数再去掉多余的 0。
+  return `${Number((n / 1000).toFixed(2))} 公里`
 }
 
 // v1.13.431：未命中提示改成「点名 + 原因」，替换原来一刀切的
@@ -2407,9 +2501,9 @@ const storeCompareMissingTip = computed(() => {
   }
   let advice
   if (wrongR.length && noRec.length) advice = '可改用已有半径；无记录的门店需先购买或导入数据。'
-  else if (wrongR.length) advice = `可改用该门店已有半径，或购买 ${storeCompareRadius.value} 公里数据。`
+  else if (wrongR.length) advice = `可改用该门店已有半径，或购买 ${formatKm(storeCompareRadius.value * 1000)} 数据。`
   else advice = '请先购买或导入联通数据。'
-  return `未命中 ${storeCompareRadius.value} 公里的购买记录：${seg.join('；')}。${advice}`
+  return `未命中 ${formatKm(storeCompareRadius.value * 1000)} 的购买记录：${seg.join('；')}。${advice}`
 })
 
 // 计算两点距离（Haversine公式）
@@ -2469,7 +2563,8 @@ const startStoreCompare = async () => {
   storeCompareTableData.value = []
 
   try {
-    const radiusM = storeCompareRadius.value * 1000
+    // 0.32 这类档位乘 1000 会得到 320.00000000000006 ⇒ 必须取整再参与匹配
+    const radiusM = Math.round(storeCompareRadius.value * 1000)
     const results = []
 
     for (const store of stores) {

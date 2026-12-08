@@ -424,12 +424,46 @@ router.get('/store-counts', authenticate, (req, res) => {
       GROUP BY store_name
     `).all(...ids)
 
-    // 转换为 {门店名称: {count, latest_city_month}} 的格式
+    // ★ v1.13.468：「门店对比」要按分析半径筛店 ⇒ 需要每家店「买过哪几档」。
+    //   ⛔ 不要在弹窗里对每家店逐个调 /by-store —— 生产库 3000+ 门店就是 3000+ 次请求。
+    //   这里与上面同一条可见域 + STORE_ONLY_SQL（报表型 purchases 不算门店档位）。
+    //   返回的档位一律是**米**、去重升序；radius 列存的是 JSON 文本（'[500]' / '[1000,3000]'），
+    //   老数据也可能是裸数字，所以解析失败就按单值处理。
+    const radiusRows = db.prepare(`
+      SELECT p.store_name, p.radius
+      FROM purchases p
+      WHERE p.user_id IN (${placeholders(ids.length)}) AND p.status = 'active'
+        AND p.store_name IS NOT NULL AND p.store_name != ''
+        AND ${STORE_ONLY_SQL}
+      GROUP BY p.store_name, p.radius
+    `).all(...ids)
+
+    const radiiByStore = new Map()
+    for (const row of radiusRows) {
+      let parsed = row.radius
+      try { parsed = JSON.parse(row.radius) } catch (e) { /* 裸数字/异常值：按单值走 */ }
+      const list = Array.isArray(parsed) ? parsed : [parsed]
+      const set = radiiByStore.get(row.store_name) || new Set()
+      list
+        // 🔴 radius 为 NULL 的行（只买了商圈/报告的店）会走到这里：
+        //    JSON.parse(null) ⇒ null，而 `Number(null) === 0` ⇒ 会凭空多出一个 0 米档，
+        //    前端下拉就会冒出「0 公里」这种选项。必须先剔掉空值再转数字。
+        .filter(v => v !== null && v !== undefined && v !== '')
+        .map(v => Math.round(Number(v)))
+        .filter(v => Number.isFinite(v) && v > 0)
+        .forEach(r => set.add(r))
+      radiiByStore.set(row.store_name, set)
+    }
+
+    // 转换为 {门店名称: {count, latest_city_month, radii}} 的格式
     const result = {}
     counts.forEach(item => {
+      const set = radiiByStore.get(item.store_name)
       result[item.store_name] = {
         count: item.count,
-        latest_city_month: item.latest_city_month || null
+        latest_city_month: item.latest_city_month || null,
+        // v1.13.468：该门店已购买/导入过的半径档位（米，去重升序）
+        radii: set ? [...set].sort((a, b) => a - b) : []
       }
     })
 
