@@ -242,7 +242,7 @@ export function businessKeyOf(row) {
 function buildBusinessKeyIndex(db, kind, targetUserId) {
   const rows = db.prepare(`
     SELECT id, name, store_code, brand, city, address,
-           origin_user_id, origin_owner, origin_row_id
+           origin_user_id, origin_owner, origin_row_id, sync_readonly
       FROM ${kind} WHERE user_id = ?
      ORDER BY id
   `).all(targetUserId) || []
@@ -256,6 +256,31 @@ function buildBusinessKeyIndex(db, kind, targetUserId) {
     map.set(bk.key, { id: r.id, row: r, by: bk.by, synthetic: false })
   }
   return { map, shadowed }
+}
+
+/**
+ * 命中行是不是「本源产出的旧镜像，且它的指针已经失效」⇒ 可以安全重挂到新源行。
+ *
+ * 三条必须同时满足：
+ *   ① 来自本源（`origin_user_id === sourceUserId`）且是只读镜像（`sync_readonly = 1`）。
+ *      目标账号自建行、别人的镜像 ⇒ 绝不可改写（单写者语义，规则 4）。
+ *   ② `origin_row_id` 指向的源行**已经不存在**。指针仍有效 ⇒ 那是同一源账号的
+ *      另一期快照/另一分支的合法镜像（期次隔离，规则 8），绝不能抢过来。
+ *   ③ `origin_row_id` 非空：空指针是 orphan，由反向扫描按 orphan 语义处理，不是同一件事。
+ *
+ * 背景（v1.13.471）：竞品快照导入是 `DELETE 旧行 + INSERT 新行` ⇒ 源行 id 全变，
+ * 目标侧镜像的指针集体过期。旧实现只按指针找镜像，找不到就落到业务键判重
+ * ⇒ 记 `duplicate`（不写入）+ 反向扫描认定「源行已不存在」而**整片删除镜像**。
+ * 实测总部重传后下发子公司：`deleted=3696 / added=0`，子公司竞品从 3696 变 0。
+ */
+function isStaleOwnMirror(db, kind, dup, sourceUserId) {
+  if (!dup || dup.synthetic || !dup.row) return false
+  const r = dup.row
+  if (r.origin_user_id == null || Number(r.origin_user_id) !== Number(sourceUserId)) return false
+  if (Number(r.sync_readonly) !== 1) return false
+  if (r.origin_row_id == null) return false
+  return !db.prepare(`SELECT 1 FROM ${kind} WHERE id = ? AND user_id = ?`)
+    .get(r.origin_row_id, sourceUserId)
 }
 
 // ---------------------------------------------------------------------------
@@ -441,6 +466,10 @@ export function buildPlan(db, opts) {
   }
 
   const sourceIds = new Set()
+  // ★ v1.13.471 本次「重挂指针」认领的镜像行 id。
+  //   反向扫描必须跳过它们：它们的 origin_row_id 仍指向**已被删除的旧源行**，
+  //   不跳过就会被判 `deleted` 真删掉 —— 这正是「重传后下发把子公司清空」的另一半原因。
+  const reclaimedIds = new Set()
   let processed = 0
 
   // ★ 业务键索引（v0.13 R2）：循环前一次性建好 ⇒ O(1) 命中；
@@ -475,6 +504,26 @@ export function buildPlan(db, opts) {
       const bk = businessKeyOf(row)
       const dup = bk ? bkIndex.map.get(bk.key) : null
       if (dup) {
+        // ★ v1.13.471 指针过期 ⇒ 认领旧镜像、改挂到新源行（规则 34 补充）。
+        //   这不是「另一家店撞了同一个业务键」，而是「同一家店，源行被重建过」。
+        //   走 duplicate 会同时触发两个错误后果（新数据进不来 + 旧镜像被删）。
+        if (isStaleOwnMirror(db, kind, dup, sourceUserId)) {
+          const claimed = db.prepare(`SELECT * FROM ${kind} WHERE id = ? AND user_id = ?`)
+            .get(dup.id, targetUserId)
+          if (claimed) {
+            reclaimedIds.add(claimed.id)
+            const changes = diffFields(fields, row, claimed)
+            counts.updated++
+            items.updated.push({
+              key: `updated:${claimed.id}`, kind, rowId: row.id, mirrorRowId: claimed.id,
+              ...pickAttrs(row), changes,
+              // pointerOnly=true ⇒ 业务字段一字未变，本次只是把镜像重新挂到新源行
+              pointerOnly: changes.length === 0,
+              repointedFrom: dup.row.origin_row_id == null ? null : dup.row.origin_row_id
+            })
+            continue
+          }
+        }
         counts.duplicate++
         items.duplicate.push({
           key: `duplicate:${row.id}`, kind, rowId: row.id,
@@ -505,7 +554,9 @@ export function buildPlan(db, opts) {
         counts.updated++
         items.updated.push({
           key: `updated:${mirror.id}`, kind, rowId: row.id, mirrorRowId: mirror.id,
-          ...pickAttrs(row), changes
+          ...pickAttrs(row), changes,
+          // v1.13.471：显式给 false，让「指针命中」与「重挂认领」两条路径的 item 形状一致
+          pointerOnly: false
         })
       }
     }
@@ -517,6 +568,7 @@ export function buildPlan(db, opts) {
   `).all(targetUserId, sourceUserId) || []
 
   for (const m of mirrors) {
+    if (reclaimedIds.has(m.id)) continue   // v1.13.471：已重挂到新源行，不算删除
     if (m.origin_row_id != null && sourceIds.has(m.origin_row_id)) continue
     // ⚠️ 只有「源行真的没了」才算删除。源行仍在、只是**被收窄的 scope 挡在范围外**的行
     //   刻意不删（保守）：收窄管辖范围属配置动作，不应连带销毁目标侧已有镜像 —— 
@@ -1289,8 +1341,11 @@ export function applyPlan(db, { plan, excluded = [], batchId, sourceLabel = '' }
       if (!src) { result.failed++; push({ kind: k, action: 'update', mirrorRowId: it.mirrorRowId, reason: 'source_gone' }); continue }
 
       const fields = fieldsFor(k)
-      const sets = fields.map(f => `${f} = ?`).join(', ')
-      const vals = fields.map(f => src[f] ?? null).concat([batchId, it.mirrorRowId, targetUserId])
+      // ★ v1.13.471：`origin_row_id` 一并写回当前源行 id。
+      //   普通更新（指针本来就对）写同一个值、无副作用；重挂（pointerOnly）正是靠这一步
+      //   把过期指针接上新源行，否则下一批还会重复走「业务键命中」这条兜底路径。
+      const sets = fields.map(f => `${f} = ?`).join(', ') + ', origin_row_id = ?'
+      const vals = fields.map(f => src[f] ?? null).concat([src.id, batchId, it.mirrorRowId, targetUserId])
       const r = db.prepare(`
         UPDATE ${k} SET ${sets}, sync_batch_id = ?, updated_at = datetime('now')
          WHERE id = ? AND user_id = ? AND sync_readonly = 1
