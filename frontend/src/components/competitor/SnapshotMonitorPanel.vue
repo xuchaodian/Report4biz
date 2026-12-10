@@ -459,22 +459,59 @@ const loadDiffSummary = async (force = false) => {
   }
 }
 
+/* ---------------- 图表容器尺寸（el-tabs 隐藏面板） ---------------- */
+/**
+ * 🔴 el-tabs 的非活动面板是 display:none ⇒ 容器 clientWidth = 0。
+ * 这时 echarts.init 会画出一张 0×0 的画布，之后切到该 Tab 也不会自己 resize
+ * （点「刷新」只是 setOption，尺寸仍是 0×0）⇒ 图永远空白。
+ * 所以：① 容器没有真实尺寸时**不 init**；② 用 ResizeObserver 盯住容器，
+ * 一旦从「隐藏」变成「有尺寸」就补画。
+ */
+let hostObserver = null
+const hostRenderers = new WeakMap()
+
+const canRender = (el) => !!(el && el.clientWidth > 0 && el.clientHeight > 0)
+
+const observeHost = (el, rerender) => {
+  if (!el) return
+  hostRenderers.set(el, rerender)
+  if (typeof ResizeObserver === 'undefined') return
+  if (!hostObserver) {
+    hostObserver = new ResizeObserver((entries) => {
+      for (const en of entries) {
+        // 尺寸为 0＝还是隐藏状态，不动；有尺寸＝刚显示出来（或窗口/侧栏变了）
+        if (!en.target.clientWidth || !en.target.clientHeight) continue
+        hostRenderers.get(en.target)?.()
+      }
+    })
+  }
+  hostObserver.observe(el)
+}
+const unobserveHost = (el) => { if (el && hostObserver) hostObserver.unobserve(el) }
+
 const renderSummaryChart = () => {
   const items = summaryItems.value
   const el = summaryChartEl.value
   if (!el || !items.length) {
-    if (summaryChart) { summaryChart.clear(); summaryChart.dispose(); summaryChart = null }
+    if (summaryChart) { unobserveHost(summaryChart.getDom()); summaryChart.clear(); summaryChart.dispose(); summaryChart = null }
     return
   }
+  // 先挂上尺寸监听，再判能不能画 —— 面板还隐藏着就交给 ResizeObserver 叫醒
+  observeHost(el, renderSummaryChart)
+  if (!canRender(el)) return
   // 卡片被 v-if 摘掉再挂回来时 el 是新的 DOM ⇒ 必须重新 init，否则 echarts 画在已卸载的节点上
   if (!summaryChart || summaryChart.getDom() !== el) {
-    if (summaryChart) summaryChart.dispose()
+    if (summaryChart) { unobserveHost(summaryChart.getDom()); summaryChart.dispose() }
     summaryChart = echarts.init(el)
     // 点条形直接切到该品牌（比回到顶部下拉再选一遍顺手）
     summaryChart.on('click', (p) => {
       const b = items[p.dataIndex]?.brand
       if (b && b !== brand.value) handleBrandChange(b)
     })
+  }
+  // init 之后容器尺寸变过（切 Tab、侧栏收起、品牌数变化改了高度）⇒ 按当前尺寸重排
+  if (summaryChart.getWidth() !== el.clientWidth || summaryChart.getHeight() !== el.clientHeight) {
+    summaryChart.resize()
   }
 
   // 左右对称的横轴：0 轴居中，向右是开、向左是关，正负对比才直观
@@ -591,18 +628,24 @@ const renderTrendChart = () => {
   const items = trendSeries.value
   const el = trendChartEl.value
   if (!el || !items.length) {
-    if (trendChart) { trendChart.clear(); trendChart.dispose(); trendChart = null }
+    if (trendChart) { unobserveHost(trendChart.getDom()); trendChart.clear(); trendChart.dispose(); trendChart = null }
     return
   }
+  // 与条形图同一套规则：面板隐藏（0×0）时不 init，等 ResizeObserver 叫醒
+  observeHost(el, renderTrendChart)
+  if (!canRender(el)) return
   // 视图切换会摘掉 DOM，el 变新 ⇒ 必须重新 init，否则画在已卸载的节点上
   if (!trendChart || trendChart.getDom() !== el) {
-    if (trendChart) trendChart.dispose()
+    if (trendChart) { unobserveHost(trendChart.getDom()); trendChart.dispose() }
     trendChart = echarts.init(el)
     // 点折线/图例切到该品牌（与条形图一致）
     trendChart.on('click', (p) => {
       const b = items[p.seriesIndex]?.brand
       if (b && b !== brand.value) handleBrandChange(b)
     })
+  }
+  if (trendChart.getWidth() !== el.clientWidth || trendChart.getHeight() !== el.clientHeight) {
+    trendChart.resize()
   }
 
   const periods = trendPeriods.value
@@ -818,8 +861,9 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('resize', onSummaryResize)
-  if (summaryChart) { summaryChart.dispose(); summaryChart = null }
-  if (trendChart) { trendChart.dispose(); trendChart = null }
+  if (summaryChart) { unobserveHost(summaryChart.getDom()); summaryChart.dispose(); summaryChart = null }
+  if (trendChart) { unobserveHost(trendChart.getDom()); trendChart.dispose(); trendChart = null }
+  if (hostObserver) { hostObserver.disconnect(); hostObserver = null }
 })
 
 // 监听外部跳转参数
