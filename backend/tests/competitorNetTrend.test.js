@@ -198,3 +198,14 @@ describe('E. 期次并集与隔离', () => {
     expect(r.body.series.map(x => x.brand)).not.toContain('别人的品牌')
   })
 })
+
+describe('F. 口径开关只换纵轴取值（数据同源）', () => {
+  it('F1 每个非首期点同时带回 cumulative 与 netChange ⇒ 前端切换⛔ 不需再请求', async () => {
+    const r = await call('/api/competitors/snapshots/net-trend', { token })
+    const pt = r.body.series.find(x => x.brand === '三期品牌').points[1]
+    expect(typeof pt.cumulative).toBe('number')
+    expect(typeof pt.netChange).toBe('number')
+    // 两种口径在无 statusChanged 的期段上相等，在有 statusChanged 时不等（B4 已锁）
+    expect(pt.cumulative).toBe(pt.netChange)
+  })
+})
