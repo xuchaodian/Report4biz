@@ -19,7 +19,9 @@ import {
 
 const router = express.Router()
 const upload = multer({ dest: 'uploads/', limits: { fileSize: 5 * 1024 * 1024 } })
-const MAX_IMPORT_ROWS = 10000
+// 🔴 2026-12-10：生产现场在此处被手工改成 20000（仓库长期是 10000，git 里从未出现 20000）。
+//    本次把现场值回写仓库，避免下次部署"悄悄改回 10000"。改这个值前先确认前端提示与上传体验。
+const MAX_IMPORT_ROWS = 20000
 
 /* ---------- 内部工具 ---------- */
 const esc = v => v === null || v === undefined || v === '' ? 'NULL' : typeof v === 'number' ? (Number.isFinite(v) ? String(v) : 'NULL') : "'" + String(v).replace(/'/g, "''") + "'"
