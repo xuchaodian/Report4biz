@@ -167,30 +167,55 @@
       </div>
 
       <!-- 各品牌开关店（图表）
-           横向条形：向右＝新开、向左＝关闭，品牌名排成两行（第二行是净变化），
-           9 个品牌也能一眼看出「谁在扩张、谁在收缩」。点击条形切到该品牌。 -->
+           两个视图共用一张卡：
+             · 本期对比＝横向条形：向右新开、向左关闭，品牌名排两行（第二行净变化），
+               9 个品牌也能一眼看出「谁在扩张、谁在收缩」；点击条形切到该品牌。
+             · 各期趋势＝每品牌一条折线（累计净变化，各品牌首期＝0 起点）。 -->
       <el-card shadow="never" class="block-card">
         <template #header>
           <div class="card-head">
             各品牌开关店
-            <span class="sub-hint">{{ summaryPeriodLabel }}</span>
+            <span class="sub-hint">{{ chartMode === 'pair' ? summaryPeriodLabel : trendPeriodLabel }}</span>
+            <el-radio-group v-model="chartMode" size="small" style="margin-left: 12px">
+              <el-radio-button value="pair">本期对比</el-radio-button>
+              <el-radio-button value="trend">各期趋势</el-radio-button>
+            </el-radio-group>
             <el-button
               size="small"
               style="margin-left: auto"
-              :loading="summaryLoading"
-              @click="loadDiffSummary(true)"
+              :loading="chartMode === 'pair' ? summaryLoading : trendLoading"
+              @click="refreshChart"
             >
               <el-icon><Refresh /></el-icon> 刷新
             </el-button>
           </div>
         </template>
-        <div v-if="summaryItems.length" ref="summaryChartEl" class="brand-diff-chart" :style="{ height: chartHeight + 'px' }" />
-        <div v-else class="chart-empty">
-          {{ summaryLoading ? '统计中…' : '当前期次下没有可对比的品牌' }}
-        </div>
-        <div v-if="summarySkipped.length" class="chart-skip">
-          未参与：{{ summarySkipped.map(s => `${s.brand}（${s.reason === 'no_base' ? '缺基准期' : '缺目标期'}）`).join('、') }}
-        </div>
+
+        <!-- 本期对比（单期对：横向条形） -->
+        <template v-if="chartMode === 'pair'">
+          <div v-if="summaryItems.length" ref="summaryChartEl" class="brand-diff-chart" :style="{ height: chartHeight + 'px' }" />
+          <div v-else class="chart-empty">
+            {{ summaryLoading ? '统计中…' : '当前期次下没有可对比的品牌' }}
+          </div>
+          <div v-if="summarySkipped.length" class="chart-skip">
+            未参与：{{ summarySkipped.map(s => `${s.brand}（${s.reason === 'no_base' ? '缺基准期' : '缺目标期'}）`).join('、') }}
+          </div>
+        </template>
+
+        <!-- 各期趋势（多期折线） -->
+        <template v-else>
+          <div v-if="trendSeries.length" ref="trendChartEl" class="brand-diff-chart" :style="{ height: trendHeight + 'px' }" />
+          <div v-else class="chart-empty">
+            {{ trendLoading ? '统计中…' : '暂无可连成趋势的品牌（每个品牌需至少两期）' }}
+          </div>
+          <div class="chart-skip">
+            <template v-if="trendSkipped.length">未参与：{{ trendSkipped.map(s => `${s.brand}（${s.reason === 'only_one_snapshot' ? '仅一期' : '无数据'}）`).join('、') }}</template>
+            <template v-if="trendSeries.length">
+              纵轴＝累计净变化（各品牌首期为 0 起点），悬停查看当期开店/关店数、点击折线切到该品牌。
+              <template v-if="trendPeriods.length < 3">当前仅 {{ trendPeriods.length }} 期，2027-03 上传后即成多段折线。</template>
+            </template>
+          </div>
+        </template>
       </el-card>
 
       <!-- 变更明细表 -->
@@ -273,6 +298,13 @@ const summaryLoading = ref(false)
 const summaryChartEl = ref(null)
 let summaryChart = null
 
+/* 图表视图：pair＝本期对比（横条）/ trend＝各期趋势（折线） */
+const chartMode = ref('pair')
+const trendData = ref(null)
+const trendLoading = ref(false)
+const trendChartEl = ref(null)
+let trendChart = null
+
 const brandOptions = computed(() => brands.value)
 const periodOptions = computed(() => series.value)
 
@@ -288,6 +320,16 @@ const summaryPeriodLabel = computed(() => {
   if (!s || !items.length) return ''
   const pairs = [...new Set(items.map(it => `${it.basePeriod} → ${it.targetPeriod}`))]
   return pairs.length === 1 ? pairs[0] : `目标期 ${s.target}（各品牌基准期不同，悬停查看）`
+})
+
+/* ---- 各期趋势（跨品牌折线） ---- */
+const trendSeries = computed(() => trendData.value?.series || [])
+const trendSkipped = computed(() => trendData.value?.skipped || [])
+const trendPeriods = computed(() => trendData.value?.periods || [])
+const trendHeight = computed(() => 340)
+const trendPeriodLabel = computed(() => {
+  const ps = trendPeriods.value
+  return ps.length ? `${ps[0]} → ${ps[ps.length - 1]}（共 ${ps.length} 期）` : ''
 })
 
 /* ---------------- 数据加载 ---------------- */
@@ -509,7 +551,148 @@ const renderSummaryChart = () => {
   }, true)
 }
 
-const onSummaryResize = () => { summaryChart?.resize() }
+const onSummaryResize = () => { summaryChart?.resize(); trendChart?.resize() }
+
+/* ---------------- 各期趋势（折线） ---------------- */
+const TREND_PALETTE = ['#3b82f6', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16', '#6366f1', '#f97316']
+const fmtNet = (v) => (v > 0 ? `+${v}` : String(v))
+
+const loadNetTrend = async (force = false) => {
+  // 趋势与"当前选中品牌/期次"无关（是全期全品牌），取一次即可；点「刷新」才重取
+  if (trendData.value && !force) {
+    await nextTick()
+    renderTrendChart()
+    return
+  }
+  trendLoading.value = true
+  try {
+    const res = await competitorStore.netTrend()
+    if (!res.success) { ElMessage.error(res.message || '趋势统计失败'); return }
+    trendData.value = res.data
+    await nextTick()
+    renderTrendChart()
+  } finally {
+    trendLoading.value = false
+  }
+}
+
+const renderTrendChart = () => {
+  const items = trendSeries.value
+  const el = trendChartEl.value
+  if (!el || !items.length) {
+    if (trendChart) { trendChart.clear(); trendChart.dispose(); trendChart = null }
+    return
+  }
+  // 视图切换会摘掉 DOM，el 变新 ⇒ 必须重新 init，否则画在已卸载的节点上
+  if (!trendChart || trendChart.getDom() !== el) {
+    if (trendChart) trendChart.dispose()
+    trendChart = echarts.init(el)
+    // 点折线/图例切到该品牌（与条形图一致）
+    trendChart.on('click', (p) => {
+      const b = items[p.seriesIndex]?.brand
+      if (b && b !== brand.value) handleBrandChange(b)
+    })
+  }
+
+  const periods = trendPeriods.value
+  const lastIdx = periods.length - 1
+  const allCum = items.flatMap(x => x.points.map(p => p.cumulative))
+  const lo = Math.min(0, ...allCum)
+  const hi = Math.max(0, ...allCum)
+  const pad = Math.max(5, (hi - lo) * 0.18)
+
+  trendChart.setOption({
+    // 读屏等价物（守卫 G1 要求每个 echarts.init 都有）
+    aria: {
+      enabled: true,
+      label: {
+        description: `各品牌各期累计净变化（${trendPeriodLabel.value}）：`
+          + items.map(x => `${x.brand} `
+            + x.points.map(p => (p.isFirst
+              ? `${p.period} 起点 0`
+              : `${p.period} 当期 ${fmtNet(p.netChange)}、累计 ${fmtNet(p.cumulative)}`)).join('，')
+          ).join('；')
+      }
+    },
+    color: TREND_PALETTE,
+    grid: { left: 8, right: 30, top: 46, bottom: 6, containLabel: true },
+    legend: { type: 'scroll', top: 0, left: 0, itemWidth: 14, itemHeight: 8, textStyle: { fontSize: 12 } },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (ps) => {
+        const period = ps[0]?.axisValue
+        // 同一期次下按累计值从高到低排 —— 悬停即得一张排名表
+        const rows = items
+          .map(x => ({ brand: x.brand, pt: x.points.find(p => p.period === period) }))
+          .filter(r => r.pt)
+          .sort((a, b) => b.pt.cumulative - a.pt.cumulative)
+        if (!rows.length) return ''
+        const body = rows.map((r) => {
+          const pt = r.pt
+          if (pt.isFirst) return `<b>${r.brand}</b>　起点（无基准期）　在营 ${pt.targetOpen}`
+          const netColor = pt.netChange > 0 ? '#67c23a' : (pt.netChange < 0 ? '#f56c6c' : '#909399')
+          return `<b>${r.brand}</b>　累计 <b>${fmtNet(pt.cumulative)}</b>　`
+            + `当期 <b style="color:${netColor}">${fmtNet(pt.netChange)}</b>（开 ${pt.openedCount} / 关 ${pt.closedCount}）`
+            + `　在营 ${pt.targetOpen}`
+            + (pt.selfCheckPass === false ? '　<span style="color:#f56c6c">⚠ 自检未过</span>' : '')
+        }).join('<br/>')
+        return `<b>${period}</b>　累计净变化（相对各品牌首期）<br/>${body}`
+      }
+    },
+    xAxis: {
+      type: 'category',
+      data: periods,
+      boundaryGap: false,
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: '#dcdfe6' } },
+      axisLabel: { color: '#909399', fontSize: 11 }
+    },
+    yAxis: {
+      type: 'value',
+      min: Math.floor(lo - pad),
+      max: Math.ceil(hi + pad),
+      axisLabel: { color: '#909399', fontSize: 11, formatter: (v) => (v > 0 ? `+${v}` : v) },
+      splitLine: { lineStyle: { type: 'dashed', color: '#ebeef5' } }
+    },
+    series: items.map((x, i) => ({
+      name: x.brand,
+      type: 'line',
+      connectNulls: false,
+      symbol: 'circle',
+      symbolSize: 6,
+      lineStyle: { width: 2 },
+      emphasis: { focus: 'series' },
+      // 0 轴单独画一条虚线，正负一眼分得开
+      markLine: i === 0
+        ? { silent: true, symbol: 'none', label: { show: false }, lineStyle: { color: '#c0c4cc', type: 'dashed', width: 1 }, data: [{ yAxis: 0 }] }
+        : undefined,
+      data: periods.map((pd) => {
+        const pt = x.points.find(q => q.period === pd)
+        return pt ? pt.cumulative : null
+      }),
+      // 只标末期数值：9 条线全标会互相压；首期恒为 0 也不必标
+      label: {
+        show: true,
+        position: 'top',
+        fontSize: 11,
+        color: TREND_PALETTE[i % TREND_PALETTE.length],
+        formatter: (p) => (p.dataIndex === lastIdx && p.value !== null && p.value !== 0 ? fmtNet(p.value) : '')
+      }
+    }))
+  }, true)
+}
+
+const refreshChart = () => (chartMode.value === 'pair' ? loadDiffSummary(true) : loadNetTrend(true))
+
+// 切视图：折线首次进入才取数；切回条形要重画（DOM 被重建过）
+watch(chartMode, async (m) => {
+  if (m === 'trend') {
+    await loadNetTrend()
+  } else {
+    await nextTick()
+    renderSummaryChart()
+  }
+})
 
 /* ---------------- 明细合并 ---------------- */
 const changeRows = computed(() => {
@@ -618,6 +801,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('resize', onSummaryResize)
   if (summaryChart) { summaryChart.dispose(); summaryChart = null }
+  if (trendChart) { trendChart.dispose(); trendChart = null }
 })
 
 // 监听外部跳转参数

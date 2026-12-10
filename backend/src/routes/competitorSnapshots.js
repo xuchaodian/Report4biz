@@ -551,6 +551,97 @@ router.get('/diff-summary', authenticate, (req, res) => {
   }
 })
 
+/* ================= GET /net-trend  各品牌各期净变化（趋势折线） ================= */
+/**
+ * 折线图供数：每个品牌一条线，横轴＝期次，纵轴＝**累计净变化**（以该品牌首期为 0 起点）。
+ *
+ * 为什么纵轴用「累计」而不是「当期净变化」：
+ *   · 当期净变化必须有上一期才存在 ⇒ **首期永远没有值**。库里每个品牌目前只有
+ *     2026-06 / 2026-12 两期，当期口径下每品牌只剩 1 个点，折线退化成散点、看不出趋势。
+ *   · 累计口径让首期有明确的 0 起点，两期即可成线（斜率就是当期净变化），
+ *     期次累积后自然变成"扩张速度"曲线。当期净变化仍逐点返回，tooltip 里照实显示。
+ *
+ * 累计 = targetOpen(本期) − targetOpen(首期)，⛔ 不用 netChange 逐期累加：
+ *   statusChanged 会改变在营门店数，却不计入 opened/closed，累加会漏掉这部分漂移。
+ * 每一期的计数仍调同一个 diffSnapshots（与 /diff、/diff-summary 不可能对不上）。
+ */
+router.get('/net-trend', authenticate, (req, res) => {
+  try {
+    const db = getDb()
+    const brandRows = db.prepare(
+      `SELECT DISTINCT brand FROM competitor_snapshots WHERE user_id = ? ORDER BY brand`
+    ).all(req.user.id)
+
+    const periods = []
+    const seenPeriod = new Set()
+    const series = []
+    const skipped = []
+
+    for (const row of brandRows) {
+      const b = row.brand
+      const snaps = snapshotsOfBrand(db, req.user.id, b)   // 升序
+      if (!snaps.length) continue
+      if (snaps.length < 2) {
+        // 只有一期 ⇒ 没有"变化"可言，⛔ 不画成一条恒 0 的线（会被读成"这个品牌一直没动"）
+        skipped.push({ brand: b, reason: 'only_one_snapshot' })
+        continue
+      }
+
+      for (const s of snaps) {
+        if (!seenPeriod.has(s.period)) { seenPeriod.add(s.period); periods.push(s.period) }
+      }
+
+      const firstOpen = Number(snaps[0].open_count) || 0
+      const points = []
+      let prev = null
+      for (const s of snaps) {
+        if (!prev) {
+          points.push({
+            period: s.period,
+            basePeriod: null,
+            targetOpen: firstOpen,
+            openedCount: null,
+            closedCount: null,
+            statusChangedCount: null,
+            netChange: null,       // 首期无基准 ⇒ ⛔ 不给 0（0 会被读成"这期没开店也没关店"）
+            cumulative: 0,         // 累计口径的起点，定义值
+            isFirst: true,
+            selfCheckPass: true
+          })
+        } else {
+          const d = diffSnapshots(snapshotRowsOf(db, prev.id), snapshotRowsOf(db, s.id))
+          points.push({
+            period: s.period,
+            basePeriod: prev.period,
+            targetOpen: d.targetOpenCount,
+            openedCount: d.openedCount,
+            closedCount: d.closedCount,
+            statusChangedCount: d.statusChanged.length,
+            netChange: d.netChange,
+            cumulative: d.targetOpenCount - firstOpen,
+            isFirst: false,
+            selfCheckPass: d.selfCheck.pass
+          })
+        }
+        prev = s
+      }
+
+      series.push({
+        brand: b,
+        firstPeriod: snaps[0].period,
+        lastPeriod: snaps[snaps.length - 1].period,
+        points
+      })
+    }
+
+    periods.sort((a, b) => parsePeriod(a).seq - parsePeriod(b).seq)
+    res.json({ periods, series, skipped })
+  } catch (e) {
+    console.error('[snapshots] net-trend 错误:', e)
+    res.status(500).json({ message: '趋势统计失败: ' + e.message })
+  }
+})
+
 /* ================= 导出工具 ================= */
 function sendCsv(res, fileName, rows, columns) {
   const csv = Papa.unparse({ fields: columns, data: rows })

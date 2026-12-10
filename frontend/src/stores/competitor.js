@@ -258,6 +258,15 @@ export const useCompetitorStore = defineStore('competitor', {
         return { success: false, message: error.response?.data?.message || '汇总失败' }
       }
     },
+    // 各品牌各期净变化（趋势折线用；只回计数，⛔ 不拉明细）
+    async netTrend() {
+      try {
+        const data = await api.get('/competitors/snapshots/net-trend')
+        return { success: true, data }
+      } catch (error) {
+        return { success: false, message: error.response?.data?.message || '趋势统计失败' }
+      }
+    },
     // 下载某期全量 CSV（blob）
     async exportSnapshotCsv({ brand, period }) {
       try {
