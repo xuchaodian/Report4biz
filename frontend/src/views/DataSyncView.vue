@@ -732,6 +732,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import api from '@/utils/api'
 import { useUserStore } from '@/stores/user'
 import ScopeEditor from '@/components/org/ScopeEditor.vue'
+import { syncChangeText } from '@/utils/syncChangeText'
 
 const userStore = useUserStore()
 const loadingOrg = ref(true)
@@ -966,10 +967,12 @@ function memberLabel (m) {
   return `${n}${scope}${tag}`
 }
 
-function changeText (row) {
-  return (row.changes || []).map(c => `${c.field}: ${fmt(c.from)} → ${fmt(c.to)}`).join('；')
-}
-const fmt = (v) => (v === null || v === undefined || v === '') ? '空' : String(v)
+/**
+ * v1.13.472：「更新」行的差异说明统一走 utils/syncChangeText。
+ * 旧实现在 changes 为空时 join('') 返回空串，纯指针重挂的行会渲染成空白；
+ * util 里对 `pointerOnly` 给出「仅重新挂接…」，其余落「无字段变化」，永不空白。
+ */
+const changeText = (row) => syncChangeText(row)
 
 const actionLabel = (a) => ({ added: '新增', updated: '更新', deleted: '删除', duplicate: '疑似重复' }[a] || a)
 const actionTagType = (a) => ({
