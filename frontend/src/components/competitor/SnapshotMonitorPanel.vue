@@ -115,14 +115,15 @@
 
     <!-- 比对结果 -->
     <template v-if="diffData && !diffData.diffUnavailable">
-      <!-- 自洽校验 -->
+      <!-- 自洽校验：通过时只留标题（算式是给排障用的，不该占用户视线）；
+           未通过时必须露出 msg —— 那里面才有挂不上的那条算式和差额 -->
       <el-alert
         v-if="diffData.selfCheck"
         :type="diffData.selfCheck.pass ? 'success' : 'error'"
         :closable="false"
         show-icon
         :title="diffData.selfCheck.pass ? '自洽校验通过' : '自洽校验未通过！'"
-        :description="diffData.selfCheck.msg"
+        :description="diffData.selfCheck.pass ? '' : diffData.selfCheck.msg"
         style="margin-bottom: 12px"
       />
       <!-- 城市缺失警告 -->
@@ -164,6 +165,33 @@
           <div class="stat-sub">基准期 → 目标期</div>
         </div>
       </div>
+
+      <!-- 各品牌开关店（图表）
+           横向条形：向右＝新开、向左＝关闭，品牌名排成两行（第二行是净变化），
+           9 个品牌也能一眼看出「谁在扩张、谁在收缩」。点击条形切到该品牌。 -->
+      <el-card shadow="never" class="block-card">
+        <template #header>
+          <div class="card-head">
+            各品牌开关店
+            <span class="sub-hint">{{ summaryPeriodLabel }}</span>
+            <el-button
+              size="small"
+              style="margin-left: auto"
+              :loading="summaryLoading"
+              @click="loadDiffSummary(true)"
+            >
+              <el-icon><Refresh /></el-icon> 刷新
+            </el-button>
+          </div>
+        </template>
+        <div v-if="summaryItems.length" ref="summaryChartEl" class="brand-diff-chart" :style="{ height: chartHeight + 'px' }" />
+        <div v-else class="chart-empty">
+          {{ summaryLoading ? '统计中…' : '当前期次下没有可对比的品牌' }}
+        </div>
+        <div v-if="summarySkipped.length" class="chart-skip">
+          未参与：{{ summarySkipped.map(s => `${s.brand}（${s.reason === 'no_base' ? '缺基准期' : '缺目标期'}）`).join('、') }}
+        </div>
+      </el-card>
 
       <!-- 变更明细表 -->
       <el-card shadow="never" class="block-card">
@@ -215,10 +243,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Download, Upload, Refresh, Delete } from '@element-plus/icons-vue'
 import { useCompetitorStore } from '@/stores/competitor'
+import echarts from '@/utils/echarts'
 
 const emit = defineEmits(['goto-upload', 'snapshot-deleted'])
 const competitorStore = useCompetitorStore()
@@ -238,8 +267,28 @@ const diffData = ref(null)
 const loading = ref(false)
 const changeFilter = ref('all')
 
+/* 各品牌开关店图表（跨品牌，与"当前选中品牌"无关，只跟着期次走） */
+const summaryData = ref(null)
+const summaryLoading = ref(false)
+const summaryChartEl = ref(null)
+let summaryChart = null
+
 const brandOptions = computed(() => brands.value)
 const periodOptions = computed(() => series.value)
+
+/* ---- 各品牌开关店图表 ---- */
+const summaryItems = computed(() => summaryData.value?.items || [])
+const summarySkipped = computed(() => summaryData.value?.skipped || [])
+// 每个品牌占一行（46px），不留白太多也不挤成一条线
+const chartHeight = computed(() => Math.max(200, summaryItems.value.length * 46 + 60))
+// 各品牌基准期可能不齐（缺期的会各自往前找），只有完全一致时才敢写成一个时段
+const summaryPeriodLabel = computed(() => {
+  const s = summaryData.value
+  const items = summaryItems.value
+  if (!s || !items.length) return ''
+  const pairs = [...new Set(items.map(it => `${it.basePeriod} → ${it.targetPeriod}`))]
+  return pairs.length === 1 ? pairs[0] : `目标期 ${s.target}（各品牌基准期不同，悬停查看）`
+})
 
 /* ---------------- 数据加载 ---------------- */
 // keepBrand：传入则跳转该品牌；缺省沿用当前选中（用于 Tab 切回时刷新，不打断用户选择）
@@ -318,10 +367,149 @@ const fetchDiff = async () => {
     })
     if (!res.success) { ElMessage.error(res.message || '比对失败'); return }
     diffData.value = res.data
+    // 期次对变了 ⇒ 各品牌汇总也要跟着换（图示与上方统计卡必须是同一对期次）
+    await loadDiffSummary()
   } finally {
     loading.value = false
   }
 }
+
+/* ---------------- 各品牌开关店图表 ---------------- */
+/**
+ * 只算计数、不拉明细（🔴 别改成对每个品牌调 /diff：9 个品牌 ≈ 2MB JSON，
+ * 而这里只需要 4 个数字；后端 /diff-summary 调的是同一个 diffSnapshots，
+ * 口径不会漂）。
+ *
+ * base 传当前选中品牌的基准期：图表要能跟上面的"统计卡 / 变更明细"对得上；
+ * 某品牌没有这一期就进 skipped 并在图下方列出来，⛔ 不画成 0。
+ */
+const loadDiffSummary = async (force = false) => {
+  if (!targetPeriod.value) return
+  const wantBase = basePeriod.value || null
+  // 切品牌时期次多半没变 ⇒ 不重复取数，只重画（点「刷新」才会强制重取）
+  if (!force && summaryData.value
+      && summaryData.value.target === targetPeriod.value
+      && (summaryData.value.base || null) === wantBase) {
+    await nextTick()
+    renderSummaryChart()
+    return
+  }
+  summaryLoading.value = true
+  try {
+    const res = await competitorStore.diffSummary({ target: targetPeriod.value, base: wantBase || undefined })
+    if (!res.success) { ElMessage.error(res.message || '汇总失败'); return }
+    summaryData.value = res.data
+    await nextTick()
+    renderSummaryChart()
+  } finally {
+    summaryLoading.value = false
+  }
+}
+
+const renderSummaryChart = () => {
+  const items = summaryItems.value
+  const el = summaryChartEl.value
+  if (!el || !items.length) {
+    if (summaryChart) { summaryChart.clear(); summaryChart.dispose(); summaryChart = null }
+    return
+  }
+  // 卡片被 v-if 摘掉再挂回来时 el 是新的 DOM ⇒ 必须重新 init，否则 echarts 画在已卸载的节点上
+  if (!summaryChart || summaryChart.getDom() !== el) {
+    if (summaryChart) summaryChart.dispose()
+    summaryChart = echarts.init(el)
+    // 点条形直接切到该品牌（比回到顶部下拉再选一遍顺手）
+    summaryChart.on('click', (p) => {
+      const b = items[p.dataIndex]?.brand
+      if (b && b !== brand.value) handleBrandChange(b)
+    })
+  }
+
+  // 左右对称的横轴：0 轴居中，向右是开、向左是关，正负对比才直观
+  const maxAbs = Math.max(1, ...items.map(it => Math.max(it.openedCount, it.closedCount)))
+  const bound = Math.ceil(maxAbs * 1.15)
+
+  summaryChart.setOption({
+    // 读屏等价物：canvas 没有文本，必须由 aria.label 把每组数字念出来（守卫 G1 会查）
+    aria: {
+      enabled: true,
+      label: {
+        description: `各品牌开关店（${summaryPeriodLabel.value}）：`
+          + items.map(it => `${it.brand} 新开 ${it.openedCount} 家、关闭 ${it.closedCount} 家、净 ${it.netChange > 0 ? '+' : ''}${it.netChange}`).join('；')
+      }
+    },
+    grid: { left: 4, right: 46, top: 32, bottom: 4, containLabel: true },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (ps) => {
+        const it = items[ps[0]?.dataIndex]
+        if (!it) return ''
+        const net = `${it.netChange > 0 ? '+' : ''}${it.netChange}`
+        return `<b>${it.brand}</b>　${it.basePeriod} → ${it.targetPeriod}<br/>`
+          + `新增开店 <b style="color:#67c23a">${it.openedCount}</b><br/>`
+          + `关闭门店 <b style="color:#f56c6c">${it.closedCount}</b><br/>`
+          + `净变化 <b>${net}</b>　留存 ${it.keptCount}<br/>`
+          + `在营 ${it.baseOpen} → ${it.targetOpen}`
+          + (it.selfCheckPass ? '' : '<br/><span style="color:#f56c6c">⚠ 自洽校验未通过</span>')
+      }
+    },
+    legend: {
+      data: ['新增开店', '关闭门店'], top: 0, right: 0,
+      icon: 'roundRect', itemWidth: 10, itemHeight: 8, textStyle: { fontSize: 12 }
+    },
+    xAxis: {
+      type: 'value',
+      min: -bound, max: bound,
+      axisLabel: { formatter: (v) => Math.abs(v) || '', color: '#909399', fontSize: 11 },
+      splitLine: { lineStyle: { type: 'dashed', color: '#ebeef5' } }
+    },
+    yAxis: {
+      type: 'category',
+      inverse: true,
+      data: items.map(it => it.brand),
+      axisTick: { show: false },
+      axisLine: { lineStyle: { color: '#dcdfe6' } },
+      axisLabel: {
+        margin: 8,
+        formatter: (name, idx) => {
+          const n = items[idx]?.netChange ?? 0
+          const style = n > 0 ? 'up' : (n < 0 ? 'down' : 'flat')
+          return `{b|${name}}\n{${style}|净 ${n > 0 ? '+' : ''}${n}}`
+        },
+        rich: {
+          b: { fontSize: 12, color: '#303133', lineHeight: 16, fontWeight: 600 },
+          up: { fontSize: 11, color: '#67c23a', lineHeight: 14 },
+          down: { fontSize: 11, color: '#f56c6c', lineHeight: 14 },
+          flat: { fontSize: 11, color: '#909399', lineHeight: 14 }
+        }
+      }
+    },
+    series: [
+      {
+        name: '新增开店', type: 'bar', stack: 'diff',
+        data: items.map(it => it.openedCount),
+        itemStyle: { color: '#67c23a' },
+        barMaxWidth: 13,
+        label: {
+          show: true, position: 'right', color: '#529b2e', fontSize: 11,
+          formatter: (p) => (p.value > 0 ? p.value : '')
+        }
+      },
+      {
+        name: '关闭门店', type: 'bar', stack: 'diff',
+        data: items.map(it => -it.closedCount),
+        itemStyle: { color: '#f56c6c' },
+        barMaxWidth: 13,
+        label: {
+          show: true, position: 'left', color: '#d84343', fontSize: 11,
+          formatter: (p) => (p.value < 0 ? -p.value : '')
+        }
+      }
+    ]
+  }, true)
+}
+
+const onSummaryResize = () => { summaryChart?.resize() }
 
 /* ---------------- 明细合并 ---------------- */
 const changeRows = computed(() => {
@@ -423,7 +611,14 @@ defineExpose({ loadBrands, refresh, setComparison: async (b, period) => {
 } })
 
 /* ---------------- 挂载 ---------------- */
-onMounted(() => { loadBrands() })
+onMounted(() => {
+  loadBrands()
+  window.addEventListener('resize', onSummaryResize)
+})
+onUnmounted(() => {
+  window.removeEventListener('resize', onSummaryResize)
+  if (summaryChart) { summaryChart.dispose(); summaryChart = null }
+})
 
 // 监听外部跳转参数
 watch(() => props.initialBrand, (nv) => { if (nv && nv !== brand.value) loadBrands(nv) })
@@ -474,5 +669,8 @@ watch(() => props.initialTarget, (nv) => { if (nv) { targetPeriod.value = nv; if
       &.base { background: linear-gradient(135deg, #a97dd8, #8a5fc0); }
     }
   }
+  .brand-diff-chart { width: 100%; }
+  .chart-empty { text-align: center; color: var(--text-secondary); font-size: 13px; padding: 24px 0; }
+  .chart-skip { margin-top: 6px; font-size: 12px; color: var(--text-secondary); line-height: 1.6; }
 }
 </style>

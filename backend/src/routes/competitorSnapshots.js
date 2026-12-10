@@ -484,6 +484,73 @@ router.get('/diff', authenticate, (req, res) => {
   }
 })
 
+/* ================= GET /diff-summary  各品牌开关店汇总（只出计数，供图表） ================= */
+/**
+ * 为什么单独一个端点，而不是让前端对每个品牌各调一次 /diff：
+ *   /diff 会把 opened / closed / statusChanged 的**全量明细**一起吐回来（单品牌就上千行 JSON），
+ *   9 个品牌 ≈ 1.5~2MB，而图表只用 4 个数字。这里在服务端算完只回计数。
+ *
+ * 口径与 /diff **完全一致**（调的是同一个 diffSnapshots，⛔ 不另写一套判定）：
+ *   · target 必填，base 可缺省；
+ *   · base 缺省 = **各品牌自己**紧邻的上一期（不同品牌期次不齐也不会错配）。
+ *   · 某品牌没有 target 或 base ⇒ 进 skipped，⛔ 绝不当成 0 参与画图
+ *     （「这期没数据」和「这期开了 0 家」是两件事，画成 0 会让用户以为品牌在收缩）。
+ */
+router.get('/diff-summary', authenticate, (req, res) => {
+  try {
+    const db = getDb()
+    const targetP = String(req.query.target || '').trim()
+    if (!targetP) return res.status(400).json({ message: '需提供 target 期次' })
+    const tp = parsePeriod(targetP)
+    if (!tp.valid) return res.status(400).json({ message: `target 期次无效：${targetP}` })
+
+    const baseP = String(req.query.base || '').trim()
+    let bp = null
+    if (baseP) {
+      bp = parsePeriod(baseP)
+      if (!bp.valid) return res.status(400).json({ message: `base 期次无效：${baseP}` })
+    }
+
+    const brandRows = db.prepare(
+      `SELECT DISTINCT brand FROM competitor_snapshots WHERE user_id = ? ORDER BY brand`
+    ).all(req.user.id)
+
+    const items = []
+    const skipped = []
+    for (const row of brandRows) {
+      const b = row.brand
+      const snaps = snapshotsOfBrand(db, req.user.id, b)
+      const targetSnap = snaps.find(s => s.period_seq === tp.seq)
+      if (!targetSnap) { skipped.push({ brand: b, reason: 'no_target' }); continue }
+      const baseSnap = bp
+        ? (snaps.find(s => s.period_seq === bp.seq) || null)
+        : ([...snaps].reverse().find(s => s.period_seq < tp.seq) || null)
+      if (!baseSnap) { skipped.push({ brand: b, reason: 'no_base' }); continue }
+
+      const d = diffSnapshots(snapshotRowsOf(db, baseSnap.id), snapshotRowsOf(db, targetSnap.id))
+      items.push({
+        brand: b,
+        basePeriod: baseSnap.period,
+        targetPeriod: targetSnap.period,
+        openedCount: d.openedCount,
+        closedCount: d.closedCount,
+        statusChangedCount: d.statusChanged.length,
+        netChange: d.netChange,
+        keptCount: d.keptCount,
+        baseOpen: d.baseOpenCount,
+        targetOpen: d.targetOpenCount,
+        // 未通过时前端要在 tooltip 里标出来 —— 但⛔ 不返回明细
+        selfCheckPass: d.selfCheck.pass
+      })
+    }
+
+    res.json({ target: targetP, base: baseP || null, items, skipped })
+  } catch (e) {
+    console.error('[snapshots] diff-summary 错误:', e)
+    res.status(500).json({ message: '汇总失败: ' + e.message })
+  }
+})
+
 /* ================= 导出工具 ================= */
 function sendCsv(res, fileName, rows, columns) {
   const csv = Papa.unparse({ fields: columns, data: rows })

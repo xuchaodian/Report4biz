@@ -247,6 +247,17 @@ export const useCompetitorStore = defineStore('competitor', {
         return { success: false, message: error.response?.data?.message || '对比失败' }
       }
     },
+    // 各品牌开关店汇总（只回计数；图表用，⛔ 不拉明细）
+    async diffSummary({ target, base }) {
+      try {
+        const params = { target }
+        if (base) params.base = base
+        const data = await api.get('/competitors/snapshots/diff-summary', { params })
+        return { success: true, data }
+      } catch (error) {
+        return { success: false, message: error.response?.data?.message || '汇总失败' }
+      }
+    },
     // 下载某期全量 CSV（blob）
     async exportSnapshotCsv({ brand, period }) {
       try {
