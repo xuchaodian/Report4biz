@@ -220,19 +220,32 @@ describe('F. 旧格式兼容', () => {
 })
 
 describe('G. 读取端', () => {
-  it('G1 fields=light 只返回 12 列（v1.13.480：补 address/store_code/trade_area 保地图筛选一致）', async () => {
+  it('G1 fields=light 只返回 14 列（480 补 address/store_code/trade_area；481 补回 icon_color/rank_info）', async () => {
     reset()
     await upload('/api/shopping-centers/import-replace', csvBody([rowA, rowB]), adminToken)
     const r = await get('/api/shopping-centers?fields=light')
     expect(r.status).toBe(200)
     const keys = Object.keys(r.body.shoppingCenters[0]).sort()
     expect(keys).toEqual([
-      'address', 'city', 'comments', 'district', 'id', 'latitude',
-      'longitude', 'name', 'stars', 'store_category', 'store_code', 'trade_area',
+      'address', 'city', 'comments', 'district', 'id', 'icon_color', 'latitude',
+      'longitude', 'name', 'rank_info', 'stars', 'store_category', 'store_code', 'trade_area',
     ].sort())
-    // ⛔ 不能带重型列（area_wan/floor/rank_info/三期评论…）：地图侧用不上，多传就是白扛流量
+    // ⛔ 不能带重型列（area_wan/floor/三期评论…）：地图侧用不上，多传就是白扛流量
     expect(keys).not.toContain('area_wan')
-    expect(keys).not.toContain('rank_info')
+    expect(keys).not.toContain('comments_202606')
+    expect(keys).not.toContain('floor')
+  })
+
+  // 🔴🔴 v1.13.481：480 把 icon_color / rank_info 一起砍掉 ⇒ 地图打点读不到颜色，
+  //   全部回落到 MapView 的兜底橙 #e6a23c，而库里每行都是 #67c23a；popup 榜单空白。
+  //   这两列是**渲染依赖**，缩列时最先被误删，所以单独钉一条。
+  it('G9 light 必须带渲染依赖列 icon_color / rank_info（⛔ 按体积裁列）', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([rowA, rowB]), adminToken)
+    const r = await get('/api/shopping-centers?fields=light')
+    const row = r.body.shoppingCenters.find(x => x.name === '甲商场')
+    expect(row.icon_color).toBe('#67c23a')
+    expect(row.rank_info).toBe('浦东榜单·第1名')
   })
 
   it('G2 tradeArea 可筛选', async () => {
@@ -371,5 +384,93 @@ describe('H. 路由顺序（v1.13.479 顺带修复）', () => {
     const r = await get('/api/shopping-centers/' + id)
     expect(r.status).toBe(200)
     expect(r.body.shoppingCenter.name).toBe('甲商场')
+  })
+})
+
+describe('I. v1.13.481：编辑表单 7 新字段 + 空值语义', () => {
+  const put = async (id, body) => {
+    const res = await fetch(base + '/api/shopping-centers/' + id, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, body: await res.json().catch(() => null) }
+  }
+
+  it('I1 空串 open_time 在升序里排末位（文本列的「空」是空串不是 NULL）', async () => {
+    reset()
+    // ⚠️ 按 HDR 的 18 列顺序拼，别手写逗号串 —— 少一个空串就会让 latitude 落空，
+    //    整行被当成「缺坐标」跳过，用例会变成「只有 1 行」的假绿。
+    const mkOpen = (code, name, open) => [code, name, '购物中心', '上海市', 'A区', '',
+      '某路', '4.0', '10', '', '', '', open, '', '', '', '31.23', '121.47'].join(',')
+    await upload('/api/shopping-centers/import-replace', csvBody([
+      mkOpen('s1', '无开业', ''),
+      mkOpen('s2', '老商场', '1998-05-01'),
+      mkOpen('s3', '新商场', '2024-10-01'),
+    ]), adminToken)
+    const all = await get('/api/shopping-centers?page=1&pageSize=20')
+    expect(all.body.total).toBe(3)
+    for (const dir of ['asc', 'desc']) {
+      const r = await get(`/api/shopping-centers?page=1&pageSize=20&sortBy=open_time&sortOrder=${dir}`)
+      expect(r.status).toBe(200)
+      expect(r.body.data).toHaveLength(3)
+      // 空 open_time 恒在末位：⛔ 不能让「没数据」占住第一屏
+      expect(r.body.data[r.body.data.length - 1].name).toBe('无开业')
+    }
+    const asc = await get('/api/shopping-centers?page=1&pageSize=20&sortBy=open_time&sortOrder=asc')
+    expect(asc.body.data.map(x => x.name).slice(0, 2)).toEqual(['老商场', '新商场'])
+  })
+
+  it('I2 导入时「暂无」折成空串、open_time 斜杠转横线（源数据格式防御）', async () => {
+    reset()
+    const row = ['s1', '暂无店', '商场', '上海市', 'A区', '某商圈', '某路', '4.0', '10', '', '', '', '2016/9/16', '', '暂无', '暂无', '31.23', '121.47'].join(',')
+    await upload('/api/shopping-centers/import-replace', csvBody([row]), adminToken)
+    const r = await get('/api/shopping-centers/export')
+    const x = r.body.data[0]
+    expect(x.open_time).toBe('2016-09-16')
+    expect(x.floor).toBe('')
+    expect(x.rank_info).toBe('')
+    expect(x.store_category).toBe('购物中心')
+  })
+
+  it('I3 PUT 能把 7 个新字段写成值，也能清回 null / 空串', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([rowA]), adminToken)
+    const id = db.prepare('SELECT id FROM shopping_centers LIMIT 1').get().id
+    const w1 = await put(id, {
+      trade_area: '新天地', open_time: '2020-01-01', area_wan: 15.5, floor: 'B1至6层',
+      comments_202606: 0, comments_202512: 12, comments_202506: 9,
+    })
+    expect(w1.status).toBe(200)
+    expect(w1.body.shoppingCenter).toMatchObject({
+      trade_area: '新天地', open_time: '2020-01-01', area_wan: 15.5,
+      floor: 'B1至6层', comments_202606: 0, comments_202512: 12, comments_202506: 9,
+    })
+    // 清空：前端「留空 = 无数据」传 null（el-input-number value-on-clear），⛔ 不能变成 0
+    const w2 = await put(id, {
+      trade_area: '', open_time: '', area_wan: null, floor: '',
+      comments_202606: null, comments_202512: null, comments_202506: null,
+    })
+    expect(w2.status).toBe(200)
+    expect(w2.body.shoppingCenter.area_wan).toBeNull()
+    expect(w2.body.shoppingCenter.comments_202606).toBeNull()
+    expect(w2.body.shoppingCenter.trade_area).toBe('')
+    expect(w2.body.shoppingCenter.open_time).toBe('')
+  })
+
+  it('I4 新增时 7 个新字段为 null 也不炸（NaN ⛔ 不进 sql.js）', async () => {
+    reset()
+    const res = await fetch(base + '/api/shopping-centers', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '新建商场', latitude: 31.23, longitude: 121.47,
+        area_wan: null, comments_202606: null, comments_202512: null, comments_202506: null,
+      }),
+    })
+    const body = await res.json()
+    expect(res.status).toBe(201)
+    expect(body.shoppingCenter.area_wan).toBeNull()
+    expect(body.shoppingCenter.comments_202606).toBeNull()
   })
 })

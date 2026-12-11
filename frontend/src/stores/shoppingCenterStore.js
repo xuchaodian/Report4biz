@@ -36,13 +36,14 @@ export const useShoppingCenterStore = defineStore('shoppingCenter', {
 
     async _fetchShoppingCenters() {
       try {
-        // 🔴 v1.13.480：改取轻量 11 列（`?fields=light`）。
+        // 🔴 v1.13.480：改取轻量 14 列（`?fields=light`）；481 又补回 icon_color / rank_info。
         // 数据源换成 19,958 行后，全量 `SELECT *` 是 9.17MB / 每行 19 列，
-        // 而 store 的消费者只用到：地图打点（坐标+名称+分类）、筛选下拉（city/district/
+        // 而 store 的消费者只用到：地图打点（坐标+名称+分类+**颜色**）、筛选下拉（city/district/
         // store_category/trade_area 之外的都已经在服务端做）、visibleIds 联动（keyword 要
-        // address/store_code 才与后端 LIKE 判据等价）、商场人口对比选店。
-        // 后端 light 里刻意保留了 address/store_code 正是为此 —— ⛔ 不要为了省 1MB 把它们删掉，
-        // 否则「表格筛出 20 条、地图还亮 300 个点」。全量明细走表格分页接口（带 page 参数）。
+        // address/store_code 才与后端 LIKE 判据等价）、popup 里的榜单、商场人口对比选店。
+        // 🔴🔴 481 的教训：480 把 icon_color / rank_info 一起砍了 ⇒ 地图图标从绿(#67c23a)
+        //   静默回落到 MapView 兜底橙(#e6a23c)、popup 榜单空白。渲染依赖列⛔ 不能按「体积」裁。
+        // 全量明细走表格分页接口（带 page 参数）。
         const data = await api.get('/shopping-centers?fields=light')
         this.shoppingCenters = data.shoppingCenters || []
         this.loaded = true

@@ -54,10 +54,35 @@ function toIntOrNull(v) {
   return Number.isFinite(n) ? n : null
 }
 
+// v1.13.481：写库前的数值兜底 —— undefined / null / '' 一律 null（⛔ 不要让 NaN 流进 sql.js）
+function numOrNull(v) {
+  if (v === undefined || v === null || v === '') return null
+  const n = parseFloat(v)
+  return Number.isFinite(n) ? n : null
+}
+
 // 城市是否已带行政区后缀（用于警告「疑似未归一」，不阻塞导入）
 const CITY_SUFFIX = ['市', '州', '地区', '盟', '县', '林区']
 function cityLooksNormalized(city) {
   return CITY_SUFFIX.some(s => city.endsWith(s))
+}
+
+// 🔴 v1.13.481：202612 期源数据把「没有值」写成「暂无」（floor 782 行 / open_time 393 行）。
+//   直接入库 ⇒ 前端显示「暂无」而不是约定的「-」，open_time 排序还会把中文串混进日期里。
+//   导入时统一折成空串（清洗脚本 clean_shopping_centers_202612.py 同口径）。
+const NO_VALUE_TOKENS = new Set(['暂无', '-', '--', '无', '未知'])
+function normText(v) {
+  const s = (v || '').trim()
+  return NO_VALUE_TOKENS.has(s) ? '' : s
+}
+
+// open_time 源格式 2016/9/16 → 2016-09-16。
+// ⛔ 不转的后果：字符串排序把「2016/9」排在「2016/10」之后，前端「开业」列一点就乱序。
+function normOpenTime(v) {
+  const s = normText(v)
+  if (!s) return ''
+  const m = s.replace(/[./]/g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : s
 }
 
 /**
@@ -92,16 +117,16 @@ function parseCenterRow(row) {
       store_category: category,
       city: pickField(row, 'city'),
       district: pickField(row, 'district'),
-      trade_area: pickField(row, 'trade_area'),
-      address: pickField(row, 'address'),
-      rank_info: pickField(row, 'rank_info'),
+      trade_area: normText(pickField(row, 'trade_area')),
+      address: normText(pickField(row, 'address')),
+      rank_info: normText(pickField(row, 'rank_info')),
       comments: toIntOrNull(pickField(row, 'comments')) ?? 0,
       comments_202606: toIntOrNull(pickField(row, 'comments_202606')),
       comments_202512: toIntOrNull(pickField(row, 'comments_202512')),
       comments_202506: toIntOrNull(pickField(row, 'comments_202506')),
-      open_time: pickField(row, 'open_time'),
+      open_time: normOpenTime(pickField(row, 'open_time')),
       area_wan: toNum(pickField(row, 'area_wan')),
-      floor: pickField(row, 'floor'),
+      floor: normText(pickField(row, 'floor')),
       stars: toNum(pickField(row, 'stars')) ?? 0,
       latitude,
       longitude,
@@ -130,11 +155,13 @@ function insertCenter(db, userId, v, status, iconColor) {
 // 获取所有购物中心
 // 支持分页: ?page=1&pageSize=20&keyword=&city=&district=&category=&tradeArea=
 // 无page参数时返回全量（兼容地图）
-// ?fields=light → 只返回地图/列表用得到的 12 列（v1.13.480：全量 9.17MB，轻量 4.84MB）
+// ?fields=light → 只返回地图/列表用得到的 14 列（v1.13.480：全量 9.17MB，轻量 ~5.6MB / gzip ~1.25MB）
 //   ⚠️ 为什么留着 address/store_code/trade_area：前端 `filteredList`（表格筛选 → 地图 visibleIds
 //   联动）的判据与后端 `WHERE` 完全等价（keyword 走 name/address/store_code 三者 LIKE，
 //   商圈走 trade_area 等值）。少一列就会「表格筛出 20 条、地图还亮 300 个点」，
 //   比多传几百 KB 更糟。
+//   ⚠️ 🔴🔴 v1.13.481 又补回 icon_color / rank_info：这两个是**渲染依赖**（打点颜色 + popup 榜单），
+//   480 砍掉后图标静默变橙、榜单空白 —— 「用不到就不传」这条原则只对纯展示列成立。
 router.get('/', authenticate, (req, res) => {
   try {
     const db = getDb()
@@ -160,8 +187,12 @@ router.get('/', authenticate, (req, res) => {
     if (commentsMin > 0) { where += ' AND (comments IS NOT NULL AND comments >= ?)'; params.push(commentsMin) }
 
     // v1.13.479：地图侧只认坐标+名称+分类，多余列纯浪费带宽（480 扩到 12 列，见函数头注释）
+    // 🔴🔴 v1.13.481：必须补回 **icon_color / rank_info** —— 480 砍掉后地图打点
+    //   读不到 `store.icon_color`，全部回落到 MapView 的兜底色 #e6a23c（橙），
+    //   而库里每一行都是 #67c23a（绿）⇒ 上线后「购物中心图标集体变橙」的静默回归；
+    //   popup 里的「榜单」同理变成空白。这两列是**渲染依赖**，不是可选装饰。
     const selectCols = light
-      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments'
+      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info'
       : '*'
 
     // v1.13.480：排序白名单。⛔ 绝不把 req.query.sortBy 直接拼进 SQL（注入面）。
@@ -177,12 +208,16 @@ router.get('/', authenticate, (req, res) => {
     }
     const sortExpr = SORTABLE[req.query.sortBy] || null
     const sortDir = req.query.sortOrder === 'asc' ? 'ASC' : 'DESC'
+    // 🔴 v1.13.481：文本列的「空」是**空串**不是 NULL（导入时 open_time 缺值写的是 ''），
+    //   所以 `expr IS NULL` 对它们恒为 0 ⇒ 升序时空串排在**第一屏**，用户点「开业」看到一屏空白。
+    //   统一用 NULLIF(expr,'') 把空串折成 NULL，再走同一套「空值末位」。
+    const sortNullExpr = req.query.sortBy === 'open_time' ? `NULLIF(${sortExpr},'')` : sortExpr
     // 🔴🔴 v1.13.480：`created_at DESC` 只有这一级是**不稳定**的 ——
     //   替换式导入会让 19,958 行在同一秒里插入（同一事务，datetime('now') 相同到秒），
     //   于是 ORDER BY created_at DESC 在它们之间没有任何序，SQLite 每次执行可以给出不同顺序，
     //   翻页时同一行可能在两页都出现、也有行一次都不出现。必须补 `id DESC` 做唯一兜底。
     const orderBy = sortExpr
-      ? `${sortExpr} IS NULL, ${sortExpr} ${sortDir}, id DESC`
+      ? `${sortNullExpr} IS NULL, ${sortNullExpr} ${sortDir}, id DESC`
       : 'created_at DESC, id DESC'
 
     // 无page参数 = 全量返回（兼容地图等）
@@ -290,11 +325,14 @@ router.post('/', authenticate, (req, res) => {
       city || '', district || '', trade_area || '', address || '',
       rank_info || '',
       comments !== undefined ? parseInt(comments) || 0 : 0,
-      comments_202606 !== undefined && comments_202606 !== '' ? parseInt(comments_202606) : null,
-      comments_202512 !== undefined && comments_202512 !== '' ? parseInt(comments_202512) : null,
-      comments_202506 !== undefined && comments_202506 !== '' ? parseInt(comments_202506) : null,
+      // 🔴 v1.13.481：前端「留空 = 无数据」传的是 **null**（el-input-number value-on-clear），
+      //   只判 `!== ''` 会让 parseFloat(null) 得到 NaN 再绑给 sql.js。
+      //   numOrNull 把 undefined / null / '' 一律折成 null。
+      numOrNull(comments_202606),
+      numOrNull(comments_202512),
+      numOrNull(comments_202506),
       open_time || '',
-      area_wan !== undefined && area_wan !== '' ? parseFloat(area_wan) : null,
+      numOrNull(area_wan),
       floor || '',
       stars !== undefined ? parseFloat(stars) || 0 : 0,
       latitude, longitude, status || '正常', icon_color || '#67c23a'

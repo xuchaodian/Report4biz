@@ -189,7 +189,7 @@
     </div>
 
     <!-- 添加/编辑对话框 -->
-    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑购物中心' : '添加购物中心'" width="620px">
+    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑购物中心' : '添加购物中心'" width="680px">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="80px">
         <el-row :gutter="20">
           <el-col :span="12">
@@ -235,6 +235,20 @@
         <el-form-item label="地址" prop="address">
           <el-input v-model="form.address" placeholder="详细地址" />
         </el-form-item>
+        <!-- v1.13.481：商圈 + 楼层。商圈是 19,958 行里填充率 100% 的筛选维度（下拉前 300），
+             这里不设下拉：全站 8,410 个取值，输入比选更快；填错只会影响这一条的筛选归属。 -->
+        <el-row :gutter="20">
+          <el-col :span="12">
+            <el-form-item label="商圈" prop="trade_area">
+              <el-input v-model="form.trade_area" placeholder="如: 青年路（留空=暂无）" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="楼层" prop="floor">
+              <el-input v-model="form.floor" placeholder="如: -1层至5层（留空=暂无）" />
+            </el-form-item>
+          </el-col>
+        </el-row>
         <el-row :gutter="20">
           <el-col :span="12">
             <el-form-item label="纬度" prop="latitude">
@@ -260,8 +274,48 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <!-- v1.13.481：开业时间 / 商业面积（万㎡）。⛔ 面积单位不是 ㎡：
+             江南环球港 38、长沙 IFS 24.6 已用官方口径交叉验证，填 380000 会变成 38 万×万㎡。 -->
+        <el-row :gutter="20">
+          <el-col :span="12">
+            <el-form-item label="开业" prop="open_time">
+              <el-date-picker v-model="form.open_time" type="date" value-format="YYYY-MM-DD"
+                placeholder="留空 = 暂无" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="面积" prop="area_wan">
+              <el-input-number v-model="form.area_wan" :precision="2" :min="0" :controls="false"
+                :value-on-clear="null" placeholder="单位: 万㎡" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+        </el-row>
         <el-form-item label="榜单" prop="rank_info">
           <el-input v-model="form.rank_info" type="textarea" :rows="2" placeholder="如: 大众点评必吃榜、米其林推荐等" />
+        </el-form-item>
+        <!-- v1.13.481：三期历史评论（评论活跃度趋势）。缺值走 null ⇒ 详情抽屉/列表显示「-」，
+             ⛔ 不要折成 0，否则「无数据」会被读成「评论为零」。
+             🔴 布局用**一个 form-item 包三格 + 每格上方小标题**：3 个独立 el-form-item（span=8）时，
+             标签列宽仍取全表单的 80px，左缘会比其它字段多缩进一个 gutter（截图实测错位），
+             与「表单标签统一右对齐」的版式冲突。三格各自 aria-label 保证可访问名。 -->
+        <el-form-item label="历史评论">
+          <div class="sc-trend-row">
+            <div class="sc-trend-cell">
+              <span class="sc-trend-cap">2026-06</span>
+              <el-input-number v-model="form.comments_202606" :precision="0" :min="0" :controls="false"
+                :value-on-clear="null" placeholder="--" aria-label="2026年6月评论数" style="width: 100%" />
+            </div>
+            <div class="sc-trend-cell">
+              <span class="sc-trend-cap">2025-12</span>
+              <el-input-number v-model="form.comments_202512" :precision="0" :min="0" :controls="false"
+                :value-on-clear="null" placeholder="--" aria-label="2025年12月评论数" style="width: 100%" />
+            </div>
+            <div class="sc-trend-cell">
+              <span class="sc-trend-cap">2025-06</span>
+              <el-input-number v-model="form.comments_202506" :precision="0" :min="0" :controls="false"
+                :value-on-clear="null" placeholder="--" aria-label="2025年6月评论数" style="width: 100%" />
+            </div>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -653,8 +707,11 @@ const syncFiltersToStore = () => {
     filterCommentsMin: filterCommentsMin.value
   })
   // 同步筛选结果到 visibleIds，用于地图图层联动
+  // 🔴 v1.13.481：筛出 0 条时必须传**空数组**，不能传 null —— MapView 侧语义是
+  //   「null = 未筛选（显示全部）、[] = 0 条」，传 null 会让「筛不到任何商场」变成
+  //   「地图上 19,958 个点全亮」，与表格的 0 条完全矛盾。
   const filteredIds = filteredList.value.map(item => item.id)
-  store.setVisibleIds(filteredIds.length > 0 ? filteredIds : null)
+  store.setVisibleIds(filteredIds)
 }
 
 /** 近 6 月评论增量：两期任一为空都算「无趋势数据」⇒ null（⛔ 不要回落成 0，那会读成「停滞」） */
@@ -688,10 +745,15 @@ const tableRef = ref(null)
 const selectedRows = ref([])
 
 const formRef = ref(null)
+// v1.13.481：补齐 202612 期 7 个新字段 —— 479 只做了「导入 + 列表 + 详情」，
+// 编辑弹窗还是老 12 列，管理员改不了商圈/开业/面积/楼层/三期评论。
+// ⚠️ 三期评论与面积缺值是 **null 而不是 0**（0 会被读成「评论为零 / 面积为零」）。
 const form = reactive({
   store_code: '', name: '', store_category: '', status: '正常',
-  city: '', district: '', address: '',
+  city: '', district: '', trade_area: '', address: '',
   stars: 0, comments: 0, rank_info: '',
+  open_time: '', area_wan: null, floor: '',
+  comments_202606: null, comments_202512: null, comments_202506: null,
   latitude: 39.9042, longitude: 116.4074
 })
 
@@ -798,8 +860,10 @@ const showAddDialog = () => {
   editingId.value = null
   Object.assign(form, {
     store_code: '', name: '', store_category: '', status: '正常',
-    city: '', district: '', address: '',
+    city: '', district: '', trade_area: '', address: '',
     stars: 0, comments: 0, rank_info: '',
+    open_time: '', area_wan: null, floor: '',
+    comments_202606: null, comments_202512: null, comments_202506: null,
     latitude: 39.9042, longitude: 116.4074
   })
   dialogVisible.value = true
@@ -808,14 +872,23 @@ const showAddDialog = () => {
 const handleEdit = (row) => {
   isEdit.value = true
   editingId.value = row.id
+  // ⚠️ v1.13.481：7 个新字段逐个显式给值。用 `row.x || ''` 会把 0 和 null 混为一谈
+  //   （面积 0 与「无数据」不同），所以数值列走 ?? null。
   Object.assign(form, {
     store_code: row.store_code || '', name: row.name,
     store_category: row.store_category || '',
     status: row.status || '正常',
     city: row.city || '', district: row.district || '',
+    trade_area: row.trade_area || '',
     address: row.address || '',
     stars: row.stars || 0, comments: row.comments || 0,
     rank_info: row.rank_info || '',
+    open_time: row.open_time || '',
+    area_wan: row.area_wan ?? null,
+    floor: row.floor || '',
+    comments_202606: row.comments_202606 ?? null,
+    comments_202512: row.comments_202512 ?? null,
+    comments_202506: row.comments_202506 ?? null,
     latitude: row.latitude, longitude: row.longitude
   })
   dialogVisible.value = true
@@ -835,6 +908,12 @@ const handleSave = async () => {
     if (result.success !== false) {
       ElMessage.success(isEdit.value ? '更新成功' : '添加成功')
       dialogVisible.value = false
+      // 🔴 v1.13.481：480 起表格走**服务端分页**（scTableData），store.updateShoppingCenter
+      //   只改 store 里那份 light 数组 ⇒ 表格不刷新就看不到刚改的值。新增的行按
+      //   created_at DESC 落在第 1 页，所以新增后回第 1 页。
+      if (!isEdit.value) currentPage.value = 1
+      await loadShoppingCenterTable()
+      store.fetchShoppingCenters(true)  // 地图打点用的是 store 里的 light 数据，也要同步
     } else {
       ElMessage.error(result.message)
     }
@@ -1759,5 +1838,25 @@ onUnmounted(() => {
     color: var(--text-secondary);
   }
   .el-button { margin-left: auto; }
+}
+
+/* v1.13.481：编辑弹窗「历史评论」三格 —— 每格上方小标题，三格等宽。
+   ⚠️ 不要改成 3 个 el-form-item(span=8)：那个写法下标签列仍占 80px 且首列多一个 gutter 缩进，
+      标签左缘与其它字段对不齐（v1.13.481 首版截图实测）。 */
+.sc-trend-row {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+}
+.sc-trend-cell {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.sc-trend-cap {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
 }
 </style>
