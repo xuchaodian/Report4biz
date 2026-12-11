@@ -4920,6 +4920,28 @@ const transformCoords = (coords) => {
   }
 }
 
+// 🔴🔴 v1.13.478：calculate-population 的失败原因翻译。必须看 body.code，⛔ 不能只看状态码 ——
+//   同一个 429 在本系统里既可能是 calc_busy（人口计算互斥锁），也可能是 rate（限流 10 分钟）；
+//   503 是解析前 RSS 自检（server_memory_pressure）；只有 AbortError 才是真的「超时」。
+//   ⛔ 不要再把提示写死成「多为超时」：用户会往网络、半径、数据量方向排查，全部跑偏。
+//   （缺陷报告 §7.5：429 / 503 / 403 / 400 四类来源，见 shapefiles.js 1284-1300）
+const calcFailureCause = (status, code) => {
+  switch (code) {
+    case 'calc_busy': return '计算排队冲突（同一份人口数据正在计算，请稍等再试）'
+    case 'server_memory_pressure': return '服务器内存紧张，请稍后再试'
+    case 'admin_only': return '高精度人口数据仅管理员可用'
+    case 'shapefile_required': return '高精度人口数据缺少数据文件标识'
+    case 'rate': return '操作过于频繁，请稍后再试'
+    default: break
+  }
+  if (status === 429) return '请求过于频繁，请稍后再试'
+  if (status === 503) return '服务器繁忙，请稍后再试'
+  if (status === 401 || status === 403) return '登录状态失效或无权访问该数据'
+  if (status === 400) return '请求参数不合法'
+  if (status >= 500) return '服务端错误'
+  return `请求失败（HTTP ${status}）`
+}
+
 // 分析人口分布 - 调用后端API（统一使用按面积比例计算）
 const analyzePopulationDistribution = async (opts = {}) => {
   console.log('analyzePopulationDistribution开始执行')
@@ -5190,8 +5212,12 @@ const analyzePopulationDistribution = async (opts = {}) => {
         console.log(`半径${r}m API响应时间: ${apiTime}ms, 状态: ${response.status}`)
 
         if (!response.ok) {
-          console.warn(`半径${r}m API调用失败: ${response.status} ${response.statusText}`)
-          return { radius: r, success: false }
+          // 🔴 v1.13.478：必须读 body 拿 code。原来这里只 console.warn 状态码就 return，
+          //   业务层拿不到任何失败原因，于是把所有失败都写死成「多为超时」（缺陷报告 §3.3）。
+          const body = await response.json().catch(() => null)
+          const cause = calcFailureCause(response.status, body?.code)
+          console.warn(`半径${r}m API调用失败: ${response.status} ${response.statusText} code=${body?.code || '-'} ⇒ ${cause}`)
+          return { radius: r, success: false, status: response.status, code: body?.code || '', cause }
         }
 
         const apiResult = await response.json()
@@ -5209,7 +5235,13 @@ const analyzePopulationDistribution = async (opts = {}) => {
         } else {
           console.error(`半径${r}m API调用异常:`, error)
         }
-        return { radius: r, success: false, error: error.message }
+        return {
+          radius: r,
+          success: false,
+          error: error.message,
+          // v1.13.478：只有 AbortError 才是真的超时（AbortController 到点），其余是网络/解析异常
+          cause: error.name === 'AbortError' ? '计算超时' : '网络或请求异常',
+        }
       }
     }
     
@@ -5225,6 +5257,8 @@ const analyzePopulationDistribution = async (opts = {}) => {
     //   （慢城市 4s/档 ≈ 12s），仍在单档 15s 与全局 30s 两道阈值内。
     // ⛔ 不要再拆回 Promise.all —— 要并发只能等后端支持「一次请求多档」（缺陷报告 §7.3 方案 C）。
     // v1.13.308：这里用 bandsToCalc（手调时只有被拖的那一档），不是 allRadiiMeters
+    // v1.13.478：该档失败原因（米数 ⇒ cause），供下面提示与图表 tooltip 共用
+    const bandFailReasons = {}
     const apiResults = []
     for (const r of bandsToCalc) {
       checkTimeout()
@@ -5237,8 +5271,15 @@ const analyzePopulationDistribution = async (opts = {}) => {
     //   ⛔ 宁可显示「失败」，也不能把失败画成 0。
     const failedBands = bandsToCalc.filter(m => !apiResults.some(x => x.radius === m && x.success))
     const failedBandsText = failedBands.map(b => bandLabel(b)).join('、')
+    // 🔴 v1.13.478：原因按 code 分类（缺陷报告 §7.5），⛔ 不再一律写「多为超时」；
+    //   同时记进 bandFailReasons，图表里两处「失败」单元格的 tooltip 直接引用。
+    failedBands.forEach(b => {
+      const hit = apiResults.find(x => x.radius === b && !x.success)
+      bandFailReasons[b] = hit?.cause || '未知原因'
+    })
     if (failedBands.length) {
-      ElMessage.warning(`${failedBandsText} 计算失败（多为超时），该档留空，可重试或减少档位`)
+      const causeText = [...new Set(failedBands.map(b => bandFailReasons[b]))].join('；')
+      ElMessage.warning(`${failedBandsText} 计算失败：${causeText}。该档显示「失败」不写 0，可重试该档`)
     }
     
     // 处理API结果
@@ -6005,7 +6046,7 @@ const analyzePopulationDistribution = async (opts = {}) => {
       const data = radiusResults[r]
       // 🔴 v1.13.306：该档没结果＝那一次调用失败了 ⇒ 写「失败」，⛔ 不写 0
       if (!data) {
-        statsHtml += `<td style="padding:4px 6px;text-align:right;border:1px solid #dcdfe6;color:#f56c6c;" title="该档计算失败，多为超时">失败</td>`
+        statsHtml += `<td style="padding:4px 6px;text-align:right;border:1px solid #dcdfe6;color:#f56c6c;" title="${bandFailReasons[r] || '该档计算失败'}">失败</td>`
         return
       }
       // 优先使用API返回的总计，回退到前端计算的总计
@@ -6024,7 +6065,7 @@ const analyzePopulationDistribution = async (opts = {}) => {
       sortedRadii.forEach(r => {
         const data = radiusResults[r]
         if (!data) {
-          statsHtml += `<td style="padding:4px 6px;text-align:right;border:1px solid #dcdfe6;color:#f56c6c;">失败</td>`
+          statsHtml += `<td style="padding:4px 6px;text-align:right;border:1px solid #dcdfe6;color:#f56c6c;" title="${bandFailReasons[r] || '该档计算失败'}">失败</td>`
           return
         }
         // 优先使用API返回的字段值，回退到前端计算的字段值
@@ -11973,8 +12014,12 @@ const startPopulationCompare = async () => {
 
     const radiusMeters = compareRadius.value * 1000
 
-    // 并行处理各门店
-    const storePromises = storesToCompare
+    // 🔴🔴 v1.13.478：⛔ 这里原来是 storePromises + Promise.all 并行 —— 同城多门店共用
+    //   `id:<shapefileId>` 一把锁（shapefiles.js:1284），除第一家外基本全 429；而 Promise.all
+    //   没有 catch，任一 reject 就让整张对比表根本生成不出来（缺陷报告 §6）。
+    //   改串行：每家的锁窗口互不重叠，失败只跳过该家并在末尾提示，不再整表崩。
+    //   ⚠️ N 家门店的总耗时变成 N × 单档（上海 60~200ms，慢城市 ~4s），5 家最坏约 20s。
+    const storeList = storesToCompare
       .filter(store => {
         if (!store.latitude || !store.longitude) {
           ElMessage.warning(`门店 "${store.name}" 缺少坐标信息`)
@@ -11982,7 +12027,7 @@ const startPopulationCompare = async () => {
         }
         return true
       })
-      .map(async (store) => {
+    const computeOne = async (store) => {
         const lat = store.latitude
         const lng = store.longitude
 
@@ -12036,9 +12081,23 @@ const startPopulationCompare = async () => {
           statField,
           allFields: result.allFields
         }
-      })
+    }
 
-    const allResults = (await Promise.all(storePromises)).filter(r => r !== null)
+    // v1.13.478：串行 await，单家失败只跳过（不再整体 reject）
+    const allResults = []
+    const failedStores = []
+    for (const store of storeList) {
+      try {
+        const r = await computeOne(store)
+        if (r) allResults.push(r)
+      } catch (e) {
+        console.warn(`门店 "${store.name}" 人口计算失败，已跳过：`, e?.message)
+        failedStores.push(store.name)
+      }
+    }
+    if (failedStores.length) {
+      ElMessage.warning(`${failedStores.length} 家门店人口计算失败已跳过：${failedStores.join('、')}；可稍后重试`)
+    }
 
     if (allResults.length < 2) {
       ElMessage.warning('有效门店数量不足，请检查门店坐标')
