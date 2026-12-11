@@ -68,44 +68,33 @@ describe('高精人口分布（population_hd）：内存护栏与入口可见性
     ).toMatch(/ALLOWED_CATEGORIES\s*=\s*new Set\(\[[^\]]*'population_hd'[^\]]*\]\)/)
   })
 
-  it('② 串行分支必须覆盖 hd 与可达范围；常规（半径圆）分支保持并行', () => {
-    // v1.13.307：串行条件从 `isHd` 扩到 `isHd || isReach` ——
-    //   hd 是「95MB × 并发 = OOM」，可达是「每档扫 26 个城市文件、并发抢 CPU 撞超时」，
-    //   两者都必须逐档 await。⛔ 不要为了让正则好写而拆成两个分支（重复的 await 循环）。
+  it('② 三种模式统一串行；⛔ 档位并发已彻底删除（v1.13.477 收敛）', () => {
+    // 演进轨迹（⛔ 不要退回去）：
+    //   v1.13.307：`if (isHd || isReach) 串行` + `else Promise.all` —— 只护住了 hd/可达，
+    //             普通半径圆仍并发，3 档必有一档被后端 cat:population 的全局锁挡成 429。
+    //   v1.13.477：合并成一个 for 循环，三种模式全串行。实测 youshi 账号 1/3/5km
+    //             3 个请求全 200、0 个 429（对照旧版同一秒内 3 个 429）。
     expect(
       mapSrc,
-      '串行分支的条件里丢了 isReach —— 可达范围会退回 Promise.all，最大档会被 15s 超时掐成 0'
-    ).toMatch(/if\s*\(\s*isHd\s*\|\|\s*isReach\s*\)/)
+      '逐档 await 的串行循环不见了 —— 这是消除 429 撞锁的唯一手段'
+    ).toMatch(/for\s*\(const r of bandsToCalc\)\s*\{\s*checkTimeout\(\)/)
 
-    const m = mapSrc.match(
-      /if\s*\(\s*isHd\s*\|\|\s*isReach\s*\)\s*\{([\s\S]*?)\}\s*else\s*\{([\s\S]*?)\}\s*console\.log\('所有API调用完成/
-    )
     expect(
-      m,
-      '未找到 `if (isHd || isReach) { ... } else { ... }` 执行分支 —— 结构被改写了，本守卫已失锚，请同步更新'
-    ).toBeTruthy()
+      mapSrc,
+      '⛔ 不允许再对 bandsToCalc 用 Promise.all —— 后端一把锁，并发必撞'
+    ).not.toMatch(/Promise\.all\(\s*bandsToCalc/)
 
-    const [, hdBranch, normalBranch] = m
     expect(
-      hdBranch,
-      '串行分支出现了 Promise.all —— 95MB × 并发会直接 OOM，必须逐半径串行 await'
-    ).not.toContain('Promise.all')
-    // v1.13.308：循环体改成 bandsToCalc（手调顶点时只重算被拖的那一档，其余复用上一轮结果），
-    // 但「串行、不许 Promise.all」这条不变式没变 —— 所以这里认 bandsToCalc，
-    // 且额外断言它确实是从 allRadiiMeters 派生出来的，⛔ 不能凭空变成一个常量数组。
-    expect(
-      hdBranch,
-      '串行分支应逐个档位 await（v1.13.308 起变量名是 bandsToCalc）'
-    ).toMatch(/for\s*\(const r of bandsToCalc\)/)
+      mapSrc,
+      '⛔ apiPromises 变量应彻底消失（它是并发分支的遗骸，存在即说明有人把分支加回来了）'
+    ).not.toContain('apiPromises')
+
+    // v1.13.308：循环体用 bandsToCalc（手调时只重算被拖的那一档），
+    // 且必须由 allRadiiMeters 派生，⛔ 不能凭空变成常量数组
     expect(
       mapSrc,
       'bandsToCalc 必须由 allRadiiMeters 派生 —— 否则档位列表与弹窗/表格不一致'
     ).toMatch(/const bandsToCalc = reuseBands \|\| allRadiiMeters/)
-    expect(hdBranch, '串行分支每个半径前应做超时自检').toContain('checkTimeout()')
-
-    // 反向对照：常规（1km 网格，多文件但体积小）必须**仍然并行**，
-    // 否则说明切片锚点写错（例如把两个分支都吞了），守卫在骗人。
-    expect(normalBranch, '常规分支不应被本批改动（应仍为并行）').toContain('Promise.all')
   })
 
   it('③ hd 模式必须传 shapefileId（后端护栏①依赖它锁定单文件）', () => {

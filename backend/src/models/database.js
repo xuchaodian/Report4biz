@@ -964,6 +964,7 @@ export async function initDatabase() {
   }
 
   // 创建购物中心表
+  // v1.13.479：新增 7 列（202612 期数据）。存量库靠下方 ALTER 循环补齐，新建库直接带列。
   db.run(`
     CREATE TABLE IF NOT EXISTS shopping_centers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -973,9 +974,16 @@ export async function initDatabase() {
       store_category TEXT,
       city TEXT,
       district TEXT,
+      trade_area TEXT,
       address TEXT,
       rank_info TEXT,
       comments INTEGER DEFAULT 0,
+      comments_202606 INTEGER,
+      comments_202512 INTEGER,
+      comments_202506 INTEGER,
+      open_time TEXT,
+      area_wan REAL,
+      floor TEXT,
       stars REAL DEFAULT 0,
       latitude REAL NOT NULL,
       longitude REAL NOT NULL,
@@ -986,6 +994,22 @@ export async function initDatabase() {
       FOREIGN KEY (user_id) REFERENCES users(id)
     )
   `)
+
+  // v1.13.479：存量库补列（幂等，列已存在则忽略）—— 与 brand_stores.store_category 同套路
+  // 🔴 新列必须在上面 CREATE TABLE 里也写一份，否则新建库要等 ALTER 才有，且顺序与英文列不一致
+  for (const [col, type] of [
+    ['trade_area', 'TEXT'],
+    ['comments_202606', 'INTEGER'],
+    ['comments_202512', 'INTEGER'],
+    ['comments_202506', 'INTEGER'],
+    ['open_time', 'TEXT'],
+    ['area_wan', 'REAL'],
+    ['floor', 'TEXT'],
+  ]) {
+    try {
+      db.run(`ALTER TABLE shopping_centers ADD COLUMN ${col} ${type}`)
+    } catch (e) { /* 列已存在，忽略 */ }
+  }
 
   // 创建购物中心索引
   try {
