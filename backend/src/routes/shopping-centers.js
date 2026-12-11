@@ -130,7 +130,11 @@ function insertCenter(db, userId, v, status, iconColor) {
 // 获取所有购物中心
 // 支持分页: ?page=1&pageSize=20&keyword=&city=&district=&category=&tradeArea=
 // 无page参数时返回全量（兼容地图）
-// ?fields=light → 只返回地图/列表必需的 9 列（v1.13.479：19,958 行全量 7.2MB，轻量 3.5MB）
+// ?fields=light → 只返回地图/列表用得到的 12 列（v1.13.480：全量 9.17MB，轻量 4.84MB）
+//   ⚠️ 为什么留着 address/store_code/trade_area：前端 `filteredList`（表格筛选 → 地图 visibleIds
+//   联动）的判据与后端 `WHERE` 完全等价（keyword 走 name/address/store_code 三者 LIKE，
+//   商圈走 trade_area 等值）。少一列就会「表格筛出 20 条、地图还亮 300 个点」，
+//   比多传几百 KB 更糟。
 router.get('/', authenticate, (req, res) => {
   try {
     const db = getDb()
@@ -155,14 +159,35 @@ router.get('/', authenticate, (req, res) => {
     if (starsMin > 0) { where += ' AND (stars IS NOT NULL AND stars >= ?)'; params.push(starsMin) }
     if (commentsMin > 0) { where += ' AND (comments IS NOT NULL AND comments >= ?)'; params.push(commentsMin) }
 
-    // v1.13.479：地图侧只认坐标+名称+分类，多余 10 列纯浪费带宽
+    // v1.13.479：地图侧只认坐标+名称+分类，多余列纯浪费带宽（480 扩到 12 列，见函数头注释）
     const selectCols = light
-      ? 'id, name, store_category, city, district, latitude, longitude, stars, comments'
+      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments'
       : '*'
+
+    // v1.13.480：排序白名单。⛔ 绝不把 req.query.sortBy 直接拼进 SQL（注入面）。
+    //   growth = 近 6 月评论增量（当期 − 2026-06 期）；空值用 `expr IS NULL` 抬到最后 ——
+    //   SQLite 没有 NULLS LAST，靠 `IS NULL` 得到 0/1 再升序即可，两种方向都对。
+    const SORTABLE = {
+      comments: 'comments',
+      comments_202606: 'comments_202606',
+      stars: 'stars',
+      open_time: 'open_time',
+      area_wan: 'area_wan',
+      growth: '(comments - comments_202606)',
+    }
+    const sortExpr = SORTABLE[req.query.sortBy] || null
+    const sortDir = req.query.sortOrder === 'asc' ? 'ASC' : 'DESC'
+    // 🔴🔴 v1.13.480：`created_at DESC` 只有这一级是**不稳定**的 ——
+    //   替换式导入会让 19,958 行在同一秒里插入（同一事务，datetime('now') 相同到秒），
+    //   于是 ORDER BY created_at DESC 在它们之间没有任何序，SQLite 每次执行可以给出不同顺序，
+    //   翻页时同一行可能在两页都出现、也有行一次都不出现。必须补 `id DESC` 做唯一兜底。
+    const orderBy = sortExpr
+      ? `${sortExpr} IS NULL, ${sortExpr} ${sortDir}, id DESC`
+      : 'created_at DESC, id DESC'
 
     // 无page参数 = 全量返回（兼容地图等）
     if (isNaN(page)) {
-      const shoppingCenters = db.prepare(`SELECT ${selectCols} FROM shopping_centers ${where} ORDER BY created_at DESC`).all(...params)
+      const shoppingCenters = db.prepare(`SELECT ${selectCols} FROM shopping_centers ${where} ORDER BY ${orderBy}`).all(...params)
       return res.json({ shoppingCenters })
     }
 
@@ -170,11 +195,14 @@ router.get('/', authenticate, (req, res) => {
     const countRow = db.prepare(`SELECT COUNT(*) as total FROM shopping_centers ${where}`).get(...params)
     const total = countRow.total
     const offset = (page - 1) * pageSize
-    const data = db.prepare(`SELECT ${selectCols} FROM shopping_centers ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...params, pageSize, offset)
+    const data = db.prepare(`SELECT ${selectCols} FROM shopping_centers ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).all(...params, pageSize, offset)
 
     // 筛选选项
     const allCity = db.prepare(`SELECT DISTINCT city FROM shopping_centers WHERE city != '' ORDER BY city`).all().map(r => r.city)
-    const allDistrict = db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' ORDER BY district`).all().map(r => r.district)
+    // v1.13.480：区县按当前城市收窄 —— 359 城下全站 DISTINCT district 有 2,000+ 个，下拉没法用
+    const allDistrict = city
+      ? db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' AND city = ? ORDER BY district`).all(city).map(r => r.district)
+      : db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' ORDER BY district`).all().map(r => r.district)
     const allCategory = db.prepare(`SELECT DISTINCT store_category FROM shopping_centers WHERE store_category != '' ORDER BY store_category`).all().map(r => r.store_category)
     // 🔴 v1.13.479：trade_area 有 8,000+ 个唯一值 ⇒ ⛔ 全量返回会把下拉撑爆。
     //   取「当前城市下」或「全站」出现频次最高的 300 个；带 city 时不限 300 但受城市约束已很小。
@@ -182,7 +210,7 @@ router.get('/', authenticate, (req, res) => {
       ? db.prepare(`SELECT trade_area, COUNT(*) c FROM shopping_centers WHERE trade_area != '' AND city = ? GROUP BY trade_area ORDER BY c DESC, trade_area`).all(city).map(r => r.trade_area)
       : db.prepare(`SELECT trade_area, COUNT(*) c FROM shopping_centers WHERE trade_area != '' GROUP BY trade_area ORDER BY c DESC, trade_area LIMIT 300`).all().map(r => r.trade_area)
 
-    res.json({ success: true, data, total, page, pageSize, filterOptions: { city: allCity, district: allDistrict, category: allCategory, tradeArea: allTradeArea } })
+    res.json({ success: true, data, total, page, pageSize, sortBy: sortExpr ? req.query.sortBy : '', sortOrder: sortExpr ? sortDir.toLowerCase() : '', filterOptions: { city: allCity, district: allDistrict, category: allCategory, tradeArea: allTradeArea } })
   } catch (error) {
     console.error('获取购物中心列表错误:', error)
     res.status(500).json({ message: '获取数据失败' })
@@ -200,7 +228,7 @@ router.get('/export', authenticate, (req, res) => {
     }
 
     const db = getDb()
-    const shoppingCenters = db.prepare('SELECT * FROM shopping_centers ORDER BY created_at DESC').all()
+    const shoppingCenters = db.prepare('SELECT * FROM shopping_centers ORDER BY created_at DESC, id DESC').all()
 
     res.json({ success: true, data: shoppingCenters })
   } catch (error) {

@@ -220,13 +220,19 @@ describe('F. 旧格式兼容', () => {
 })
 
 describe('G. 读取端', () => {
-  it('G1 fields=light 只返回 9 列', async () => {
+  it('G1 fields=light 只返回 12 列（v1.13.480：补 address/store_code/trade_area 保地图筛选一致）', async () => {
     reset()
     await upload('/api/shopping-centers/import-replace', csvBody([rowA, rowB]), adminToken)
     const r = await get('/api/shopping-centers?fields=light')
     expect(r.status).toBe(200)
     const keys = Object.keys(r.body.shoppingCenters[0]).sort()
-    expect(keys).toEqual(['city', 'comments', 'district', 'id', 'latitude', 'longitude', 'name', 'stars', 'store_category'].sort())
+    expect(keys).toEqual([
+      'address', 'city', 'comments', 'district', 'id', 'latitude',
+      'longitude', 'name', 'stars', 'store_category', 'store_code', 'trade_area',
+    ].sort())
+    // ⛔ 不能带重型列（area_wan/floor/rank_info/三期评论…）：地图侧用不上，多传就是白扛流量
+    expect(keys).not.toContain('area_wan')
+    expect(keys).not.toContain('rank_info')
   })
 
   it('G2 tradeArea 可筛选', async () => {
@@ -245,6 +251,85 @@ describe('G. 读取端', () => {
     expect(Array.isArray(r.body.filterOptions.tradeArea)).toBe(true)
     expect(r.body.filterOptions.tradeArea.length).toBeLessThanOrEqual(300)
     expect(r.body.filterOptions.tradeArea).toContain('陆家嘴')
+  })
+})
+
+describe('G2. 排序与分页稳定性（v1.13.480）', () => {
+  // 🔴 这一组存在的唯一原因：替换式导入把 19,958 行在同一秒写进库（同一事务 + datetime('now')），
+  //    `ORDER BY created_at DESC` 在这些行之间不构成全序 —— SQLite 每次执行可以给出不同顺序，
+  //    翻页时同一行可能出现在两页、也有行一次都不出现。必须靠 `id DESC` 兜底。
+  const mkRow = (code, name, city, district, comments, c6, tarea) =>
+    [code, name, '购物中心', city, district, tarea || '', '某路', '4.0',
+      String(comments), String(c6), '', '', '', '', '', '', '31.23', '121.47'].join(',')
+
+  it('G4 sortBy=comments 降序，sortOrder 非法值按 DESC', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([
+      mkRow('s1', '小店', '上海市', 'A区', 10, 8),
+      mkRow('s2', '大店', '上海市', 'A区', 900, 800),
+      mkRow('s3', '中店', '上海市', 'A区', 100, 90),
+    ]), adminToken)
+    const r = await get('/api/shopping-centers?page=1&pageSize=20&sortBy=comments&sortOrder=hack')
+    expect(r.status).toBe(200)
+    expect(r.body.data.map(x => x.comments)).toEqual([900, 100, 10])
+  })
+
+  it('G5 sortBy=growth 时无趋势数据的行排最后（两种方向都是）', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([
+      mkRow('s1', '无趋势', '上海市', 'A区', 500, ''),   // 当期有、去年同期无 ⇒ growth NULL
+      mkRow('s2', '涨得多', '上海市', 'A区', 900, 100),  // growth 800
+      mkRow('s3', '涨得少', '上海市', 'A区', 300, 250),  // growth 50
+    ]), adminToken)
+    for (const dir of ['desc', 'asc']) {
+      const r = await get(`/api/shopping-centers?page=1&pageSize=20&sortBy=growth&sortOrder=${dir}`)
+      expect(r.status).toBe(200)
+      // 空 growth 恒在末位，⛔ 不能因为方向变了就跑到第一屏
+      expect(r.body.data[r.body.data.length - 1].name).toBe('无趋势')
+    }
+    const desc = await get('/api/shopping-centers?page=1&pageSize=20&sortBy=growth&sortOrder=desc')
+    expect(desc.body.data[0].name).toBe('涨得多')
+  })
+
+  it('G6 非法 sortBy 不拼进 SQL：表还在、返回 200 且不报错', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([mkRow('s1', '甲', '上海市', 'A区', 10, 9)]), adminToken)
+    const r = await get('/api/shopping-centers?page=1&pageSize=20&sortBy=' + encodeURIComponent('id; DROP TABLE shopping_centers--'))
+    expect(r.status).toBe(200)
+    expect(r.body.total).toBe(1)
+    const cols = db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='shopping_centers'")
+    expect(cols[0].values.length).toBe(1)
+  })
+
+  it('G7 同秒导入 40 行，翻 4 页无重复无遗漏（created_at 相同 ⇒ 必须靠 id 兜底）', async () => {
+    reset()
+    const rows = []
+    for (let i = 0; i < 40; i += 1) rows.push(mkRow(`p${i}`, `批量商场${i}`, '上海市', 'A区', i, i))
+    await upload('/api/shopping-centers/import-replace', csvBody(rows), adminToken)
+    // 前置：确实落在同一秒（否则这条用例测不到问题本身）
+    const stamps = db.prepare('SELECT COUNT(DISTINCT created_at) c FROM shopping_centers').get()
+    expect(stamps.c).toBe(1)
+
+    const ids = []
+    for (let p = 1; p <= 4; p += 1) {
+      const r = await get(`/api/shopping-centers?page=${p}&pageSize=10`)
+      expect(r.status).toBe(200)
+      ids.push(...r.body.data.map(x => x.id))
+    }
+    expect(ids.length).toBe(40)
+    expect(new Set(ids).size).toBe(40)
+  })
+
+  it('G8 filterOptions.district 随 city 收窄', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([
+      mkRow('s1', '沪A', '上海市', '浦东新区', 10, 9),
+      mkRow('s2', '穗A', '广州市', '天河区', 10, 9),
+    ]), adminToken)
+    const all = await get('/api/shopping-centers?page=1&pageSize=20')
+    expect(all.body.filterOptions.district).toEqual(expect.arrayContaining(['浦东新区', '天河区']))
+    const sh = await get('/api/shopping-centers?page=1&pageSize=20&city=' + encodeURIComponent('上海市'))
+    expect(sh.body.filterOptions.district).toEqual(['浦东新区'])
   })
 })
 

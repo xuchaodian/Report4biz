@@ -52,6 +52,12 @@
         <el-option v-for="d in districtList" :key="d" :label="d" :value="d" />
       </el-select>
 
+      <!-- v1.13.480：商圈下拉的选项来自服务端 filterOptions.tradeArea（全站取前 300、带城市时按城市收窄），
+           ⛔ 不要改成从 store 全量 de-dup —— 8,410 个唯一值会把这个下拉卡死 -->
+      <el-select v-model="filterTradeArea" placeholder="按商圈" aria-label="按商圈筛选" style="width: 120px" clearable filterable @change="handleSearch">
+        <el-option v-for="t in tradeAreaOptions" :key="t" :label="t" :value="t" />
+      </el-select>
+
       <el-select v-model="filterCategory" placeholder="按分类" aria-label="按分类筛选" style="width: 140px" clearable @change="handleSearch">
         <el-option v-for="c in categoryList" :key="c" :label="c" :value="c" />
       </el-select>
@@ -99,27 +105,60 @@
         row-key="id"
         style="width: 100%"
         @selection-change="handleSelectionChange"
+        @sort-change="handleSortChange"
       >
         <el-table-column v-if="userStore.isAdmin" type="selection" width="45" reserve-selection />
         <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="store_category" label="分类" width="110" />
-        <el-table-column prop="city" label="城市" width="90" />
-        <el-table-column prop="district" label="区县" width="90" />
-        <el-table-column prop="address" label="地址" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="stars" label="星级" width="80" align="center">
+        <el-table-column prop="store_category" label="分类" width="100" />
+        <el-table-column prop="city" label="城市" width="88" />
+        <el-table-column prop="district" label="区县" width="88" />
+        <!-- v1.13.480：商圈（trade_area）是本期新增的筛选维度，19,958 行里 100% 有值 -->
+        <el-table-column prop="trade_area" label="商圈" width="100" show-overflow-tooltip />
+        <el-table-column prop="address" label="地址" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="stars" label="星级" width="76" align="center">
           <template #default="{ row }">
             <span v-if="row.stars">⭐ {{ row.stars }}</span>
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="comments" label="评论数" width="90" align="right">
+        <el-table-column prop="comments" label="评论数" width="96" align="right" sortable="custom">
           <template #default="{ row }">
             {{ row.comments ? row.comments.toLocaleString() : '-' }}
           </template>
         </el-table-column>
-        <el-table-column prop="rank_info" label="榜单" min-width="120" show-overflow-tooltip />
-        <el-table-column label="操作" :width="userStore.isAdmin ? 120 : 60" fixed="right">
+        <!-- 近 6 月增量 = 当期 − 2026-06 期；两期缺一就是「无趋势数据」⇒ 显示 -，⛔ 不要算成 0 -->
+        <el-table-column prop="growth" label="近6月增量" width="110" align="right" sortable="custom">
           <template #default="{ row }">
+            <span v-if="rowGrowth(row) === null" style="color: var(--text-secondary)">-</span>
+            <span v-else :style="{ color: rowGrowth(row) > 0 ? '#2563eb' : '#909399', fontWeight: rowGrowth(row) > 0 ? '600' : 'normal' }">
+              {{ rowGrowth(row) > 0 ? '+' : '' }}{{ rowGrowth(row).toLocaleString() }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="open_time" label="开业" width="104" sortable="custom">
+          <template #default="{ row }">
+            <span v-if="row.open_time">{{ row.open_time }}</span>
+            <span v-else style="color: var(--text-secondary)">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="area_wan" label="面积(万㎡)" width="104" align="right" sortable="custom">
+          <template #default="{ row }">
+            <span v-if="row.area_wan">{{ row.area_wan }}</span>
+            <span v-else style="color: var(--text-secondary)">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="floor" label="楼层" width="110" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.floor">{{ row.floor }}</span>
+            <span v-else style="color: var(--text-secondary)">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="rank_info" label="榜单" min-width="120" show-overflow-tooltip />
+        <el-table-column label="操作" :width="userStore.isAdmin ? 150 : 90" fixed="right">
+          <template #default="{ row }">
+            <el-button type="primary" link @click="openDetail(row)" title="查看详情" aria-label="查看购物中心详情与评论趋势">
+              <el-icon><View /></el-icon>
+            </el-button>
             <!-- v1.13.177 A 档：此前 3 个按钮零可访问名 -->
             <template v-if="userStore.isAdmin">
               <el-button type="primary" link @click="handleEdit(row)" title="编辑" aria-label="编辑购物中心">
@@ -232,21 +271,17 @@
     </el-dialog>
 
     <!-- 导入对话框 -->
-    <el-dialog v-model="importDialogVisible" title="导入购物中心数据" width="500px">
+    <el-dialog v-model="importDialogVisible" title="导入购物中心数据" width="560px">
       <div class="import-tips">
-        <p>请上传CSV格式文件，支持以下字段：</p>
-        <ul>
-          <li>store_code - 编号</li>
-          <li>name - 名称（必填）</li>
-          <li>store_category - 分类</li>
-          <li>city - 城市</li>
-          <li>district - 区县</li>
-          <li>address - 地址</li>
-          <li>stars - 星级（0~5）</li>
-          <li>comments - 评论数</li>
-          <li>rank_info - 榜单</li>
-          <li>latitude - 纬度（必填）</li>
-          <li>longitude - 经度（必填）</li>
+        <p>请上传 CSV 文件（UTF-8），列为系统字段名即可，同时兼容中文表头：</p>
+        <ul class="import-fields">
+          <li><b>store_code</b> 编号 · <b>name</b> 名称（必填）</li>
+          <li><b>store_category</b> 分类 · <b>city</b> 城市 · <b>district</b> 区县</li>
+          <li><b>trade_area</b> 商圈 · <b>address</b> 地址</li>
+          <li><b>stars</b> 星级 · <b>comments</b> 当期评论数</li>
+          <li><b>comments_202606</b> / <b>comments_202512</b> / <b>comments_202506</b> 历史三期评论数</li>
+          <li><b>open_time</b> 开业时间 · <b>area_wan</b> 商业面积（<b>万㎡</b>）· <b>floor</b> 楼层区间</li>
+          <li><b>rank_info</b> 榜单 · <b>latitude</b> 纬度（必填）· <b>longitude</b> 经度（必填）</li>
         </ul>
         <el-link type="primary" @click="downloadTemplate">下载模板</el-link>
       </div>
@@ -254,12 +289,58 @@
         <el-icon class="el-icon--upload"><Upload /></el-icon>
         <div class="el-upload__text">将文件拖到此处，或<em>点击上传</em></div>
       </el-upload>
+      <!-- v1.13.480：默认「追加」（老 /import 语义，不动现有数据）；
+           勾选后走 /import-replace：事务内备份旧表 → 清空 → 全量写入 -->
+      <el-checkbox v-model="importReplaceAll" class="import-replace-toggle">
+        替换全部数据（先清空现有 {{ scTableTotal }} 条，服务端同事务留一份备份表）
+      </el-checkbox>
+      <el-alert v-if="importReplaceAll" type="warning" :closable="false" show-icon style="margin-top: 8px">
+        <template #title>替换不可在页面上撤销：旧数据只会留在一张备份表里，需要恢复得走接口或找管理员</template>
+      </el-alert>
       <el-progress v-if="importing" :percentage="importProgress" :stroke-width="16" style="margin: 16px 0" :status="importProgress >= 100 ? 'success' : undefined" />
       <template #footer>
         <el-button @click="importDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="importing" @click="handleImportConfirm">确定导入</el-button>
+        <el-button type="primary" :loading="importing" @click="handleImportConfirm">
+          {{ importReplaceAll ? '替换导入' : '确定导入' }}
+        </el-button>
       </template>
     </el-dialog>
+
+    <!-- 详情抽屉（v1.13.480）：全字段 + 四期评论趋势 -->
+    <el-drawer
+      v-model="detailVisible"
+      :title="detailRow ? detailRow.name : '购物中心详情'"
+      size="560px"
+      @opened="renderDetailChart"
+    >
+      <div v-if="detailRow" class="sc-detail">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="编号">{{ detailRow.store_code || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="分类">{{ detailRow.store_category || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="城市">{{ detailRow.city || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="区县">{{ detailRow.district || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="商圈">{{ detailRow.trade_area || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="星级">{{ detailRow.stars || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="地址" :span="2">{{ detailRow.address || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="开业">{{ detailRow.open_time || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="面积">{{ detailRow.area_wan ? detailRow.area_wan + ' 万㎡' : '-' }}</el-descriptions-item>
+          <el-descriptions-item label="楼层" :span="2">{{ detailRow.floor || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="榜单" :span="2">{{ detailRow.rank_info || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <div class="sc-detail-chart-head">
+          <span>评论数趋势</span>
+          <span v-if="detailGrowthText" class="sc-detail-growth">{{ detailGrowthText }}</span>
+          <el-button size="small" text :disabled="!hasTrendData" @click="exportDetailChart">
+            <el-icon><Download /></el-icon> 导出图片
+          </el-button>
+        </div>
+        <!-- ⚠️ 容器必须始终在 DOM 里（v-show 而非 v-if）：抽屉动画期间尺寸从 0 变正，
+             靠 ResizeObserver + canRender 补画；v-if 会在动画中点掉容器 -->
+        <div v-show="hasTrendData" ref="detailChartRef" style="width: 100%; height: 260px"></div>
+        <el-empty v-if="!hasTrendData" description="四期评论数不完整，无法生成趋势" :image-size="80" />
+      </div>
+    </el-drawer>
 
     <!-- 人口对比对话框 -->
     <el-dialog v-model="compareVisible" title="商场常住人口对比" width="900px" draggable :show-close="true">
@@ -497,7 +578,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Upload, Loading, Download, Search, Edit, Delete, Location, Close, DataAnalysis, WarningFilled } from '@element-plus/icons-vue'
+import { Plus, Upload, Loading, Download, Search, Edit, Delete, Location, Close, DataAnalysis, WarningFilled, View } from '@element-plus/icons-vue'
 import { useShoppingCenterStore } from '@/stores/shoppingCenterStore'
 import { useUserStore } from '@/stores/user'
 import { formatNumber } from '@/utils/populationStats'
@@ -552,10 +633,15 @@ const searchKeyword = ref('')
 const filterCity = ref('')
 const filterDistrict = ref('')
 const filterCategory = ref('')
+const filterTradeArea = ref('')
+const tradeAreaOptions = ref([])   // 服务端 filterOptions.tradeArea（前 300 / 当前城市）
 const filterStarsMin = ref('')  // 最小星级筛选
 const filterCommentsMin = ref('')  // 最小评论数筛选
 const currentPage = ref(1)
 const pageSize = ref(20)
+// v1.13.480：表格排序走服务端（19,958 行不能在前端排）。白名单在后端 SORTABLE 里。
+const scSortBy = ref('')
+const scSortOrder = ref('')
 
 const syncFiltersToStore = () => {
   store.setFilters({
@@ -571,12 +657,30 @@ const syncFiltersToStore = () => {
   store.setVisibleIds(filteredIds.length > 0 ? filteredIds : null)
 }
 
+/** 近 6 月评论增量：两期任一为空都算「无趋势数据」⇒ null（⛔ 不要回落成 0，那会读成「停滞」） */
+const rowGrowth = (row) => {
+  const cur = row.comments
+  const prev = row.comments_202606
+  if (cur === null || cur === undefined || cur === '') return null
+  if (prev === null || prev === undefined || prev === '') return null
+  return Number(cur) - Number(prev)
+}
+
+const handleSortChange = ({ prop, order }) => {
+  // 'growth' 不是数据库列，由后端 SORTABLE 翻成 (comments - comments_202606)
+  scSortBy.value = order ? prop : ''
+  scSortOrder.value = order === 'ascending' ? 'asc' : order === 'descending' ? 'desc' : ''
+  currentPage.value = 1
+  loadShoppingCenterTable()
+}
+
 const dialogVisible = ref(false)
 const importDialogVisible = ref(false)
 const isEdit = ref(false)
 const saving = ref(false)
 const importing = ref(false)
 const importProgress = ref(0)
+const importReplaceAll = ref(false)  // v1.13.480：勾选后才走 /import-replace
 const editingId = ref(null)
 const uploadRef = ref(null)
 const uploadFile = ref(null)
@@ -608,11 +712,16 @@ watch(filterCity, (newCity) => {
     const districts = [...new Set(store.shoppingCenters.filter(s => s.city === newCity).map(s => s.district).filter(Boolean))]
     if (!districts.includes(filterDistrict.value)) filterDistrict.value = ''
   }
+  // v1.13.480：商圈下拉的选项按城市收窄（服务端逻辑），换城市后旧值可能已不存在 ⇒ 清掉
+  if (newCity && filterTradeArea.value) filterTradeArea.value = ''
 })
 const categoryList = computed(() => [...new Set(store.shoppingCenters.map(s => s.store_category).filter(Boolean))].sort())
 
 const filteredList = computed(() => {
   // 仅用于 visibleIds 同步（基于 store 全量数据）
+  // 🔴 v1.13.480：这里每条判据都必须与后端 `GET /` 的 WHERE 逐条对齐，
+  //   否则「表格筛出 N 条、地图亮另一批点」。为此 store 的 light 拉取刻意保留了
+  //   address / store_code / trade_area 三列（见 shoppingCenterStore._fetchShoppingCenters）。
   return store.shoppingCenters.filter(item => {
     const matchKeyword = !searchKeyword.value ||
       item.name.toLowerCase().includes(searchKeyword.value.toLowerCase()) ||
@@ -620,10 +729,11 @@ const filteredList = computed(() => {
       (item.store_code && item.store_code.toLowerCase().includes(searchKeyword.value.toLowerCase()))
     const matchCity = !filterCity.value || item.city === filterCity.value
     const matchDistrict = !filterDistrict.value || item.district === filterDistrict.value
+    const matchTradeArea = !filterTradeArea.value || item.trade_area === filterTradeArea.value
     const matchCategory = !filterCategory.value || item.store_category === filterCategory.value
     const matchStars = !filterStarsMin.value || (item.stars && item.stars >= parseFloat(filterStarsMin.value))
     const matchComments = !filterCommentsMin.value || (item.comments && item.comments >= parseInt(filterCommentsMin.value))
-    return matchKeyword && matchCity && matchDistrict && matchCategory && matchStars && matchComments
+    return matchKeyword && matchCity && matchDistrict && matchTradeArea && matchCategory && matchStars && matchComments
   })
 })
 
@@ -638,18 +748,26 @@ const loadShoppingCenterTable = async () => {
       page: currentPage.value, pageSize: pageSize.value,
       keyword: searchKeyword.value, city: filterCity.value,
       district: filterDistrict.value, category: filterCategory.value,
+      tradeArea: filterTradeArea.value,
+      sortBy: scSortBy.value, sortOrder: scSortOrder.value,
       starsMin: filterStarsMin.value || '', commentsMin: filterCommentsMin.value || ''
     })
     const token = sessionStorage.getItem('token')
     const r = await fetch(`/api/shopping-centers?${params}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
     const d = await r.json()
-    if (d.success) { scTableData.value = d.data; scTableTotal.value = d.total }
+    if (d.success) {
+      scTableData.value = d.data
+      scTableTotal.value = d.total
+      // v1.13.480：商圈下拉用服务端的频次前 300（带 city 时按城市收窄），
+      //   本地 de-dup 会得到 8,410 项，下拉直接卡死。
+      if (d.filterOptions) tradeAreaOptions.value = d.filterOptions.tradeArea || []
+    }
     else if (d.shoppingCenters) { scTableData.value = d.shoppingCenters; scTableTotal.value = d.shoppingCenters.length }
   } catch(e) { console.error('[ShoppingCenter] 加载失败:', e) }
   finally { scTableLoading.value = false }
 }
 
-const hasActiveFilters = computed(() => searchKeyword.value || filterCity.value || filterDistrict.value || filterCategory.value || filterStarsMin.value || filterCommentsMin.value)
+const hasActiveFilters = computed(() => searchKeyword.value || filterCity.value || filterDistrict.value || filterTradeArea.value || filterCategory.value || filterStarsMin.value || filterCommentsMin.value)
 
 const handleSearch = () => {
   currentPage.value = 1
@@ -661,9 +779,13 @@ const handleClearFilters = () => {
   searchKeyword.value = ''
   filterCity.value = ''
   filterDistrict.value = ''
+  filterTradeArea.value = ''
   filterCategory.value = ''
   filterStarsMin.value = ''
   filterCommentsMin.value = ''
+  scSortBy.value = ''
+  scSortOrder.value = ''
+  tableRef.value?.clearSort?.()
   store.clearFilters()
   store.setVisibleIds(null)  // 清除地图筛选
   currentPage.value = 1
@@ -780,23 +902,52 @@ const handleClearAll = async () => {
 
 const handleImport = () => {
   uploadFile.value = null
+  importReplaceAll.value = false
+  importProgress.value = 0
   importDialogVisible.value = true
 }
 const handleFileChange = (file) => { uploadFile.value = file.raw }
 
 const handleImportConfirm = async () => {
   if (!uploadFile.value) { ElMessage.warning('请选择文件'); return }
+
+  // v1.13.480：替换是**物理删除现有全部数据**，必须在点击后二次确认，且条数写进文案
+  if (importReplaceAll.value) {
+    try {
+      await ElMessageBox.confirm(
+        `将先删除现有 ${scTableTotal.value} 条购物中心数据，再写入文件里的全部记录。\n` +
+        '服务端会在同一个事务里把旧表复制到备份表 shopping_centers_bak_prev；' +
+        '本操作不可在页面上撤销。确定继续吗？',
+        '替换全部数据',
+        { type: 'warning', confirmButtonText: '确定替换', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' }
+      )
+    } catch { return }
+  }
+
   importing.value = true
   importProgress.value = 0
   try {
     const onProgress = (event) => {
       importProgress.value = Math.round((event.loaded / event.total) * 100)
     }
-    const result = await store.importShoppingCenters(uploadFile.value, onProgress)
+    const result = importReplaceAll.value
+      ? await store.replaceShoppingCenters(uploadFile.value, onProgress)
+      : await store.importShoppingCenters(uploadFile.value, onProgress)
     if (result.success !== false) {
-      ElMessage.success(result.message)
+      // 导入结果里带着「跳过几条、为什么跳过」，一并摊给用户（19,958 行里必然有几条脏数据）
+      const warn = Array.isArray(result.warnings) && result.warnings.length
+        ? `；${result.warnings.slice(0, 3).join('；')}${result.warnings.length > 3 ? ` 等 ${result.warnings.length} 条提示` : ''}`
+        : ''
+      ElMessage.success((result.message || '导入成功') + warn)
       importDialogVisible.value = false
+      uploadFile.value = null
+      uploadRef.value?.clearFiles?.()
+      scSortBy.value = ''
+      scSortOrder.value = ''
+      tableRef.value?.clearSort?.()
+      currentPage.value = 1
       await store.fetchShoppingCenters(true)  // 导入后强制刷新（绕过 H2 新鲜期去重）
+      await loadShoppingCenterTable()
     } else {
       ElMessage.error(result.message)
     }
@@ -820,8 +971,10 @@ const handleExport = async () => {
 }
 
 const downloadTemplate = () => {
-  const template = `store_code,name,store_category,city,district,address,stars,comments,rank_info,latitude,longitude
-SC001,某购物中心,购物中心,北京市,朝阳区,示例地址,4.5,12000,大众点评必吃榜,39.9088,116.4610`
+  // v1.13.480：模板与导入解析器（后端 FIELD_ALIASES）保持 18 列一致。
+  // ⚠️ area_wan 的单位是**万㎡**（不是 ㎡）：江南环球港 38、长沙 IFS 24.6 已用官方口径交叉验证过。
+  const template = `store_code,name,store_category,city,district,trade_area,address,stars,comments,comments_202606,comments_202512,comments_202506,open_time,area_wan,floor,rank_info,latitude,longitude
+SC001,某购物中心,购物中心,北京市,朝阳区,朝阳大悦城,示例地址,4.5,12000,11500,10800,10000,2010-05-01,23.0,-1层至11层,大众点评必吃榜,39.9088,116.4610`
   const blob = new Blob([template], { type: 'text/csv' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -837,13 +990,151 @@ onMounted(() => {
   searchKeyword.value = ''
   filterCity.value = ''
   filterDistrict.value = ''
+  filterTradeArea.value = ''
   filterCategory.value = ''
   filterStarsMin.value = ''
   filterCommentsMin.value = ''
+  scSortBy.value = ''
+  scSortOrder.value = ''
   store.clearFilters()
   store.setVisibleIds(null)  // 重置地图图层显示
   loadShoppingCenterTable()
 })
+
+// ===== 详情抽屉 + 四期评论趋势（v1.13.480）=====
+const detailVisible = ref(false)
+const detailRow = ref(null)
+const detailChartRef = ref(null)
+let detailChart = null
+
+// 四期口径与数据源一致：202612 期 CSV 的 comments_202506/202512/202606 + 当期 comments。
+// ⚠️ 2026-09 那期库里没有 ⇒ 不要凭空插一个中间点，否则趋势线会在无数据处捏造拐点。
+const DETAIL_PERIODS = [
+  { label: '2025年6月', key: 'comments_202506' },
+  { label: '2025年12月', key: 'comments_202512' },
+  { label: '2026年6月', key: 'comments_202606' },
+  { label: '2026年12月', key: 'comments' },
+]
+
+const numOrNull = (v) => {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+const detailPoints = computed(() => {
+  const r = detailRow.value
+  if (!r) return []
+  return DETAIL_PERIODS.map(p => ({ label: p.label, value: numOrNull(r[p.key]) }))
+})
+// 少于 2 个真实点就画不出趋势（单点连不成线）⇒ 显示空态，⛔ 不要用 0 补位
+const hasTrendData = computed(() => detailPoints.value.filter(p => p.value !== null).length >= 2)
+
+const detailGrowthText = computed(() => {
+  const r = detailRow.value
+  if (!r) return ''
+  const parts = []
+  const cur = numOrNull(r.comments)
+  const p6 = numOrNull(r.comments_202606)
+  const p12 = numOrNull(r.comments_202512)
+  const fmt = (d) => (d > 0 ? `+${d.toLocaleString()}` : d.toLocaleString())
+  if (cur !== null && p6 !== null) parts.push(`近 6 月 ${fmt(cur - p6)}`)
+  if (cur !== null && p12 !== null) parts.push(`近 12 月 ${fmt(cur - p12)}`)
+  return parts.join(' · ')
+})
+
+const canRenderDetail = (el) => !!el && el.clientWidth > 0 && el.clientHeight > 0
+
+// 抽屉关着时容器是 0×0（display:none / 动画中）⇒ init 会得到一张 0×0 画布，
+// 之后不切 Tab、不缩放就永远是空白。与 v1.13.476 的 SnapshotMonitorPanel 同一坑，
+// 修法照搬：init 前卡尺寸 + ResizeObserver 盯容器「由 0 变正」时补画。
+const detailHostRenderers = new WeakMap()
+let detailHostObserver = null
+const observeDetailHost = (el, fn) => {
+  if (!el) return
+  detailHostRenderers.set(el, fn)
+  if (!detailHostObserver) {
+    detailHostObserver = new ResizeObserver((entries) => {
+      for (const en of entries) {
+        const render = detailHostRenderers.get(en.target)
+        if (!render) continue
+        if (en.target.clientWidth === 0 || en.target.clientHeight === 0) continue
+        render()
+      }
+    })
+  }
+  detailHostObserver.observe(el)
+}
+
+const renderDetailChart = () => {
+  const el = detailChartRef.value
+  if (!el) return
+  if (!canRenderDetail(el)) return
+  if (detailChart && detailChart.getDom() !== el) { detailChart.dispose(); detailChart = null }
+  if (!detailChart) detailChart = echarts.init(el)
+  else if (detailChart.getWidth() !== el.clientWidth) detailChart.resize()
+  observeDetailHost(el, renderDetailChart)
+
+  const pts = detailPoints.value
+  if (pts.filter(p => p.value !== null).length < 2) return
+  const row = detailRow.value || {}
+  const labels = pts.map(p => p.label)
+  const values = pts.map(p => p.value)
+
+  detailChart.setOption({
+    // A 档（v1.13.356）：canvas 没有文本等价物，开 aria 并给 description
+    aria: {
+      enabled: true,
+      label: {
+        description: `${row.name || ''} 评论数趋势：` +
+          pts.filter(p => p.value !== null).map(p => `${p.label} ${p.value}`).join('，')
+      }
+    },
+    grid: { left: 8, right: 16, top: 24, bottom: 8, containLabel: true },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params) => {
+        const p = params[0]
+        const i = p.dataIndex
+        const prev = i > 0 ? values[i - 1] : null
+        let s = `<b>${p.axisValue}</b><br/>评论数：<b>${p.value === null ? '无数据' : p.value.toLocaleString()}</b>`
+        if (p.value !== null && prev !== null && prev !== undefined) {
+          const d = p.value - prev
+          s += `<br/><span style="color:var(--text-secondary);font-size:12px;">较上期 ${d > 0 ? '+' : ''}${d.toLocaleString()}</span>`
+        }
+        return s
+      }
+    },
+    xAxis: { type: 'category', data: labels, boundaryGap: false, axisLabel: { fontSize: 11 } },
+    yAxis: {
+      type: 'value',
+      axisLabel: { fontSize: 11, formatter: (v) => (v >= 10000 ? `${(v / 10000).toFixed(1)}万` : v) },
+      splitLine: { lineStyle: { type: 'dashed' } },
+    },
+    series: [{
+      type: 'line',
+      data: values,
+      connectNulls: false,
+      smooth: false,
+      symbolSize: 7,
+      lineStyle: { width: 2, color: '#2563eb' },
+      itemStyle: { color: '#2563eb' },
+      areaStyle: { color: 'rgba(37,99,235,0.10)' },
+      label: { show: true, position: 'top', fontSize: 11, formatter: (p) => (p.value === null ? '' : p.value.toLocaleString()) },
+    }],
+  }, true)
+}
+
+const openDetail = (row) => {
+  detailRow.value = row
+  detailVisible.value = true
+  // @opened 才是尺寸可靠的时机；这里补一次是为了「二次打开」时容器已存在、能立刻画上
+  nextTick(() => renderDetailChart())
+}
+
+const exportDetailChart = () => {
+  exportChartImage(detailChart, `评论趋势-${detailRow.value?.name || '购物中心'}`)
+}
 
 // ===== 商场常住人口对比 =====
 const compareVisible = ref(false)
@@ -1372,6 +1663,8 @@ const exportTenantChart = () => {
 onUnmounted(() => {
   if (compareChart) { compareChart.dispose(); compareChart = null }
   if (tcChartInstance) { tcChartInstance.dispose(); tcChartInstance = null }
+  if (detailChart) { detailChart.dispose(); detailChart = null }
+  if (detailHostObserver) { detailHostObserver.disconnect(); detailHostObserver = null }
   window.removeEventListener('resize', onCompareResize)
   window.removeEventListener('resize', onTcResize)
 })
@@ -1439,5 +1732,32 @@ onUnmounted(() => {
   border-radius: 4px;
   p { margin: 0 0 10px 0; font-weight: bold; }
   ul { margin: 0; padding-left: 20px; font-size: 13px; color: #666; }
+}
+/* v1.13.480：18 个字段挤成 7 行，标签用 b 提亮，避免整块黑字看不清 */
+.import-fields {
+  list-style: none;
+  padding-left: 0 !important;
+  li { line-height: 1.9; }
+  b { color: #303133; font-weight: 600; }
+}
+.import-replace-toggle {
+  display: block;
+  margin-top: 16px;
+  font-weight: 600;
+}
+.sc-detail-chart-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+  .sc-detail-growth {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-secondary);
+  }
+  .el-button { margin-left: auto; }
 }
 </style>

@@ -36,7 +36,14 @@ export const useShoppingCenterStore = defineStore('shoppingCenter', {
 
     async _fetchShoppingCenters() {
       try {
-        const data = await api.get('/shopping-centers')
+        // 🔴 v1.13.480：改取轻量 11 列（`?fields=light`）。
+        // 数据源换成 19,958 行后，全量 `SELECT *` 是 9.17MB / 每行 19 列，
+        // 而 store 的消费者只用到：地图打点（坐标+名称+分类）、筛选下拉（city/district/
+        // store_category/trade_area 之外的都已经在服务端做）、visibleIds 联动（keyword 要
+        // address/store_code 才与后端 LIKE 判据等价）、商场人口对比选店。
+        // 后端 light 里刻意保留了 address/store_code 正是为此 —— ⛔ 不要为了省 1MB 把它们删掉，
+        // 否则「表格筛出 20 条、地图还亮 300 个点」。全量明细走表格分页接口（带 page 参数）。
+        const data = await api.get('/shopping-centers?fields=light')
         this.shoppingCenters = data.shoppingCenters || []
         this.loaded = true
         this.loadedAt = Date.now()
@@ -97,6 +104,16 @@ export const useShoppingCenterStore = defineStore('shoppingCenter', {
       const formData = new FormData()
       formData.append('file', file)
       const data = await api.post('/shopping-centers/import', formData, { timeout: 300000, onUploadProgress: onProgress })
+      return data
+    },
+
+    // v1.13.480：替换式导入（admin）——旧全删 + 新全进，服务端同事务写备份表
+    //   ⚠️ 与 importShoppingCenters（追加语义）是**两个不同动作**，别把界面的「替换」勾选
+    //   接错到 /import：那是纯 INSERT 不判重，替换一次数据就翻倍。
+    async replaceShoppingCenters(file, onProgress) {
+      const formData = new FormData()
+      formData.append('file', file)
+      const data = await api.post('/shopping-centers/import-replace', formData, { timeout: 300000, onUploadProgress: onProgress })
       return data
     },
 
