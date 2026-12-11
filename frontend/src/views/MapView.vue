@@ -5218,16 +5218,17 @@ const analyzePopulationDistribution = async (opts = {}) => {
     // 🔴 v1.13.306：**可达范围同样串行** —— 常住模式每档都要把 20 个城市文件走一遍（实测 4s/档），
     //   3 档并发会在单核上互相抢 CPU，最慢的一档被判超时 ⇒ 页面显示「0 人」（实测踩到）。
     //   串行后 3 档约 12s，每档都拿满 CPU，结果稳定。
+    // 🔴🔴 v1.13.477：**普通「半径圆」也纳入串行** —— 后端 cat:population 是**全站一把锁**
+    //   （shapefiles.js:1284 has → 429 calc_busy），3 档并发必有一档撞锁；前端又把 429 当普通失败、
+    //   提示写死「多为超时」、失败档画成红色「失败」⇒ 用户看到「有半径没结果」，重试才恢复。
+    //   实测 3 档并发恒为 1 档 429（v1.13.454/476 线上复现）；串行后 3 档合计不到 1 秒
+    //   （慢城市 4s/档 ≈ 12s），仍在单档 15s 与全局 30s 两道阈值内。
+    // ⛔ 不要再拆回 Promise.all —— 要并发只能等后端支持「一次请求多档」（缺陷报告 §7.3 方案 C）。
+    // v1.13.308：这里用 bandsToCalc（手调时只有被拖的那一档），不是 allRadiiMeters
     const apiResults = []
-    if (isHd || isReach) {
-      // v1.13.308：这里用 bandsToCalc（手调时只有被拖的那一档），不是 allRadiiMeters
-      for (const r of bandsToCalc) {
-        checkTimeout()
-        apiResults.push(await doCalc(r))
-      }
-    } else {
-      const apiPromises = bandsToCalc.map(r => doCalc(r))
-      apiResults.push(...(await Promise.all(apiPromises)))
+    for (const r of bandsToCalc) {
+      checkTimeout()
+      apiResults.push(await doCalc(r))
     }
     console.log('所有API调用完成:', apiResults)
 
