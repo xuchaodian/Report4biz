@@ -47,8 +47,21 @@ function verifyShareToken(id, token) {
 }
 
 // M6：详情接口 result_data 解析结果缓存（购买记录内容不可变，键含长度防 id 复用）
-// 避免用户反复打开同一门店详情时重复 JSON.parse 大 payload（单条可达数十 KB）
-const parsedResultCache = new NodeCache({ stdTTL: 300, checkperiod: 60, maxKeys: 200 })
+// 避免用户反复打开同一门店详情时重复 JSON.parse 大 payload
+//
+// 🔴🔴 2026-12-11 事故：这里曾用 node-cache 默认配置（useClones=true），而 node-cache
+//   每次 get / set 都会**深拷贝整个值**。实测 15.5MB 的对象 clone 需 8000ms，同一对象
+//   JSON.parse 只要 92ms —— 缓存比不缓存慢 87 倍，且拷贝是同步的，会钉死事件循环。
+//   生产上用户反复打开一条 9.5MB 的购买详情（id=13，上海正大广场）即把后端打到 100% CPU，
+//   /api/health 连续 6 分钟无响应。⛔ 不要改回 useClones=true。
+//   值本身只读（解析后仅做 1016 过滤与序列化返回），不需要防御性拷贝。
+//
+// 同时限制可缓存体积：超过 PARSE_CACHE_MAX_BYTES 的大 payload 直接走 JSON.parse
+//   （92ms 可接受），避免 200 个键 × 数 MB 常驻内存把 RSS 顶到护栏阈值。
+const PARSE_CACHE_MAX_BYTES = 512 * 1024
+const parsedResultCache = new NodeCache({
+  stdTTL: 300, checkperiod: 60, maxKeys: 200, useClones: false
+})
 
 // 封装 child_process.exec 为 Promise（批量导出复用）
 const runExec = (cmd, timeout = 30000) => new Promise((resolve, reject) => {
@@ -705,10 +718,13 @@ router.get('/:id', authenticate, (req, res) => {
     }
 
     // 解析 result_data（M6：命中解析缓存则跳过 JSON.parse 与 1016 过滤）
+    // 🔴 超过 PARSE_CACHE_MAX_BYTES 的结果不进缓存：JSON.parse 92ms/9.5MB，
+    //   而常驻 + 兜底拷贝的成本远高于它（见文件头 2026-12-11 事故注记）。
     let resultData = null
     if (purchase.result_data) {
+      const cacheable = purchase.result_data.length <= PARSE_CACHE_MAX_BYTES
       const cacheKey = `${purchase.id}:${purchase.result_data.length}`
-      const cachedParsed = parsedResultCache.get(cacheKey)
+      const cachedParsed = cacheable ? parsedResultCache.get(cacheKey) : undefined
       if (cachedParsed !== undefined) {
         resultData = cachedParsed
       } else {
@@ -723,7 +739,7 @@ router.get('/:id', authenticate, (req, res) => {
         } catch (e) {
           resultData = purchase.result_data
         }
-        parsedResultCache.set(cacheKey, resultData)
+        if (cacheable) parsedResultCache.set(cacheKey, resultData)
       }
     }
 

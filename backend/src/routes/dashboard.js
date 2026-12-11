@@ -11,7 +11,9 @@ const router = express.Router()
 
 // M6：大屏聚合结果短 TTL 缓存。key 含「数据版本指纹」，任何写入都会改变指纹 →
 // 命中旧 key 自然失效（无需在写路径手动清缓存）。60s 兜底过期。
-const dashboardCache = new NodeCache({ stdTTL: 60, checkperiod: 30 })
+// 🔴 useClones:false —— node-cache 默认每次 get/set 深拷贝整个值（见 purchase.js 头部的
+//   2026-12-11 事故注记）；大屏 payload 是只读聚合结果，拷贝纯属浪费，且会随体量放大成阻塞。
+const dashboardCache = new NodeCache({ stdTTL: 60, checkperiod: 30, useClones: false })
 
 /**
  * 数据版本指纹：所有参与大屏聚合的表「行数 + 最新 updated_at」拼接，
