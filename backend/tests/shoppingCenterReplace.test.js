@@ -473,4 +473,52 @@ describe('I. v1.13.481：编辑表单 7 新字段 + 空值语义', () => {
     expect(body.shoppingCenter.area_wan).toBeNull()
     expect(body.shoppingCenter.comments_202606).toBeNull()
   })
+
+  it('I5 「开业4年」这类非日期文本折成空串（⛔ 原样入库混进日期排序）', async () => {
+    reset()
+    const rows = [
+      ['s1', '几年店', '商场', '上海市', 'A区', '', '', '4.0', '10', '', '', '', '开业7年', '', '', '', '31.23', '121.47'].join(','),
+      ['s2', '坏日期', '商场', '上海市', 'A区', '', '', '4.0', '10', '', '', '', '2016/13/45', '', '', '', '31.23', '121.47'].join(','),
+      ['s3', '好日期', '商场', '上海市', 'A区', '', '', '4.0', '10', '', '', '', '2016/9/16', '', '', '', '31.23', '121.47'].join(','),
+    ]
+    await upload('/api/shopping-centers/import-replace', csvBody(rows), adminToken)
+    const r = await get('/api/shopping-centers/export')
+    const byName = Object.fromEntries(r.body.data.map(x => [x.name, x.open_time]))
+    expect(byName['几年店']).toBe('')
+    expect(byName['坏日期']).toBe('')
+    expect(byName['好日期']).toBe('2016-09-16')
+  })
+
+  it('I6 repair 接口把历史脏值批量折空（幂等 + 非管理员 403）', async () => {
+    reset()
+    await upload('/api/shopping-centers/import-replace', csvBody([rowA, rowB]), adminToken)
+    // 模拟「规则修好之前就已经入库」的旧行：⛔ 走 SQL 直接写脏值
+    db.prepare("UPDATE shopping_centers SET open_time = '开业4年' WHERE name = '甲商场'").run()
+    db.prepare("UPDATE shopping_centers SET open_time = '2018-06-01' WHERE name = '乙商场'").run()
+
+    const denied = await fetch(base + '/api/shopping-centers/normalize-open-time', {
+      method: 'POST', headers: { Authorization: `Bearer ${userToken}` },
+    })
+    expect(denied.status).toBe(403)
+
+    const repair = async () => {
+      const res = await fetch(base + '/api/shopping-centers/normalize-open-time', {
+        method: 'POST', headers: { Authorization: `Bearer ${adminToken}` },
+      })
+      return { status: res.status, body: await res.json() }
+    }
+    const r1 = await repair()
+    expect(r1.status).toBe(200)
+    expect(r1.body.updated).toBe(1)
+    expect(r1.body.samples).toEqual(['开业4年'])
+
+    const after = await get('/api/shopping-centers/export')
+    const byName = Object.fromEntries(after.body.data.map(x => [x.name, x.open_time]))
+    expect(byName['甲商场']).toBe('')
+    expect(byName['乙商场']).toBe('2018-06-01')
+
+    // 幂等：再调一次不该重复计数（否则前端会以为每次都真改了）
+    const r2 = await repair()
+    expect(r2.body.updated).toBe(0)
+  })
 })

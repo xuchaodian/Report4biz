@@ -78,11 +78,27 @@ function normText(v) {
 
 // open_time 源格式 2016/9/16 → 2016-09-16。
 // ⛔ 不转的后果：字符串排序把「2016/9」排在「2016/10」之后，前端「开业」列一点就乱序。
+// 🔴🔴 v1.13.482：**非日期文本一律折成空串**。202612 期有 141 行是「开业4年 / 开业12年」
+//   这类「大概多久」的表述（不是日期，也不是「暂无」），旧实现 `: s` 原样入库 ⇒
+//   ①「开业」列显示「开业4年」，与「-」的空值约定不一致；
+//   ②按开业时间排序时这些中文串混在日期串尾部（'开' > '2'，全挤到最后但顺序无意义）；
+//   ③无法从「开业4年」反推真实开业日 ⇒ 保留它只会制造「有数据」的假象。
+//   前端 el-date-picker 只能产 YYYY-MM-DD，故此处只认严格日期。
+const DATE_RE = /^(\d{4})-(\d{1,2})-(\d{1,2})$/
+function isValidYmd(y, mo, d) {
+  const year = Number(y), month = Number(mo), day = Number(d)
+  if (month < 1 || month > 12 || day < 1) return false
+  // 该月天数（含闰年 2 月）：⛔ 不用 new Date()，避免本地时区把 2016-02-31 滚成 03-02
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  return day <= days[month - 1]
+}
 function normOpenTime(v) {
   const s = normText(v)
   if (!s) return ''
-  const m = s.replace(/[./]/g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
-  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : s
+  const m = s.replace(/[./]/g, '-').match(DATE_RE)
+  if (!m || !isValidYmd(m[1], m[2], m[3])) return ''
+  return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`
 }
 
 /**
@@ -331,7 +347,7 @@ router.post('/', authenticate, (req, res) => {
       numOrNull(comments_202606),
       numOrNull(comments_202512),
       numOrNull(comments_202506),
-      open_time || '',
+      normOpenTime(open_time),
       numOrNull(area_wan),
       floor || '',
       stars !== undefined ? parseFloat(stars) || 0 : 0,
@@ -398,7 +414,7 @@ router.put('/:id', authenticate, (req, res) => {
       comments_202606 !== undefined ? (comments_202606 === '' || comments_202606 === null ? null : parseInt(comments_202606)) : existing.comments_202606,
       comments_202512 !== undefined ? (comments_202512 === '' || comments_202512 === null ? null : parseInt(comments_202512)) : existing.comments_202512,
       comments_202506 !== undefined ? (comments_202506 === '' || comments_202506 === null ? null : parseInt(comments_202506)) : existing.comments_202506,
-      open_time !== undefined ? (open_time || '') : (existing.open_time || ''),
+      open_time !== undefined ? normOpenTime(open_time) : (existing.open_time || ''),
       area_wan !== undefined ? (area_wan === '' || area_wan === null ? null : parseFloat(area_wan)) : existing.area_wan,
       floor !== undefined ? (floor || '') : (existing.floor || ''),
       stars !== undefined ? parseFloat(stars) || 0 : existing.stars,
@@ -593,6 +609,42 @@ function handleCsvImport(req, res, replace) {
     },
   })
 }
+
+// 修复历史脏的 open_time（仅管理员，幂等）
+// 🔴 v1.13.482：导入侧已把「开业N年」折成空串，但 202612 期是**先入库后修规则**，
+//   库里还留着 141 行旧值。sql.js 的库是进程内存 + 定时落盘，直接改磁盘要停 pm2，
+//   所以用一条接口在进程内改：按 id 逐行 UPDATE，走同一套 normOpenTime 判据，
+//   保证「接口改的」与「导入改的」永远同口径（⛔ 不要在 SQL 里另写一个 GLOB 规则）。
+router.post('/normalize-open-time', authenticate, (req, res) => {
+  try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: '仅管理员可修复开业时间' })
+    }
+
+    const db = getDb()
+    const rows = db.prepare("SELECT id, open_time FROM shopping_centers WHERE TRIM(COALESCE(open_time,'')) <> ''").all()
+    const dirty = rows.filter(r => normOpenTime(r.open_time) !== r.open_time)
+    if (dirty.length === 0) {
+      return res.json({ success: true, message: '无需修复', scanned: rows.length, updated: 0, samples: [] })
+    }
+
+    const samples = dirty.slice(0, 10).map(r => r.open_time)
+    db.beginTx()
+    try {
+      const stmt = db.prepare("UPDATE shopping_centers SET open_time = '', updated_at = datetime('now') WHERE id = ?")
+      for (const r of dirty) stmt.run(r.id)
+      db.commitTx()
+    } catch (e) {
+      try { db.rollbackTx() } catch (_) { /* 已回滚 */ }
+      throw e
+    }
+
+    res.json({ success: true, message: `已修复 ${dirty.length} 条`, scanned: rows.length, updated: dirty.length, samples })
+  } catch (error) {
+    console.error('修复开业时间错误:', error)
+    res.status(500).json({ success: false, message: '修复失败' })
+  }
+})
 
 // 导入（仅管理员）—— 追加，不清空
 router.post('/import', authenticate, upload.single('file'), (req, res) => handleCsvImport(req, res, false))
