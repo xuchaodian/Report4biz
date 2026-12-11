@@ -338,12 +338,13 @@ const queryMallTenants = {
   type: 'function',
   function: {
     name: 'query_mall_tenants',
-    description: '查询商场餐饮商户信息。用户说"XX商场有哪些餐厅"、"XX商场的商户"、"商场商户"时调用，返回商户列表及分类统计。',
+    description: '查询商场餐饮商户信息。用户说"XX商场有哪些餐厅"、"XX商场的商户"、"商场商户"时调用，返回商户列表及分类统计。工具会先把商场名解析成商场ID（支持简称/带分店括号），解析不到会明说未收录。',
     parameters: {
       type: 'object',
-      required: ['mall_name'],
+      // 二选一：mall_name（用户原话，优先）或 mall_id（已知商场ID时更准）
       properties: {
-        mall_name: { type: 'string', description: '商场名称，如"浦江城市生活广场"、"上海颛桥万达广场"' },
+        mall_name: { type: 'string', description: '商场名称，如"浦江城市生活广场"、"环球港"（可用简称，工具会做包含匹配）' },
+        mall_id: { type: 'string', description: '商场ID（大众点评商场ID，18位数字）。已知时优先于 mall_name' },
         classification: { type: 'string', description: '按归类筛选，如"快餐"、"火锅"' },
         limit: { type: 'number', description: '返回条数，默认10' }
       }
@@ -355,15 +356,19 @@ const compareMallTenants = {
   type: 'function',
   function: {
     name: 'compare_mall_tenants',
-    description: '对比多个商场的商户构成。用户说"对比XX和XX的商户"、"商场商户对比"时调用，返回各商场商户总数和分类统计。',
+    description: '对比多个商场的商户构成。用户说"对比XX和XX的商户"、"商场商户对比"时调用，返回各商场商户总数和分类统计。未收录的商场会被单独点名，不参与对比。',
     parameters: {
       type: 'object',
-      required: ['malls'],
       properties: {
         malls: {
           type: 'array',
           items: { type: 'string' },
           description: '商场名称列表，2-5个，如["浦江城市生活广场", "上海颛桥万达广场"]'
+        },
+        mall_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '商场ID列表（已知时优先于 malls），与 malls 合计至少 2 个'
         },
         by_classification: { type: 'boolean', description: '是否按归类统计，默认true' }
       }

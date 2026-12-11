@@ -1,92 +1,71 @@
+/**
+ * 商场餐饮商户路由（v1.13.483 重构）
+ *
+ * 数据读取统一走 utils/mallTenantsStore.js：
+ *   - 缓存按 **文件 mtime+size 变化** 才重解析（24.8MB JSON.parse ~0.65s，⛔ 30s TTL 轮询）
+ *   - 关联键从「商场名称」改为 **商场ID = 购物中心 store_code**（改名不影响、同名跨城不混淆）
+ *   - AI 的两个商户工具改为进程内直接调用同一模块（原来 fetch 公网接口不带 token ⇒ 恒 401）
+ */
 import express from 'express'
-import path from 'path'
-import fs from 'fs'
 import multer from 'multer'
+import fs from 'fs'
 import { readCsvText } from '../utils/csvEncoding.js'
-import { fileURLToPath } from 'url'
-import { dirname } from 'path'
 import { authenticate, requireAdmin } from '../middleware/auth.js'
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = dirname(__filename)
+import {
+  getAll, getMeta, getDataPath, invalidate, listMalls, resolveMall,
+  queryTenants, compareMalls, options as buildOptions,
+} from '../utils/mallTenantsStore.js'
 
 const router = express.Router()
 const upload = multer({ dest: '/tmp/uploads/' })
 
-const dataPath = path.join(__dirname, '../data/mall_tenants.json')
-
-// 内存缓存
-let cachedData = null
-let cacheTime = 0
-const CACHE_TTL = 30000 // 30秒
-
-function loadData() {
-  const now = Date.now()
-  if (cachedData && (now - cacheTime) < CACHE_TTL) return cachedData
-  const raw = fs.readFileSync(dataPath, 'utf-8')
-  cachedData = JSON.parse(raw)
-  cacheTime = now
-  return cachedData
-}
-
-function invalidateCache() {
-  cachedData = null
-  cacheTime = 0
-}
-
-// GET /api/mall-tenants?page=1&pageSize=20&keyword=&city=&district=&bizCircle=&type=
+// GET /api/mall-tenants?page=1&pageSize=20&mallId=&keyword=&city=&district=&bizCircle=&type=&classification=
 router.get('/', authenticate, (req, res) => {
   try {
-    const all = loadData()
-    const page = Math.max(1, parseInt(req.query.page) || 1)
-    const pageSize = Math.min(200, Math.max(1, parseInt(req.query.pageSize) || 20))
-    const keyword = (req.query.keyword || '').trim().toLowerCase()
-    const city = req.query.city || ''
-    const district = req.query.district || ''
-    const bizCircle = req.query.bizCircle || ''
-    const type = req.query.type || ''
-    const classification = req.query.classification || ''
-
-    // 过滤
-    let filtered = all
-    if (keyword) {
-      filtered = filtered.filter(d =>
-        (String(d['商场名称'] || '')).toLowerCase().includes(keyword)
-      )
-    }
-    if (city) filtered = filtered.filter(d => d['城市'] === city)
-    if (district) filtered = filtered.filter(d => d['区县'] === district)
-    if (bizCircle) filtered = filtered.filter(d => d['商圈'] === bizCircle)
-    if (type) filtered = filtered.filter(d => d['商户类型'] === type)
-    if (classification) filtered = filtered.filter(d => d['归类'] === classification)
-
-    // 排序
-    const sortBy = req.query.sortBy || ''
-    const sortOrder = req.query.sortOrder || ''
-    if (sortBy && ['商场名称','商场ID','城市'].includes(sortBy)) {
-      filtered.sort((a, b) => {
-        const va = String(a[sortBy] || ''), vb = String(b[sortBy] || '')
-        return sortOrder === 'desc' ? vb.localeCompare(va, 'zh-CN') : va.localeCompare(vb, 'zh-CN')
-      })
-    }
-
-    const total = filtered.length
-    const mallCount = [...new Set(filtered.map(d => d['商场名称']))].length
-    const start = (page - 1) * pageSize
-    const data = filtered.slice(start, start + pageSize)
-
-    // 筛选选项（根据已选城市/区县联动）
-    const cityOptions = [...new Set(all.map(d => d['城市']).filter(Boolean))]
-    const filteredByCity = city ? all.filter(d => d['城市'] === city) : all
-    const districtOptions = [...new Set(filteredByCity.map(d => d['区县']).filter(Boolean))]
-    const filteredByDistrict = district ? filteredByCity.filter(d => d['区县'] === district) : filteredByCity
-    const bizCircleOptions = [...new Set(filteredByDistrict.map(d => d['商圈']).filter(Boolean))]
-    const typeOptions = [...new Set(all.map(d => d['商户类型']).filter(Boolean))]
-    const classificationOptions = [...new Set(all.map(d => d['归类']).filter(Boolean))]
-
-    res.json({ success: true, data, total, mallCount, page, pageSize,
-      filterOptions: { city: cityOptions, district: districtOptions, bizCircle: bizCircleOptions, type: typeOptions, classification: classificationOptions }
+    const r = queryTenants({
+      mallId: req.query.mallId,
+      keyword: req.query.keyword,
+      city: req.query.city,
+      district: req.query.district,
+      bizCircle: req.query.bizCircle,
+      type: req.query.type,
+      classification: req.query.classification,
+      sortBy: req.query.sortBy,
+      sortOrder: req.query.sortOrder,
+      page: req.query.page,
+      pageSize: req.query.pageSize,
     })
+    res.json({ success: true, ...r })
+  } catch (error) {
+    // 🔴 ENOENT 时把原始 message 透出：2026-12-11 的事故就是数据文件被整目录替换带走，
+    //    前端只看到「查询失败」根本无从定位。
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+/**
+ * GET /api/mall-tenants/resolve?name=环球港&city=上海
+ * 名称 → 商场ID 解析（AI 与前端共用口径）。⛔ 不猜：多候选原样返回，由调用方追问。
+ */
+router.get('/resolve', authenticate, (req, res) => {
+  try {
+    const r = resolveMall(req.query.name || req.query.q || '', { city: req.query.city })
+    res.json({
+      success: true,
+      ...r,
+      hint: r.level === 'none'
+        ? '该商场未收录商户数据'
+        : (r.matches.length > 1 ? `命中 ${r.matches.length} 家候选，请补城市或指定商场ID` : ''),
+    })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// GET /api/mall-tenants/meta —— 数据新鲜度/缓存诊断（admin）
+router.get('/meta', authenticate, requireAdmin, (req, res) => {
+  try {
+    res.json({ success: true, data: { ...getMeta(), mallCount: listMalls().length } })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -99,7 +78,7 @@ router.post('/import', authenticate, requireAdmin, upload.single('file'), (req, 
     const csvRaw = readCsvText(req.file.path)
     const lines = csvRaw.trim().split('\n')
     if (lines.length < 2) return res.status(400).json({ success: false, message: 'CSV 文件为空' })
-    
+
     function parseCSVLine(line) {
       const result = []; let cur = '', inQ = false
       for (const ch of line) {
@@ -112,9 +91,9 @@ router.post('/import', authenticate, requireAdmin, upload.single('file'), (req, 
     }
 
     const headers = parseCSVLine(lines[0])
-    const existing = loadData()
+    const existing = getAll()
     let added = 0
-    
+
     for (let i = 1; i < lines.length; i++) {
       const vals = parseCSVLine(lines[i])
       const row = {}
@@ -137,12 +116,14 @@ router.post('/import', authenticate, requireAdmin, upload.single('file'), (req, 
       added++
     }
 
-    fs.writeFileSync(dataPath, JSON.stringify(existing, null, 2))
-    invalidateCache()
+    fs.writeFileSync(getDataPath(), JSON.stringify(existing, null, 2))
+    invalidate()
     fs.unlinkSync(req.file.path)
     res.json({ success: true, message: `导入成功，处理 ${added} 条`, total: existing.length })
   } catch (error) {
     console.error('[MallTenants] 导入失败:', error)
+    // needConfirm 失败也⛔ 留临时文件（与导入模块同一纪律）
+    if (req.file?.path) { try { fs.unlinkSync(req.file.path) } catch { /* 已删 */ } }
     res.status(500).json({ success: false, message: error.message })
   }
 })
@@ -150,43 +131,26 @@ router.post('/import', authenticate, requireAdmin, upload.single('file'), (req, 
 // GET /api/mall-tenants/options - 返回过滤选项（轻量，不含数据）
 router.get('/options', authenticate, (req, res) => {
   try {
-    const all = loadData()
-    const mallNames = [...new Set(all.map(d => d['商场名称']).filter(Boolean))].sort()
-    const types = [...new Set(all.map(d => d['商户类型']).filter(Boolean))].sort()
-    const classifications = [...new Set(all.map(d => d['归类']).filter(Boolean))].sort()
-    res.json({ success: true, data: { mallNames, types, classifications } })
+    res.json({ success: true, data: buildOptions() })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
 })
 
-// GET /api/mall-tenants/compare?malls=商场A,商场B&types=分类1,分类2&byClassification=true
+/**
+ * GET /api/mall-tenants/compare?mallIds=id1,id2&types=..&byClassification=true
+ * 兼容：?malls=商场A,商场B（内部走 resolve 反查，名称口径）
+ */
 router.get('/compare', authenticate, (req, res) => {
   try {
-    const all = loadData()
-    const mallNames = (req.query.malls || '').split(',').filter(Boolean)
-    const selectedTypes = (req.query.types || '').split(',').filter(Boolean)
-    const byClassification = req.query.byClassification === 'true'
-
-    const result = []
-    for (const name of mallNames) {
-      const mallTenants = all.filter(d => d['商场名称'] === name)
-      const total = mallTenants.length
-      const typeCounts = {}
-      for (const t of mallTenants) {
-        const type = byClassification ? (t['归类'] || '未知') : (t['商户类型'] || '未知')
-        typeCounts[type] = (typeCounts[type] || 0) + 1
-      }
-      // 只返回选择的类型
-      const filteredCounts = {}
-      if (selectedTypes.length > 0) {
-        for (const t of selectedTypes) {
-          filteredCounts[t] = typeCounts[t] || 0
-        }
-      }
-      result.push({ 商场名称: name, 商户总数: total, 分类型: selectedTypes.length > 0 ? filteredCounts : typeCounts })
+    const mallIds = (req.query.mallIds || req.query.ids || '').split(',').map(s => s.trim()).filter(Boolean)
+    const mallNames = (req.query.malls || '').split(',').map(s => s.trim()).filter(Boolean)
+    const types = (req.query.types || '').split(',').map(s => s.trim()).filter(Boolean)
+    const byClassification = req.query.byClassification !== 'false'
+    if (!mallIds.length && !mallNames.length) {
+      return res.status(400).json({ success: false, message: '请提供 mallIds 或 malls' })
     }
-    res.json({ success: true, data: result })
+    res.json({ success: true, data: compareMalls({ mallIds, malls: mallNames, types, byClassification }) })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -195,8 +159,8 @@ router.get('/compare', authenticate, (req, res) => {
 // DELETE /api/mall-tenants - 清除所有数据（仅管理员）
 router.delete('/', authenticate, requireAdmin, (req, res) => {
   try {
-    fs.writeFileSync(dataPath, JSON.stringify([], null, 2))
-    invalidateCache()
+    fs.writeFileSync(getDataPath(), JSON.stringify([]))
+    invalidate()
     res.json({ success: true, message: '已清除所有商户数据' })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })

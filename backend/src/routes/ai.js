@@ -11,6 +11,8 @@ import { logAiQuestion } from '../utils/aiQuestionLog.js'
 import { dedupeToolCalls } from '../utils/toolCallGuard.js'
 import { readableUserIds, placeholders } from '../utils/visibleScope.js'
 import { competitorWhere, resolveCompBrands } from '../utils/competitorScope.js'
+// v1.13.483：商户数据进程内直读（⛔ 不再 fetch 自己的公网接口 —— 无 token 恒 401）
+import { resolveMall, findMallById, statsByMallId, compareMalls, listMalls, normCity } from '../utils/mallTenantsStore.js'
 
 const router = express.Router()
 
@@ -463,48 +465,116 @@ async function executeCityDataQuery(args) {
   return { success: true, summary: items.join('\n'), data: c }
 }
 
-// ==== 商场商户查询 ====
+// ==== 商场商户查询（v1.13.483：改进程内 + 名→ID 先解析）====
+//
+// 🔴 旧实现是 `fetch('https://mka-online.cn/api/mall-tenants?keyword=…')` **不带 Authorization**
+//   ⇒ authenticate 恒 401 ⇒ d.success undefined ⇒ 永远回「查询失败」。
+//   改为直接调用 mallTenantsStore（同一份 mtime 缓存），顺带不再按名称 LIKE 撞同名商场。
+const MALL_RESOLVE_NOTE = '（本系统商户库只覆盖部分商场，未收录≠该商场没有餐厅）'
+
+/** 多候选时是否敢自动取首席：仅当 top1 商户数是第二名的 2 倍以上、且 ≥20 家 */
+function pickDominant(matches) {
+  if (!matches.length) return null
+  if (matches.length === 1) return matches[0]
+  const [a, b] = matches
+  if (a.count >= 20 && a.count >= b.count * 2) return a
+  return null
+}
+
+function mallsBrief(matches, max = 8) {
+  return matches.slice(0, max)
+    .map(m => `${m.name}（${normCity(m.city) || '未知城市'}，${m.count} 家商户）`)
+    .join('；')
+}
+
 async function executeMallTenantsQuery(args) {
-  const { mall_name, classification, limit = 10 } = args
-  if (!mall_name) return { success: false, error: '请提供商场名称' }
-  const params = new URLSearchParams({ pageSize: 50, keyword: mall_name })
-  if (classification) params.set('classification', classification)
-  const r = await fetchWithTimeout(`https://mka-online.cn/api/mall-tenants?${params}`, {}, DEFAULT_HTTP_TIMEOUT_MS)
-  const d = await r.json()
-  if (!d.success) return { success: false, error: '查询失败' }
-  const tenants = d.data || []
-  // 按归类统计
-  const byClass = {}
-  for (const t of tenants) {
-    const cls = t['归类'] || t['商户类型'] || '未知'
-    byClass[cls] = (byClass[cls] || 0) + 1
+  const { mall_name, mall_id, classification, limit = 10 } = args
+  if (!mall_name && !mall_id) return { success: false, error: '请提供商场名称或商场ID' }
+
+  const r = mall_id
+    ? { level: 'id', matches: [findMallById(mall_id)].filter(Boolean) }
+    : resolveMall(mall_name)
+
+  if (r.level === 'none' || !r.matches.length) {
+    return {
+      success: true,
+      resolved: false,
+      summary: `「${mall_name || mall_id}」未收录餐饮商户数据${MALL_RESOLVE_NOTE}。`
+        + `\n⛔ 不要据此推断该商场没有餐厅，也不要用相邻商场的数据代替。`,
+      data: { total: 0, resolved: false, mallName: mall_name || '' },
+    }
   }
-  const classSummary = Object.entries(byClass).sort((a, b) => b[1] - a[1])
+
+  const hit = pickDominant(r.matches)
+  if (!hit) {
+    return {
+      success: true,
+      resolved: false,
+      ambiguous: true,
+      summary: `「${mall_name}」在商户库里对应多家商场，请用户指定城市或完整名称：\n${mallsBrief(r.matches)}`,
+      data: { total: 0, resolved: false, candidates: r.matches.slice(0, 8) },
+    }
+  }
+
+  const st = statsByMallId(hit.mallId, { classification: classification || '' })
+  const classSummary = Object.entries(st.byClassification).sort((a, b) => b[1] - a[1])
     .map(([k, v]) => `${k} ${v}家`).join('；')
-  const list = tenants.slice(0, limit).map(t =>
+  const list = st.rows.slice(0, limit).map(t =>
     `${t['商户名称']}（${t['商户类型'] || '-'}，${t['所在楼层'] || '-'}）`
   ).join('\n')
+  const alias = (hit.name !== mall_name && mall_name) ? `（用户说「${mall_name}」→ 匹配「${hit.name}」）` : ''
+  const autoNote = r.matches.length > 1 ? `\n（另有 ${r.matches.length - 1} 家近似商场，已按商户数最多取此家）` : ''
   return {
     success: true,
-    summary: `「${mall_name}」共 ${tenants.length} 家商户\n分类统计：${classSummary}\n商户列表：\n${list}`,
-    data: { total: tenants.length, byClassification: byClass, list: tenants.slice(0, limit) }
+    resolved: true,
+    summary: `「${hit.name}」${alias}共 ${st.total} 家商户${classification ? `（仅 ${classification}）` : ''}`
+      + `\n分类统计：${classSummary || '-'}\n商户列表：\n${list || '-'}${autoNote}`,
+    data: {
+      mallId: hit.mallId, mallName: hit.name, city: hit.city,
+      total: st.total, byClassification: st.byClassification, byType: st.byType,
+      list: st.rows.slice(0, limit),
+    },
   }
 }
 
 // ==== 商场商户对比 ====
 async function executeMallTenantsCompare(args) {
-  const { malls, by_classification = true } = args
-  if (!malls || malls.length < 2) return { success: false, error: '请至少选择2个商场' }
-  const params = new URLSearchParams({ malls: malls.join(','), byClassification: String(by_classification) })
-  const r = await fetchWithTimeout(`https://mka-online.cn/api/mall-tenants/compare?${params}`, {}, DEFAULT_HTTP_TIMEOUT_MS)
-  const d = await r.json()
-  if (!d.success) return { success: false, error: '对比失败' }
-  const lines = d.data.map(m =>
-    `${m['商场名称']}: 共${m['商户总数']}家` + (m['分类型']
+  const { malls, mall_ids, by_classification = true } = args
+  const ids = Array.isArray(mall_ids) ? mall_ids : []
+  const names = Array.isArray(malls) ? malls : []
+  if (ids.length + names.length < 2) return { success: false, error: '请至少选择2个商场' }
+
+  // 逐个解析：解析不到的**单独点名**，⛔ 不用别的商场顶替、⛔ 静默丢一行
+  const resolvedIds = []
+  const missing = []
+  for (const id of ids) {
+    if (findMallById(id)) resolvedIds.push(id)
+    else missing.push(id)
+  }
+  for (const name of names) {
+    const r = resolveMall(name)
+    const hit = r.level === 'none' ? null : pickDominant(r.matches)
+    if (hit) resolvedIds.push(hit.mallId)
+    else missing.push(name)
+  }
+
+  if (resolvedIds.length < 2) {
+    return {
+      success: true,
+      resolved: false,
+      summary: `可对比的商场不足 2 家，无法做对比。\n解析不到：${missing.join('、') || '无'}${MALL_RESOLVE_NOTE}`,
+      data: [],
+    }
+  }
+
+  const rows = compareMalls({ mallIds: resolvedIds, byClassification: by_classification })
+  const lines = rows.map(m =>
+    `${m.label || m['商场名称']}: 共${m['商户总数']}家` + (m['分类型']
       ? '\n  ' + Object.entries(m['分类型']).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join(' ')
       : '')
   )
-  return { success: true, summary: lines.join('\n\n'), data: d.data }
+  if (missing.length) lines.push(`\n⚠️ 以下商场未收录商户数据，未参与对比：${missing.join('、')}`)
+  return { success: true, resolved: true, summary: lines.join('\n\n'), data: rows }
 }
 
 // ==== 开店余地分析 ====
@@ -813,3 +883,7 @@ router.post('/site-advice', authenticate, async (req, res) => {
 })
 
 export default router
+
+// v1.13.483：导出两个商户工具的**进程内实现**供单测直接调（⛔ 不要为了测再走 HTTP）。
+// 它们不依赖 req，只吃 args，纯读。
+export { executeMallTenantsQuery, executeMallTenantsCompare }

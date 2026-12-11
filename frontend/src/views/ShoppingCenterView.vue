@@ -514,7 +514,10 @@
           </div>
         </div>
         <div class="filter-bar">
-          <el-input v-model="tenantKeyword" placeholder="搜索商场名称" aria-label="搜索商场名称" style="width:200px" clearable>
+          <el-select v-model="tenantFilterMallId" placeholder="按商场" aria-label="按商场筛选（商户列表）" style="width:200px" clearable filterable>
+            <el-option v-for="m in tenantMallOptions" :key="m.id" :label="`${m.label}（${m.count}）`" :value="m.id" />
+          </el-select>
+          <el-input v-model="tenantKeyword" placeholder="搜索商场/商户名称" aria-label="搜索商场或商户名称" style="width:200px" clearable>
             <template #prefix><el-icon><Search /></el-icon></template>
           </el-input>
           <el-select v-model="tenantFilterCity" placeholder="按城市" aria-label="按城市筛选（商户列表）" style="width:120px" clearable>
@@ -573,16 +576,18 @@
         <el-input v-model="tcSearchKeyword" placeholder="搜索商场名称" style="width:300px" clearable />
         <div v-show="tcSelectedList.length > 0" style="margin-bottom:12px">
           <div style="font-size:12px;color:#666;margin-bottom:6px">已选择 ({{ tcSelectedList.length }}/5)：</div>
-          <el-tag v-for="s in tcSelectedList" :key="s" closable @close="tcRemoveItem(s)" style="margin-right:8px;margin-bottom:4px">{{ s }}</el-tag>
+          <el-tag v-for="id in tcSelectedList" :key="id" closable @close="tcRemoveItem(id)" style="margin-right:8px;margin-bottom:4px">{{ tcMallLabel(id) }}</el-tag>
         </div>
         <div style="max-height:350px;overflow-y:auto;border:1px solid #ebeef5;border-radius:4px;padding:8px">
-          <div v-for="name in tcFilteredMallList" :key="name"
-            :style="{ display:'flex', alignItems:'center', padding:'6px 8px', cursor:'pointer', borderBottom:'1px solid #f5f5f5', background: tcSelectedList.includes(name) ? 'var(--el-color-primary-light-9)' : 'white' }"
-            @click="tcToggleItem(name)">
-            <el-button :type="tcSelectedList.includes(name) ? 'primary' : 'default'" size="small" style="margin-right:12px">
-              {{ tcSelectedList.includes(name) ? '已选' : '选择' }}
+          <!-- v1.13.483：按 mallId 选（⛔ 按名称：同名跨城的「宝龙广场」会被合并成一家） -->
+          <div v-for="m in tcFilteredMallList" :key="m.id"
+            :style="{ display:'flex', alignItems:'center', padding:'6px 8px', cursor:'pointer', borderBottom:'1px solid #f5f5f5', background: tcSelectedList.includes(m.id) ? 'var(--el-color-primary-light-9)' : 'white' }"
+            @click="tcToggleItem(m.id)">
+            <el-button :type="tcSelectedList.includes(m.id) ? 'primary' : 'default'" size="small" style="margin-right:12px">
+              {{ tcSelectedList.includes(m.id) ? '已选' : '选择' }}
             </el-button>
-            <span>{{ name }}</span>
+            <span>{{ m.label }}</span>
+            <span style="margin-left:auto;font-size:12px;color:var(--text-secondary)">{{ m.count }} 家商户</span>
           </div>
           <div v-if="tcFilteredMallList.length === 0" style="text-align:center;padding:20px;color:var(--text-secondary)">未找到匹配的商场</div>
         </div>
@@ -597,16 +602,16 @@
       <div v-if="tcStep === 2">
         <el-table :data="tcTransposedData" border stripe size="small" style="width:100%" :header-cell-style="{ background: '#f0f5ff', color: '#303133', fontWeight: 600 }">
           <el-table-column prop="分类" label="分类" min-width="120" />
-          <el-table-column v-for="mall in tcSelectedList" :key="mall" :label="mall" align="right" min-width="100">
+          <el-table-column v-for="id in tcSelectedList" :key="id" :label="tcMallLabel(id)" align="right" min-width="100">
             <template #default="{ row }">
-              <span :style="row[mall] === row._max ? 'color:#e74c3c;font-weight:700' : ''">{{ row[mall] }}</span>
+              <span :style="row[id] === row._max ? 'color:#e74c3c;font-weight:700' : ''">{{ row[id] }}</span>
             </template>
           </el-table-column>
         </el-table>
         <div style="margin-top:16px">
           <div style="font-size:13px;color:#666;margin-bottom:8px">分类占比饼图：</div>
           <el-select v-model="tcChartMall" placeholder="选择商场查看分类占比" style="width:300px">
-            <el-option v-for="m in tcSelectedList" :key="m" :label="m" :value="m" />
+            <el-option v-for="id in tcSelectedList" :key="id" :label="tcMallLabel(id)" :value="id" />
           </el-select>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;">
@@ -654,6 +659,8 @@ const tenantData = ref([])
 const tenantTotal = ref(0)
 const tenantMallCount = ref(0)
 const tenantKeyword = ref('')
+// v1.13.483：按商场精确筛选（mallId = 购物中心 store_code；⛔ 按名称会撞同名商场）
+const tenantFilterMallId = ref('')
 const tenantFilterCity = ref('')
 const tenantFilterDistrict = ref('')
 const tenantFilterBizCircle = ref('')
@@ -673,10 +680,12 @@ const tenantDistrictOptions = ref([])
 const tenantBizCircleOptions = ref([])
 const tenantTypeOptions = ref([])
 const tenantClassificationOptions = ref([])
+// 商场下拉（带 id / 商户数，来自 /options，打开 Tab 时拉一次）
+const tenantMallOptions = ref([])
 
 // 是否有激活的筛选条件
 const hasTenantFilter = computed(() =>
-  tenantKeyword.value || tenantFilterCity.value || tenantFilterDistrict.value ||
+  tenantKeyword.value || tenantFilterMallId.value || tenantFilterCity.value || tenantFilterDistrict.value ||
   tenantFilterBizCircle.value || tenantFilterType.value || tenantFilterClassification.value
 )
 
@@ -1470,6 +1479,7 @@ const loadTenants = async () => {
     const params = new URLSearchParams({
       page: tenantCurrentPage.value,
       pageSize: tenantPageSize.value,
+      mallId: tenantFilterMallId.value,
       keyword: tenantKeyword.value,
       city: tenantFilterCity.value,
       district: tenantFilterDistrict.value,
@@ -1500,6 +1510,7 @@ const loadTenants = async () => {
 // 清除筛选
 const clearTenantFilters = () => {
   tenantKeyword.value = ''
+  tenantFilterMallId.value = ''
   tenantFilterCity.value = ''
   tenantFilterDistrict.value = ''
   tenantFilterBizCircle.value = ''
@@ -1553,9 +1564,18 @@ const handleClearAllTenants = async () => {
   } catch (e) { if (e !== 'cancel') console.error(e) }
 }
 
+// 商场下拉（按 mallId 筛选用；526 项带 search，一次拉完不分页）
+const loadTenantOptions = async () => {
+  try {
+    const r = await fetch('/api/mall-tenants/options', { headers: scAuthHeaders() })
+    const d = await r.json()
+    if (d.success && Array.isArray(d.data?.malls)) tenantMallOptions.value = d.data.malls
+  } catch (e) { console.error('[Tenants] 选项加载失败:', e) }
+}
+
 // Tab 切换自动加载
 watch(scActiveTab, (tab) => {
-  if (tab === 'tenants') { tenantCurrentPage.value = 1; loadTenants() }
+  if (tab === 'tenants') { tenantCurrentPage.value = 1; loadTenantOptions(); loadTenants() }
 })
 
 // ====== 商场商户对比 ======
@@ -1578,9 +1598,10 @@ watch(tcChartMall, (mall) => {
 })
 
 // 渲染分类占比饼图
-const renderTcPieChart = (mall) => {
+const renderTcPieChart = (mallId) => {
   const raw = tcCompareData.value
-  const mallData = raw.find(r => r['商场名称'] === mall)
+  const mallData = raw.find(r => r.mallId === mallId)
+  const mall = tcMallLabel(mallId)
   if (!mallData || !mallData.分类型) return
   if (!tcChartRef.value) return
   if (!tcChartInstance) tcChartInstance = echarts.init(tcChartRef.value)
@@ -1627,7 +1648,6 @@ const renderTcPieChart = (mall) => {
 const tcTransposedData = computed(() => {
   const raw = tcCompareData.value
   if (!raw.length) return []
-  const mallNames = raw.map(r => r['商场名称'])
   const allTypes = new Set()
   for (const r of raw) {
     allTypes.add('商户总数')
@@ -1642,7 +1662,8 @@ const tcTransposedData = computed(() => {
     let maxVal = -1
     for (const r of raw) {
       let val = type === '商户总数' ? r['商户总数'] : (r.分类型?.[type] ?? 0)
-      row[r['商场名称']] = val
+      // v1.13.483：列 key 用 mallId（同名跨城两家「宝龙广场」不会被压成一列）
+      row[r.mallId || r['商场名称']] = val
       if (val > maxVal) maxVal = val
     }
     row._max = maxVal
@@ -1652,16 +1673,24 @@ const tcTransposedData = computed(() => {
 
 const tcFilteredMallList = computed(() => {
   const kw = tcSearchKeyword.value.trim().toLowerCase()
-  return kw ? tcMallNames.value.filter(n => n.toLowerCase().includes(kw)) : tcMallNames.value
+  return kw ? tcMallList.value.filter(m => m.label.toLowerCase().includes(kw) || m.name.toLowerCase().includes(kw)) : tcMallList.value
 })
 
-const tcMallNames = ref([])
+// v1.13.483：对比按商场ID（= store_code），⛔ 按名称 —— 同名跨城会被合并成一家
+const tcMallList = ref([])
+const tcMallLabel = (id) => {
+  const m = tcMallList.value.find(x => x.id === id)
+  if (m) return m.label
+  // options 拉失败时回落：compare 返回里自带 label
+  const r = tcCompareData.value.find(x => x.mallId === id)
+  return r ? (r.label || r['商场名称'] || id) : id
+}
 const tcLoadMallList = async () => {
   try {
     const r = await fetch('/api/mall-tenants/options', { headers: scAuthHeaders() })
     const d = await r.json()
     if (d.success) {
-      tcMallNames.value = d.data.mallNames || []
+      tcMallList.value = d.data.malls || (d.data.mallNames || []).map(n => ({ id: n, name: n, label: n, count: 0 }))
       tcClassificationOptions.value = d.data.classifications || d.data.types || []
     }
   } catch(e) { console.error('[TenantCompare] 加载失败:', e) }
@@ -1676,14 +1705,14 @@ const openTenantCompare = () => {
   tcLoadMallList()
 }
 
-const tcToggleItem = (name) => {
-  const idx = tcSelectedList.value.indexOf(name)
+const tcToggleItem = (id) => {
+  const idx = tcSelectedList.value.indexOf(id)
   if (idx >= 0) tcSelectedList.value.splice(idx, 1)
-  else if (tcSelectedList.value.length < 5) tcSelectedList.value.push(name)
+  else if (tcSelectedList.value.length < 5) tcSelectedList.value.push(id)
 }
 
-const tcRemoveItem = (name) => {
-  const idx = tcSelectedList.value.indexOf(name)
+const tcRemoveItem = (id) => {
+  const idx = tcSelectedList.value.indexOf(id)
   if (idx >= 0) tcSelectedList.value.splice(idx, 1)
 }
 
@@ -1691,7 +1720,7 @@ const tcStartCompare = async () => {
   tcLoading.value = true
   try {
     const params = new URLSearchParams({
-      malls: tcSelectedList.value.join(','),
+      mallIds: tcSelectedList.value.join(','),
       types: tcSelectedTypes.value.join(','),
       byClassification: 'true'
     })
@@ -1714,7 +1743,7 @@ const onTcResize = () => { if (tcChartInstance) tcChartInstance.resize() }
 window.addEventListener('resize', onTcResize)
 
 // 筛选变化时重置商户翻页到第1页并重新加载
-watch([tenantKeyword, tenantFilterCity, tenantFilterDistrict, tenantFilterBizCircle, tenantFilterType, tenantFilterClassification], (newVals, oldVals) => {
+watch([tenantKeyword, tenantFilterCity, tenantFilterDistrict, tenantFilterBizCircle, tenantFilterType, tenantFilterClassification, tenantFilterMallId], (newVals, oldVals) => {
   // 城市变化时清除区县和商圈
   if (newVals[1] !== oldVals[1]) {
     tenantFilterDistrict.value = ''
