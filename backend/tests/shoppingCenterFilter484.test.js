@@ -229,11 +229,13 @@ describe('E. 前端守卫', () => {
     expect(VIEW).toMatch(/el-table__header th \.cell\)\s*\{[\s\S]{0,40}white-space:\s*nowrap/)
   })
 
-  it('E5 filteredList 与后端判据等价：城市/区县走 includes、三档阈值走 gteFilter', () => {
+  it('E5 filteredList 与后端判据等价：城市/区县走 includes（485 起加「恰好等于 ⇒ 精确」）、三档阈值走 gteFilter', () => {
     const i = script.indexOf('const filteredList')
     const body = script.slice(i, script.indexOf('const scTableData', i))
-    expect(body).toMatch(/matchCity = !city \|\| \(item\.city \|\| ''\)\.includes\(city\)/)
-    expect(body).toMatch(/matchDistrict = !district \|\| \(item\.district \|\| ''\)\.includes\(district\)/)
+    // 484 的判据是纯 includes；485 在其前面加了一层「store 里存在同值 ⇒ 精确」，等价于后端 textFilterClause
+    expect(body).toMatch(/exactCity = !!city && store\.shoppingCenters\.some\(i => \(i\.city \|\| ''\) === city\)/)
+    expect(body).toMatch(/matchCity = !city \|\| \(exactCity \? \(item\.city \|\| ''\) === city : \(item\.city \|\| ''\)\.includes\(city\)\)/)
+    expect(body).toMatch(/matchDistrict = !district \|\| \(exactDistrict \? \(item\.district \|\| ''\) === district : \(item\.district \|\| ''\)\.includes\(district\)\)/)
     expect(body).toMatch(/matchGrowth = gteFilter\(filterGrowthMin\.value, rowGrowth\(item\)\)/)
     expect(body).toMatch(/matchArea = gteFilter\(filterAreaMin\.value, numOrNull\(item\.area_wan\)\)/)
   })

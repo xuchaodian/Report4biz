@@ -99,7 +99,8 @@
         controls-position="right"
         style="width: 130px"
         clearable
-        @change="handleSearch"
+        @input="handleNumericInput"
+        @change="flushNumericSearch"
       />
 
       <el-input-number
@@ -111,21 +112,24 @@
         controls-position="right"
         style="width: 140px"
         clearable
-        @change="handleSearch"
+        @input="handleNumericInput"
+        @change="flushNumericSearch"
       />
 
       <!-- v1.13.484：增量 / 面积三档筛选。手输即生效（:controls="false" 省出输入宽度）。
            🔴 增量可以输负数：看「近半年掉得最多的」就打 -100，
               故 ⛔ 不要给 growth 设 :min="0"（后端 thresholdOrNull 也只把「空」当不筛）。
            🔴 为什么用 #prefix 而不是只靠 placeholder：placeholder 在**填了值之后就消失**，
-              一排「200」「20.0」谁也认不出是哪个条件（截图为证）。prefix 常显，空/满都不丢语义。 -->
+              一排「200」「20.0」谁也认不出是哪个条件（截图为证）。prefix 常显，空/满都不丢语义。
+           🔴 v1.13.485：@input 走 400ms debounce 即时筛（边打边筛），@change 只做「失焦兜底 + 签名去重」。 -->
       <el-input-number
         v-model="filterGrowthMin"
         aria-label="近6月评论增量不低于"
         :controls="false"
         :value-on-clear="null"
         style="width: 136px"
-        @change="handleSearch"
+        @input="handleNumericInput"
+        @change="flushNumericSearch"
       >
         <template #prefix><span class="filt-prefix">近6月≥</span></template>
       </el-input-number>
@@ -136,7 +140,8 @@
         :controls="false"
         :value-on-clear="null"
         style="width: 136px"
-        @change="handleSearch"
+        @input="handleNumericInput"
+        @change="flushNumericSearch"
       >
         <template #prefix><span class="filt-prefix">近1年≥</span></template>
       </el-input-number>
@@ -149,13 +154,17 @@
         :controls="false"
         :value-on-clear="null"
         style="width: 148px"
-        @change="handleSearch"
+        @input="handleNumericInput"
+        @change="flushNumericSearch"
       >
         <template #prefix><span class="filt-prefix">面积≥</span></template>
         <template #suffix><span class="filt-prefix">万㎡</span></template>
       </el-input-number>
 
       <span class="统计">共 {{ scTableTotal }} 条数据</span>
+      <!-- v1.13.485：城市 / 区县「恰好等于库内名称 ⇒ 精确，否则包含」。落到包含匹配时必须说出来，
+           否则用户打「兴安」看到 兴安盟 + 大兴安岭地区 会以为数据不准。 -->
+      <span v-if="fuzzyFilterHint" class="filt-hint" :title="fuzzyFilterHintTitle">{{ fuzzyFilterHint }}</span>
       <el-button v-if="hasActiveFilters" type="warning" plain @click="handleClearFilters">
         <el-icon><Close /></el-icon>清除筛选
       </el-button>
@@ -902,16 +911,21 @@ const filteredList = computed(() => {
   //   否则「表格筛出 N 条、地图亮另一批点」。为此 store 的 light 拉取刻意保留了
   //   address / store_code / trade_area / area_wan / 三期评论（见 shoppingCenterStore）。
   // 🔴 v1.13.484：城市 / 区县从「等值」改成「包含」（与后端 LIKE 一致）。
+  // 🔴🔴 v1.13.485：再加一层「恰好等于库内名称 ⇒ 精确」（与后端 textFilterClause 等价）。
+  //   判据来源必须是 store 里真实存在过的取值，⛔ 不要用 `endsWith('市')` 之类猜「像不像全名」；
+  //   否则「兴安」（兴安盟 / 大兴安岭地区）这类子串城市会与后端筛出不同的行。
   const kw = (searchKeyword.value || '').trim().toLowerCase()
   const city = (filterCity.value || '').trim()
   const district = (filterDistrict.value || '').trim()
+  const exactCity = !!city && store.shoppingCenters.some(i => (i.city || '') === city)
+  const exactDistrict = !!district && store.shoppingCenters.some(i => (i.district || '') === district)
   return store.shoppingCenters.filter(item => {
     const matchKeyword = !kw ||
       (item.name || '').toLowerCase().includes(kw) ||
       (item.address || '').toLowerCase().includes(kw) ||
       (item.store_code || '').toLowerCase().includes(kw)
-    const matchCity = !city || (item.city || '').includes(city)
-    const matchDistrict = !district || (item.district || '').includes(district)
+    const matchCity = !city || (exactCity ? (item.city || '') === city : (item.city || '').includes(city))
+    const matchDistrict = !district || (exactDistrict ? (item.district || '') === district : (item.district || '').includes(district))
     const matchTradeArea = !filterTradeArea.value || item.trade_area === filterTradeArea.value
     const matchCategory = !filterCategory.value || item.store_category === filterCategory.value
     const matchStars = gteFilter(filterStarsMin.value, numOrNull(item.stars))
@@ -928,6 +942,8 @@ const filteredList = computed(() => {
 const scTableData = ref([])
 const scTableTotal = ref(0)
 const scTableLoading = ref(false)
+// v1.13.485：后端回传的「这次城市/区县是精确还是包含匹配」，用于在统计行右侧说明成因
+const matchMode = ref({ city: '', district: '' })
 const loadShoppingCenterTable = async () => {
   scTableLoading.value = true
   try {
@@ -950,6 +966,7 @@ const loadShoppingCenterTable = async () => {
     if (d.success) {
       scTableData.value = d.data
       scTableTotal.value = d.total
+      matchMode.value = d.matchMode || { city: '', district: '' }
       // v1.13.480：商圈下拉用服务端的频次前 300（带 city 时按城市收窄），
       //   本地 de-dup 会得到 8,410 项，下拉直接卡死。
       if (d.filterOptions) tradeAreaOptions.value = d.filterOptions.tradeArea || []
@@ -973,7 +990,64 @@ const handleSearch = () => {
   loadShoppingCenterTable()
 }
 
+// 🔴🔴 v1.13.485：五个数值筛选（星级 / 评论数 / 近6月 / 近1年 / 面积）改「边打边筛」。
+//   原来只有 `@change`，而 el-input-number 的 change **只在失焦 / 回车 / 点上下箭头时**触发 ——
+//   用户打完「200」看着表格没动，只会认为筛选坏了（484 上线实测就踩到这个，`press Tab` 甚至不触发 blur）。
+//   ⚠️⛔ 不能直接 `@input="handleSearch"`：EP 2.13.7 的 handleInput 是**先 emit('input')、
+//     后 emit('update:modelValue')** ⇒ 在 input 处理器里同步读 ref 拿到的是**上一个**字符，
+//     打「200」会依次按 2 / 20 去筛（多两次请求、还会闪出错误的条数）。
+//     所以必须 setTimeout 到下一拍之后读（那时 ref 已是稳定值）。
+const NUMERIC_DEBOUNCE_MS = 400
+let numericTimer = null
+let lastNumericSig = ''
+// 清空筛选期间压住数值框带出来的 change（见 handleClearFilters 的说明）
+let clearingNumeric = false
+const numericSig = () => [filterStarsMin, filterCommentsMin, filterGrowthMin, filterGrowthYearMin, filterAreaMin]
+  .map(r => (r.value ?? '')).join('|')
+const clearNumericTimer = () => { if (numericTimer) { clearTimeout(numericTimer); numericTimer = null } }
+// debounce 落地后、用户接着失焦还会来一次 @change（值没变）⇒ 用签名去重，避免「输一次发两个请求」
+const flushNumericSearch = () => {
+  clearNumericTimer()
+  if (clearingNumeric) return
+  const sig = numericSig()
+  if (sig === lastNumericSig) return
+  lastNumericSig = sig
+  handleSearch()
+}
+const handleNumericInput = () => {
+  clearNumericTimer()
+  numericTimer = setTimeout(() => { numericTimer = null; flushNumericSearch() }, NUMERIC_DEBOUNCE_MS)
+}
+
+// v1.13.485：城市 / 区县落到「包含匹配」时才提示（精确匹配是用户预期，不必解释）
+const fuzzyFilterHint = computed(() => {
+  const parts = []
+  if (matchMode.value.city === 'fuzzy') parts.push('城市')
+  if (matchMode.value.district === 'fuzzy') parts.push('区县')
+  return parts.length ? `（${parts.join(' / ')}按包含匹配）` : ''
+})
+const fuzzyFilterHintTitle = '输入值与库内名称不完全一致，因此按包含匹配（会带上名称包含该文字的其他城市/区县）；输入完整名称即为精确匹配'
+
+// 🔴🔴 v1.13.485：`el-input-number` 的「未提交原始文本」会压过 modelValue ——
+//   在框里打完数字**没失焦**就点「清除筛选」：model 已置 null（后端也确实按「不筛」返回了全量），
+//   但框里仍显示旧数字（displayValue 优先取 data.userInput，见 EP 的 watch(modelValue)：
+//   `if (data.userInput === null && ...)` 才跟随 props）。更糟的是这段旧文本会在下一次
+//   失焦 / 重挂时当 change 提交，把刚清掉的筛选项**悄悄装回去** —— 用户看到「清空了却恒 0 条」。
+//   实测复现：输 999 不失焦 → 点清除 → 总数先回 571、随后又一个提升到 1 条（growthMin=999）。
+//   修法：清空前**先把焦点所在的数值框 blur 掉**（blur ⇒ EP 的 setCurrentValue 会把 userInput 归 null，
+//   display 之后才跟随 props），⛔ 不要用「换 key 重挂」：被移除的焦点元素会补发一次 change，
+//   反而把旧值装回 model（同一 bug 换了个触发点）。
+const blurActiveNumeric = () => {
+  const ae = document.activeElement
+  if (ae && typeof ae.blur === 'function' && ae.closest && ae.closest('.el-input-number')) ae.blur()
+}
+
 const handleClearFilters = () => {
+  clearNumericTimer()
+  // ① 提交掉挂着的未提交文本，并压住它带出来的那次 change（否则清空前会多发一个旧值请求）
+  clearingNumeric = true
+  blurActiveNumeric()
+  lastNumericSig = ''
   searchKeyword.value = ''
   filterCity.value = ''
   filterDistrict.value = ''
@@ -992,6 +1066,8 @@ const handleClearFilters = () => {
   currentPage.value = 1
   loadShoppingCenterTable()
   currentPage.value = 1
+  // ② change 可能被排到下一个 tick（Vue 事件队列），压到下一拍末才放开
+  nextTick(() => { clearingNumeric = false })
 }
 
 const showAddDialog = () => {
@@ -1951,6 +2027,13 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
+}
+/* v1.13.485：城市/区县落到「包含匹配」时的说明（跟在「共 N 条数据」后面，只在该状态下出现） */
+.filt-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: help;
 }
 .data-table {
   flex: 1;

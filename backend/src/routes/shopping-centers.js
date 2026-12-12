@@ -71,6 +71,22 @@ function thresholdOrNull(v) {
   return Number.isFinite(n) ? n : null
 }
 
+// v1.13.485：城市 / 区县「输入值正好等于库内某个真实取值 ⇒ 精确匹配，否则才模糊匹配」。
+// 🔴 为什么不能只留 LIKE（484 的做法）：中文行政区名互为子串的情况不少 ——
+//   输「兴安」会同时命中**兴安盟**和**大兴安岭地区**，输「新区」会命中**浦东新区**和**新区**
+//   （黑龙江鹤岗市真有「新区」这个区）。用户打全名就是想看那一个，不该被别的城市稀释。
+// ⚠️ 但也不能改成一律 `=`：359 城 / 2,000+ 区县没法下拉查找，用户只会打「上海」「闵行」，
+//   一律等值 ⇒ 恒 0 条（这正是 484 把 `=` 改 LIKE 的原因）。两者必须**按输入值自身判断**。
+// 判据来源是库本身（`SELECT 1 ... = ? LIMIT 1`），⛔ 不要拿用户输入去猜「像不像全名」
+//   （`endswith('市')` 这类启发式在「吉林市/吉林」「xx地区」上必错，479 已踩过一次）。
+// 返回 { sql, param, exact }，供 WHERE 与 filterOptions 的收窄子句**共用同一份判据**。
+function textFilterClause(db, col, value) {
+  const exists = !!db.prepare(`SELECT 1 FROM shopping_centers WHERE ${col} = ? LIMIT 1`).get(value)
+  return exists
+    ? { sql: `${col} = ?`, param: value, exact: true }
+    : { sql: `${col} LIKE ?`, param: `%${value}%`, exact: false }
+}
+
 // 城市是否已带行政区后缀（用于警告「疑似未归一」，不阻塞导入）
 const CITY_SUFFIX = ['市', '州', '地区', '盟', '县', '林区']
 function cityLooksNormalized(city) {
@@ -198,7 +214,8 @@ router.get('/', authenticate, (req, res) => {
     const keyword = (req.query.keyword || '').trim()
     // 🔴 v1.13.484：城市 / 区县改「可手动输入」⇒ 库里存的是「上海市」「闵行区」，
     //   用户只打「上海」「闵行」也必须命中，故两者从 `=` 改 `LIKE %v%`。
-    //   ⚠️ 前端 filteredList 同步改成 includes()，两边判据保持逐条等价（见 ShoppingCenterView）。
+    // v1.13.485：再补「输入值恰好等于库内取值 ⇒ 走精确」—— 判据见 textFilterClause()。
+    //   ⚠️ 前端 filteredList 同步（store 里存在同值 ⇒ 精确），两边判据保持逐条等价。
     const city = (req.query.city || '').trim()
     const district = (req.query.district || '').trim()
     const category = req.query.category || ''
@@ -211,11 +228,17 @@ router.get('/', authenticate, (req, res) => {
     const areaMin = thresholdOrNull(req.query.areaMin)              // 面积（万㎡）
     const light = req.query.fields === 'light'
 
+    // 🔴 v1.13.485：城市 / 区县改成「恰好等于库内取值 ⇒ 精确，否则包含」。
+    //   判定只做一次，WHERE 与下面 district / tradeArea 的收窄子句共用同一个 clause，
+    //   ⛔ 不要在两处各写一遍 LIKE（一处改精确、一处仍 LIKE ⇒ 下拉列出别的城市的区县）。
+    const cityClause = city ? textFilterClause(db, 'city', city) : null
+    const districtClause = district ? textFilterClause(db, 'district', district) : null
+
     let where = 'WHERE 1=1'
     const params = []
     if (keyword) { where += ' AND (name LIKE ? OR address LIKE ? OR store_code LIKE ?)'; const kw = `%${keyword}%`; params.push(kw, kw, kw) }
-    if (city) { where += ' AND city LIKE ?'; params.push(`%${city}%`) }
-    if (district) { where += ' AND district LIKE ?'; params.push(`%${district}%`) }
+    if (cityClause) { where += ` AND ${cityClause.sql}`; params.push(cityClause.param) }
+    if (districtClause) { where += ` AND ${districtClause.sql}`; params.push(districtClause.param) }
     if (category) { where += ' AND store_category = ?'; params.push(category) }
     if (tradeArea) { where += ' AND trade_area = ?'; params.push(tradeArea) }
     if (starsMin > 0) { where += ' AND (stars IS NOT NULL AND stars >= ?)'; params.push(starsMin) }
@@ -276,9 +299,9 @@ router.get('/', authenticate, (req, res) => {
     // 筛选选项
     const allCity = db.prepare(`SELECT DISTINCT city FROM shopping_centers WHERE city != '' ORDER BY city`).all().map(r => r.city)
     // v1.13.480：区县按当前城市收窄 —— 359 城下全站 DISTINCT district 有 2,000+ 个，下拉没法用
-    // v1.13.484：城市改成模糊输入 ⇒ 这里也必须 LIKE，否则「上海」筛出的结果与「上海市」的区县列表对不上
-    const allDistrict = city
-      ? db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' AND city LIKE ? ORDER BY district`).all(`%${city}%`).map(r => r.district)
+    // v1.13.485：城市子句与 WHERE 用同一份（精确 or 包含），否则「上海」筛出的结果与区县列表对不上
+    const allDistrict = cityClause
+      ? db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' AND ${cityClause.sql} ORDER BY district`).all(cityClause.param).map(r => r.district)
       : db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' ORDER BY district`).all().map(r => r.district)
     const allCategory = db.prepare(`SELECT DISTINCT store_category FROM shopping_centers WHERE store_category != '' ORDER BY store_category`).all().map(r => r.store_category)
     // 🔴 v1.13.479：trade_area 有 8,000+ 个唯一值 ⇒ ⛔ 全量返回会把下拉撑爆。
@@ -288,14 +311,17 @@ router.get('/', authenticate, (req, res) => {
     //   选一个浦东的商圈 ⇒ 与区县打架 ⇒ 恒 0 条。
     const taWhere = ["trade_area != ''"]
     const taParams = []
-    if (city) { taWhere.push('city LIKE ?'); taParams.push(`%${city}%`) }
-    if (district) { taWhere.push('district LIKE ?'); taParams.push(`%${district}%`) }
+    if (cityClause) { taWhere.push(cityClause.sql); taParams.push(cityClause.param) }
+    if (districtClause) { taWhere.push(districtClause.sql); taParams.push(districtClause.param) }
     const taLimit = (city || district) ? '' : 'LIMIT 300'
     const allTradeArea = db
       .prepare(`SELECT trade_area, COUNT(*) c FROM shopping_centers WHERE ${taWhere.join(' AND ')} GROUP BY trade_area ORDER BY c DESC, trade_area ${taLimit}`)
       .all(...taParams).map(r => r.trade_area)
 
-    res.json({ success: true, data, total, page, pageSize, sortBy: sortExpr ? req.query.sortBy : '', sortOrder: sortExpr ? sortDir.toLowerCase() : '', filterOptions: { city: allCity, district: allDistrict, category: allCategory, tradeArea: allTradeArea } })
+    // v1.13.485：matchMode 回传给前端做「包含匹配」提示 ——
+    //   用户以为打全名就是精确筛，实际可能连带匹配到别的城市（如「兴安」⇒ 兴安盟 + 大兴安岭地区），
+    //   界面必须能说明「这次是按包含匹配的」，否则他只会觉得数据不准。
+    res.json({ success: true, data, total, page, pageSize, sortBy: sortExpr ? req.query.sortBy : '', sortOrder: sortExpr ? sortDir.toLowerCase() : '', matchMode: { city: cityClause ? (cityClause.exact ? 'exact' : 'fuzzy') : '', district: districtClause ? (districtClause.exact ? 'exact' : 'fuzzy') : '' }, filterOptions: { city: allCity, district: allDistrict, category: allCategory, tradeArea: allTradeArea } })
   } catch (error) {
     console.error('获取购物中心列表错误:', error)
     res.status(500).json({ message: '获取数据失败' })
