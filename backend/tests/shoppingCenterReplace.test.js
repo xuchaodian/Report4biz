@@ -220,20 +220,21 @@ describe('F. 旧格式兼容', () => {
 })
 
 describe('G. 读取端', () => {
-  it('G1 fields=light 只返回 14 列（480 补 address/store_code/trade_area；481 补回 icon_color/rank_info）', async () => {
+  it('G1 fields=light 只返回 17 列（480 补 address/store_code/trade_area；481 补 icon_color/rank_info；484 补面积与两期评论）', async () => {
     reset()
     await upload('/api/shopping-centers/import-replace', csvBody([rowA, rowB]), adminToken)
     const r = await get('/api/shopping-centers?fields=light')
     expect(r.status).toBe(200)
     const keys = Object.keys(r.body.shoppingCenters[0]).sort()
     expect(keys).toEqual([
-      'address', 'city', 'comments', 'district', 'id', 'icon_color', 'latitude',
-      'longitude', 'name', 'rank_info', 'stars', 'store_category', 'store_code', 'trade_area',
+      'address', 'area_wan', 'city', 'comments', 'comments_202512', 'comments_202606',
+      'district', 'id', 'icon_color', 'latitude', 'longitude', 'name', 'rank_info',
+      'stars', 'store_category', 'store_code', 'trade_area',
     ].sort())
-    // ⛔ 不能带重型列（area_wan/floor/三期评论…）：地图侧用不上，多传就是白扛流量
-    expect(keys).not.toContain('area_wan')
-    expect(keys).not.toContain('comments_202606')
+    // ⛔ 不能带重型列（floor/三期最后一期…）：地图侧用不上，多传就是白扛流量
     expect(keys).not.toContain('floor')
+    expect(keys).not.toContain('comments_202506')
+    expect(keys).not.toContain('open_time')
   })
 
   // 🔴🔴 v1.13.481：480 把 icon_color / rank_info 一起砍掉 ⇒ 地图打点读不到颜色，

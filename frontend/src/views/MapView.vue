@@ -1970,6 +1970,7 @@ import { currentUidOr } from '@/utils/currentUser.js'
 import { scopeBrandsFor, groupByBrand, compPointsForBrand, normBrand, resolveBrandOwners } from '@/utils/brandScope.js'
 import { authHeaders } from '@/utils/authHeaders.js'
 import { saveDraggedPosition } from '@/utils/mapMarkerDrag.js'
+import { commentGrowth, formatGrowth, growthColor } from '@/utils/commentGrowth.js'
 import AiAssistant from '@/components/AiAssistant.vue'
 import PoiResultPanel from '@/components/PoiResultPanel.vue'
 import PoiSearchPanel from '@/components/map/PoiSearchPanel.vue'
@@ -7418,7 +7419,7 @@ const buildAllStoreCluster = () => {
       if (s.latitude && s.longitude) {
         const icon = createSvgIcon('#9370db', 'star', 1.5)
         const marker = L.marker([s.latitude, s.longitude], { icon })
-        marker.bindPopup(`<div style="color:#9370db"><b>购物中心</b><br/>${s.name}<br/>${s.grade || ''} ${s.address || ''}</div>`)
+        marker.bindPopup(buildShoppingCenterPopup(s))
         allStoreClusterGroup.addLayer(marker)
         totalCount++
       }
@@ -7823,6 +7824,28 @@ const updateBrandStoreDisplay = () => {
   if (showCluster.value) buildAllStoreCluster()
 }
 
+// ===== 购物中心 popup —— 唯一真源（v1.13.484）=====
+// 三处消费：聚合模式打点（聚合后展开的单点）/ 加载图层 / 重载图层。
+// 旧实现把 popup 字符串写了三遍，内容还不一致（聚合版只有名称+地址，重载版缺编号/分类/榜单）
+// ⇒ 这次要加「近6月增量 / 近1年增量」，三份各改一遍必然漏。统一走这里。
+const buildShoppingCenterPopup = (store) => {
+  const color = store.icon_color || '#e6a23c'
+  const g6 = commentGrowth(store, '6m')
+  const g12 = commentGrowth(store, '1y')
+  // 需求 2：两档增量紧跟「评论数」下方。无趋势数据给 `-`，⛔ 不要折成 0（0 会被读成「持平」）
+  const growthLine = (label, v) => `<p style="margin: 4px 0;"><strong>${label}:</strong> <span style="color: ${growthColor(v)};${v !== null && v > 0 ? 'font-weight: 600;' : ''}">${formatGrowth(v)}</span></p>`
+  return `<div style="min-width: 200px; font-size: 13px;">
+        <h4 style="margin: 0 0 8px 0; color: ${color};">🏬 ${store.name}</h4>
+        <p style="margin: 4px 0;"><strong>类型:</strong> <span style="color: ${color};">购物中心</span></p>
+        <p style="margin: 4px 0;"><strong>编号:</strong> ${store.store_code || '-'}</p>
+        <p style="margin: 4px 0;"><strong>分类:</strong> ${store.store_category || '-'}</p>
+        <p style="margin: 4px 0;"><strong>地址:</strong> ${(store.city || '') + (store.district || '') + (store.address || '-')}</p>
+        ${store.stars ? `<p style="margin: 4px 0;"><strong>星级:</strong> ⭐ ${store.stars}</p>` : ''}
+        ${store.comments ? `<p style="margin: 4px 0;"><strong>评论数:</strong> ${Number(store.comments).toLocaleString()}</p>` : ''}${growthLine('近6月增量', g6)}${growthLine('近1年增量', g12)}
+        ${store.rank_info ? `<p style="margin: 4px 0;"><strong>榜单:</strong> ${store.rank_info}</p>` : ''}
+      </div>`
+}
+
 // 加载购物中心
 const loadShoppingCenters = async (skipFetch = false) => {
   if (!map) {
@@ -7856,18 +7879,7 @@ const loadShoppingCenters = async (skipFetch = false) => {
   dataToShow.forEach(store => {
     const icon = createSvgIcon(store.icon_color || '#e6a23c', 'pin', 1.0)
 
-    const popupContent = `
-      <div style="min-width: 200px; font-size: 13px;">
-        <h4 style="margin: 0 0 8px 0; color: ${store.icon_color || '#e6a23c'};">🏬 ${store.name}</h4>
-        <p style="margin: 4px 0;"><strong>类型:</strong> <span style="color: ${store.icon_color || '#e6a23c'};">购物中心</span></p>
-        <p style="margin: 4px 0;"><strong>编号:</strong> ${store.store_code || '-'}</p>
-        <p style="margin: 4px 0;"><strong>分类:</strong> ${store.store_category || '-'}</p>
-        <p style="margin: 4px 0;"><strong>地址:</strong> ${(store.city || '') + (store.district || '') + (store.address || '-')}</p>
-        ${store.stars ? `<p style="margin: 4px 0;"><strong>星级:</strong> ⭐ ${store.stars}</p>` : ''}
-        ${store.comments ? `<p style="margin: 4px 0;"><strong>评论数:</strong> ${store.comments.toLocaleString()}</p>` : ''}
-        ${store.rank_info ? `<p style="margin: 4px 0;"><strong>榜单:</strong> ${store.rank_info}</p>` : ''}
-      </div>
-    `
+    const popupContent = buildShoppingCenterPopup(store)
 
     const marker = L.marker([store.latitude, store.longitude], { icon, draggable: !mapLocked.value })
     marker.bindPopup(popupContent)
@@ -7909,7 +7921,7 @@ const reloadShoppingCenterLayer = () => {
   dataToShow.forEach(store => {
     const icon = createSvgIcon(store.icon_color || '#e6a23c', 'pin', 1.0)
     const marker = L.marker([store.latitude, store.longitude], { icon, draggable: !mapLocked.value })
-    marker.bindPopup(`<div style="min-width:200px;font-size:13px;"><h4 style="margin:0 0 8px 0;color:${store.icon_color || '#e6a23c'};">🏬 ${store.name}</h4><p style="margin:4px 0;"><strong>地址:</strong> ${(store.city || '') + (store.district || '') + (store.address || '-')}</p>${store.stars ? `<p style="margin:4px 0;"><strong>星级:</strong> ⭐ ${store.stars}</p>` : ''}${store.comments ? `<p style="margin:4px 0;"><strong>评论数:</strong> ${store.comments.toLocaleString()}</p>` : ''}</div>`)
+    marker.bindPopup(buildShoppingCenterPopup(store))
     marker.on('mousedown', (e) => { L.DomEvent.stopPropagation(e) })
     marker.on('dragend', (e) => applyMarkerDrag({
       marker: e.target,

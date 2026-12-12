@@ -95,10 +95,10 @@ describe('shoppingCenterEditFormGuard：编辑弹窗 7 新字段', () => {
     expect(body).not.toMatch(/filteredIds\.length\s*>\s*0/)
   })
 
-  it('F light 列注释与后端一致（14 列，含渲染依赖 icon_color/rank_info）', () => {
+  it('F light 列注释与后端一致（17 列，含渲染依赖 icon_color/rank_info 与增量/面积三列）', () => {
     const store = read(STORE)
     expect(store).toContain('fields=light')
-    expect(store).toMatch(/14 列/)
+    expect(store).toMatch(/17 列/)
     expect(store).toContain('icon_color')
   })
 })

@@ -61,6 +61,16 @@ function numOrNull(v) {
   return Number.isFinite(n) ? n : null
 }
 
+// v1.13.484：查询侧数值阈值（增量 / 面积）。
+// 🔴 与 starsMin / commentsMin 的写法必须分开：那两个用 `> 0` 判断「有没有传」，
+//   而增量可以是负数（用户要看「近半年掉了多少」⇒ 阈值 -200），`> 0` 会把负数阈值当成
+//   「没传」，筛选静默失效。这里只认「空 / 非数字 = 不筛」，负数是合法阈值。
+function thresholdOrNull(v) {
+  if (v === undefined || v === null || String(v).trim() === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
 // 城市是否已带行政区后缀（用于警告「疑似未归一」，不阻塞导入）
 const CITY_SUFFIX = ['市', '州', '地区', '盟', '县', '林区']
 function cityLooksNormalized(city) {
@@ -171,36 +181,50 @@ function insertCenter(db, userId, v, status, iconColor) {
 // 获取所有购物中心
 // 支持分页: ?page=1&pageSize=20&keyword=&city=&district=&category=&tradeArea=
 // 无page参数时返回全量（兼容地图）
-// ?fields=light → 只返回地图/列表用得到的 14 列（v1.13.480：全量 9.17MB，轻量 ~5.6MB / gzip ~1.25MB）
+// ?fields=light → 只返回地图/列表用得到的 17 列（v1.13.484：全量 9.17MB，轻量 ~5.6MB / gzip ~1.25MB）
 //   ⚠️ 为什么留着 address/store_code/trade_area：前端 `filteredList`（表格筛选 → 地图 visibleIds
 //   联动）的判据与后端 `WHERE` 完全等价（keyword 走 name/address/store_code 三者 LIKE，
 //   商圈走 trade_area 等值）。少一列就会「表格筛出 20 条、地图还亮 300 个点」，
 //   比多传几百 KB 更糟。
 //   ⚠️ 🔴🔴 v1.13.481 又补回 icon_color / rank_info：这两个是**渲染依赖**（打点颜色 + popup 榜单），
 //   480 砍掉后图标静默变橙、榜单空白 —— 「用不到就不传」这条原则只对纯展示列成立。
+//   ⚠️ v1.13.484 再补 area_wan / comments_202606 / comments_202512：新增的「近6月增量 /
+//   近1年增量 / 面积」三个筛选与地图 popup 都要用，缺了就是「表格筛出 N 条、地图全亮」。
 router.get('/', authenticate, (req, res) => {
   try {
     const db = getDb()
     const page = parseInt(req.query.page)
     const pageSize = Math.min(200, Math.max(1, parseInt(req.query.pageSize) || 20))
     const keyword = (req.query.keyword || '').trim()
-    const city = req.query.city || ''
-    const district = req.query.district || ''
+    // 🔴 v1.13.484：城市 / 区县改「可手动输入」⇒ 库里存的是「上海市」「闵行区」，
+    //   用户只打「上海」「闵行」也必须命中，故两者从 `=` 改 `LIKE %v%`。
+    //   ⚠️ 前端 filteredList 同步改成 includes()，两边判据保持逐条等价（见 ShoppingCenterView）。
+    const city = (req.query.city || '').trim()
+    const district = (req.query.district || '').trim()
     const category = req.query.category || ''
     const tradeArea = req.query.tradeArea || ''
     const starsMin = req.query.starsMin ? parseFloat(req.query.starsMin) : 0
     const commentsMin = req.query.commentsMin ? parseInt(req.query.commentsMin) : 0
+    // v1.13.484：三档新筛（≥ 语义）。增量可为负 ⇒ 走 thresholdOrNull，⛔ 不要用 `> 0` 判空
+    const growthMin = thresholdOrNull(req.query.growthMin)          // 近 6 月增量（当期 − 2026-06）
+    const growthYearMin = thresholdOrNull(req.query.growthYearMin)  // 近 1 年增量（当期 − 2025-12）
+    const areaMin = thresholdOrNull(req.query.areaMin)              // 面积（万㎡）
     const light = req.query.fields === 'light'
 
     let where = 'WHERE 1=1'
     const params = []
     if (keyword) { where += ' AND (name LIKE ? OR address LIKE ? OR store_code LIKE ?)'; const kw = `%${keyword}%`; params.push(kw, kw, kw) }
-    if (city) { where += ' AND city = ?'; params.push(city) }
-    if (district) { where += ' AND district = ?'; params.push(district) }
+    if (city) { where += ' AND city LIKE ?'; params.push(`%${city}%`) }
+    if (district) { where += ' AND district LIKE ?'; params.push(`%${district}%`) }
     if (category) { where += ' AND store_category = ?'; params.push(category) }
     if (tradeArea) { where += ' AND trade_area = ?'; params.push(tradeArea) }
     if (starsMin > 0) { where += ' AND (stars IS NOT NULL AND stars >= ?)'; params.push(starsMin) }
     if (commentsMin > 0) { where += ' AND (comments IS NOT NULL AND comments >= ?)'; params.push(commentsMin) }
+    // 🔴 增量判据必须显式带 `IS NOT NULL`：任一期缺值 ⇒ `comments - x` 是 NULL ⇒ 比较恒 false。
+    //   「没数据」绝不等于「增量 0」，三级筛选里都要靠这条把无趋势行排除（⛔ 用 COALESCE 补 0）。
+    if (growthMin !== null) { where += ' AND (comments IS NOT NULL AND comments_202606 IS NOT NULL AND (comments - comments_202606) >= ?)'; params.push(growthMin) }
+    if (growthYearMin !== null) { where += ' AND (comments IS NOT NULL AND comments_202512 IS NOT NULL AND (comments - comments_202512) >= ?)'; params.push(growthYearMin) }
+    if (areaMin !== null) { where += ' AND (area_wan IS NOT NULL AND area_wan >= ?)'; params.push(areaMin) }
 
     // v1.13.479：地图侧只认坐标+名称+分类，多余列纯浪费带宽（480 扩到 12 列，见函数头注释）
     // 🔴🔴 v1.13.481：必须补回 **icon_color / rank_info** —— 480 砍掉后地图打点
@@ -208,12 +232,12 @@ router.get('/', authenticate, (req, res) => {
     //   而库里每一行都是 #67c23a（绿）⇒ 上线后「购物中心图标集体变橙」的静默回归；
     //   popup 里的「榜单」同理变成空白。这两列是**渲染依赖**，不是可选装饰。
     const selectCols = light
-      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info'
+      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info, area_wan, comments_202606, comments_202512'
       : '*'
 
     // v1.13.480：排序白名单。⛔ 绝不把 req.query.sortBy 直接拼进 SQL（注入面）。
-    //   growth = 近 6 月评论增量（当期 − 2026-06 期）；空值用 `expr IS NULL` 抬到最后 ——
-    //   SQLite 没有 NULLS LAST，靠 `IS NULL` 得到 0/1 再升序即可，两种方向都对。
+    //   growth = 近 6 月评论增量（当期 − 2026-06 期）；growth1y = 近 1 年增量（当期 − 2025-12 期）；
+    //   空值用 `expr IS NULL` 抬到最后 —— SQLite 没有 NULLS LAST，靠 `IS NULL` 得到 0/1 再升序即可。
     const SORTABLE = {
       comments: 'comments',
       comments_202606: 'comments_202606',
@@ -221,6 +245,7 @@ router.get('/', authenticate, (req, res) => {
       open_time: 'open_time',
       area_wan: 'area_wan',
       growth: '(comments - comments_202606)',
+      growth1y: '(comments - comments_202512)',
     }
     const sortExpr = SORTABLE[req.query.sortBy] || null
     const sortDir = req.query.sortOrder === 'asc' ? 'ASC' : 'DESC'
@@ -251,15 +276,24 @@ router.get('/', authenticate, (req, res) => {
     // 筛选选项
     const allCity = db.prepare(`SELECT DISTINCT city FROM shopping_centers WHERE city != '' ORDER BY city`).all().map(r => r.city)
     // v1.13.480：区县按当前城市收窄 —— 359 城下全站 DISTINCT district 有 2,000+ 个，下拉没法用
+    // v1.13.484：城市改成模糊输入 ⇒ 这里也必须 LIKE，否则「上海」筛出的结果与「上海市」的区县列表对不上
     const allDistrict = city
-      ? db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' AND city = ? ORDER BY district`).all(city).map(r => r.district)
+      ? db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' AND city LIKE ? ORDER BY district`).all(`%${city}%`).map(r => r.district)
       : db.prepare(`SELECT DISTINCT district FROM shopping_centers WHERE district != '' ORDER BY district`).all().map(r => r.district)
     const allCategory = db.prepare(`SELECT DISTINCT store_category FROM shopping_centers WHERE store_category != '' ORDER BY store_category`).all().map(r => r.store_category)
     // 🔴 v1.13.479：trade_area 有 8,000+ 个唯一值 ⇒ ⛔ 全量返回会把下拉撑爆。
-    //   取「当前城市下」或「全站」出现频次最高的 300 个；带 city 时不限 300 但受城市约束已很小。
-    const allTradeArea = city
-      ? db.prepare(`SELECT trade_area, COUNT(*) c FROM shopping_centers WHERE trade_area != '' AND city = ? GROUP BY trade_area ORDER BY c DESC, trade_area`).all(city).map(r => r.trade_area)
-      : db.prepare(`SELECT trade_area, COUNT(*) c FROM shopping_centers WHERE trade_area != '' GROUP BY trade_area ORDER BY c DESC, trade_area LIMIT 300`).all().map(r => r.trade_area)
+    //   取「当前城市/区县下」或「全站」出现频次最高的 300 个；带 city 时不限 300 但受城市约束已很小。
+    // 🔴🔴 v1.13.484：**必须同时受区县约束**。旧实现只按城市收窄 ⇒
+    //   「上海市 + 闵行区」时「按商圈」列出的是**全上海**的商圈（用户反馈 1.3），
+    //   选一个浦东的商圈 ⇒ 与区县打架 ⇒ 恒 0 条。
+    const taWhere = ["trade_area != ''"]
+    const taParams = []
+    if (city) { taWhere.push('city LIKE ?'); taParams.push(`%${city}%`) }
+    if (district) { taWhere.push('district LIKE ?'); taParams.push(`%${district}%`) }
+    const taLimit = (city || district) ? '' : 'LIMIT 300'
+    const allTradeArea = db
+      .prepare(`SELECT trade_area, COUNT(*) c FROM shopping_centers WHERE ${taWhere.join(' AND ')} GROUP BY trade_area ORDER BY c DESC, trade_area ${taLimit}`)
+      .all(...taParams).map(r => r.trade_area)
 
     res.json({ success: true, data, total, page, pageSize, sortBy: sortExpr ? req.query.sortBy : '', sortOrder: sortExpr ? sortDir.toLowerCase() : '', filterOptions: { city: allCity, district: allDistrict, category: allCategory, tradeArea: allTradeArea } })
   } catch (error) {

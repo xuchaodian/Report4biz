@@ -44,16 +44,42 @@
         </template>
       </el-input>
 
-      <el-select v-model="filterCity" placeholder="按城市" aria-label="按城市筛选" style="width: 120px" clearable @change="handleSearch">
+      <!-- v1.13.484：城市 / 区县清单太大（359 城 / 2,000+ 区县）⇒ 改成「可手动输入」：
+           filterable 负责在长列表里边打边筛，allow-create 允许输入不在清单里的写法
+           （如「上海」代替「上海市」），后端 city/district 走 LIKE 一并兜住 -->
+      <el-select
+        v-model="filterCity"
+        placeholder="按城市（可输入）"
+        aria-label="按城市筛选，可手动输入"
+        style="width: 150px"
+        clearable
+        filterable
+        allow-create
+        default-first-option
+        :reserve-keyword="false"
+        @change="handleCityChange"
+      >
         <el-option v-for="city in cityList" :key="city" :label="city" :value="city" />
       </el-select>
 
-      <el-select v-model="filterDistrict" placeholder="按区县" aria-label="按区县筛选" style="width: 120px" clearable @change="handleSearch">
+      <el-select
+        v-model="filterDistrict"
+        placeholder="按区县（可输入）"
+        aria-label="按区县筛选，可手动输入"
+        style="width: 150px"
+        clearable
+        filterable
+        allow-create
+        default-first-option
+        :reserve-keyword="false"
+        @change="handleDistrictChange"
+      >
         <el-option v-for="d in districtList" :key="d" :label="d" :value="d" />
       </el-select>
 
       <!-- v1.13.480：商圈下拉的选项来自服务端 filterOptions.tradeArea（全站取前 300、带城市时按城市收窄），
-           ⛔ 不要改成从 store 全量 de-dup —— 8,410 个唯一值会把这个下拉卡死 -->
+           ⛔ 不要改成从 store 全量 de-dup —— 8,410 个唯一值会把这个下拉卡死
+           v1.13.484：现在按「城市 + 区县」两级收窄；换城市/区县时旧商圈必须清掉（见 handleCityChange） -->
       <el-select v-model="filterTradeArea" placeholder="按商圈" aria-label="按商圈筛选" style="width: 120px" clearable filterable @change="handleSearch">
         <el-option v-for="t in tradeAreaOptions" :key="t" :label="t" :value="t" />
       </el-select>
@@ -87,6 +113,47 @@
         clearable
         @change="handleSearch"
       />
+
+      <!-- v1.13.484：增量 / 面积三档筛选。手输即生效（:controls="false" 省出输入宽度）。
+           🔴 增量可以输负数：看「近半年掉得最多的」就打 -100，
+              故 ⛔ 不要给 growth 设 :min="0"（后端 thresholdOrNull 也只把「空」当不筛）。
+           🔴 为什么用 #prefix 而不是只靠 placeholder：placeholder 在**填了值之后就消失**，
+              一排「200」「20.0」谁也认不出是哪个条件（截图为证）。prefix 常显，空/满都不丢语义。 -->
+      <el-input-number
+        v-model="filterGrowthMin"
+        aria-label="近6月评论增量不低于"
+        :controls="false"
+        :value-on-clear="null"
+        style="width: 136px"
+        @change="handleSearch"
+      >
+        <template #prefix><span class="filt-prefix">近6月≥</span></template>
+      </el-input-number>
+
+      <el-input-number
+        v-model="filterGrowthYearMin"
+        aria-label="近1年评论增量不低于"
+        :controls="false"
+        :value-on-clear="null"
+        style="width: 136px"
+        @change="handleSearch"
+      >
+        <template #prefix><span class="filt-prefix">近1年≥</span></template>
+      </el-input-number>
+
+      <el-input-number
+        v-model="filterAreaMin"
+        aria-label="商业面积不低于（万㎡）"
+        :min="0"
+        :precision="1"
+        :controls="false"
+        :value-on-clear="null"
+        style="width: 148px"
+        @change="handleSearch"
+      >
+        <template #prefix><span class="filt-prefix">面积≥</span></template>
+        <template #suffix><span class="filt-prefix">万㎡</span></template>
+      </el-input-number>
 
       <span class="统计">共 {{ scTableTotal }} 条数据</span>
       <el-button v-if="hasActiveFilters" type="warning" plain @click="handleClearFilters">
@@ -127,21 +194,30 @@
           </template>
         </el-table-column>
         <!-- 近 6 月增量 = 当期 − 2026-06 期；两期缺一就是「无趋势数据」⇒ 显示 -，⛔ 不要算成 0 -->
-        <el-table-column prop="growth" label="近6月增量" width="110" align="right" sortable="custom">
+        <el-table-column prop="growth" label="近6月增量" width="116" align="right" sortable="custom">
           <template #default="{ row }">
             <span v-if="rowGrowth(row) === null" style="color: var(--text-secondary)">-</span>
-            <span v-else :style="{ color: rowGrowth(row) > 0 ? '#2563eb' : '#909399', fontWeight: rowGrowth(row) > 0 ? '600' : 'normal' }">
-              {{ rowGrowth(row) > 0 ? '+' : '' }}{{ rowGrowth(row).toLocaleString() }}
+            <span v-else :style="{ color: growthColor(rowGrowth(row)), fontWeight: rowGrowth(row) > 0 ? '600' : 'normal' }">
+              {{ formatGrowth(rowGrowth(row)) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column prop="open_time" label="开业" width="104" sortable="custom">
+        <!-- v1.13.484：近 1 年增量 = 当期 − 2025-12 期。与「近6月」共用同一套缺值语义（null ⇒ -） -->
+        <el-table-column prop="growth1y" label="近1年增量" width="116" align="right" sortable="custom">
+          <template #default="{ row }">
+            <span v-if="rowGrowthYear(row) === null" style="color: var(--text-secondary)">-</span>
+            <span v-else :style="{ color: growthColor(rowGrowthYear(row)), fontWeight: rowGrowthYear(row) > 0 ? '600' : 'normal' }">
+              {{ formatGrowth(rowGrowthYear(row)) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="open_time" label="开业" width="106" sortable="custom">
           <template #default="{ row }">
             <span v-if="row.open_time">{{ row.open_time }}</span>
             <span v-else style="color: var(--text-secondary)">-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="area_wan" label="面积(万㎡)" width="104" align="right" sortable="custom">
+        <el-table-column prop="area_wan" label="面积(万㎡)" width="120" align="right" sortable="custom">
           <template #default="{ row }">
             <span v-if="row.area_wan">{{ row.area_wan }}</span>
             <span v-else style="color: var(--text-secondary)">-</span>
@@ -641,6 +717,7 @@ import { Plus, Upload, Loading, Download, Search, Edit, Delete, Location, Close,
 import { useShoppingCenterStore } from '@/stores/shoppingCenterStore'
 import { useUserStore } from '@/stores/user'
 import { formatNumber } from '@/utils/populationStats'
+import { commentGrowth, formatGrowth, growthColor } from '@/utils/commentGrowth'
 import echarts from '@/utils/echarts'
 import { exportChartImage } from '@/utils/chartExport'
 
@@ -700,6 +777,12 @@ const filterTradeArea = ref('')
 const tradeAreaOptions = ref([])   // 服务端 filterOptions.tradeArea（前 300 / 当前城市）
 const filterStarsMin = ref('')  // 最小星级筛选
 const filterCommentsMin = ref('')  // 最小评论数筛选
+// v1.13.484：增量 / 面积三档（≥ 语义，手输）。
+// 🔴 初值用 null 而不是 ''：el-input-number 的模型约定是「数字或 null」，
+//   且 0 是**合法阈值**（「近6月增量≥0」= 只看没掉的），所以判空⛔ 不能用 `!value`。
+const filterGrowthMin = ref(null)      // 近 6 月增量 ≥
+const filterGrowthYearMin = ref(null)  // 近 1 年增量 ≥
+const filterAreaMin = ref(null)        // 面积 ≥（万㎡）
 const currentPage = ref(1)
 const pageSize = ref(20)
 // v1.13.480：表格排序走服务端（19,958 行不能在前端排）。白名单在后端 SORTABLE 里。
@@ -724,13 +807,9 @@ const syncFiltersToStore = () => {
 }
 
 /** 近 6 月评论增量：两期任一为空都算「无趋势数据」⇒ null（⛔ 不要回落成 0，那会读成「停滞」） */
-const rowGrowth = (row) => {
-  const cur = row.comments
-  const prev = row.comments_202606
-  if (cur === null || cur === undefined || cur === '') return null
-  if (prev === null || prev === undefined || prev === '') return null
-  return Number(cur) - Number(prev)
-}
+const rowGrowth = (row) => commentGrowth(row, '6m')
+/** 近 1 年评论增量（当期 − 2025-12 期），缺值语义同上 */
+const rowGrowthYear = (row) => commentGrowth(row, '1y')
 
 const handleSortChange = ({ prop, order }) => {
   // 'growth' 不是数据库列，由后端 SORTABLE 翻成 (comments - comments_202606)
@@ -773,38 +852,75 @@ const rules = {
 }
 
 const cityList = computed(() => [...new Set(store.shoppingCenters.map(s => s.city).filter(Boolean))].sort())
+// v1.13.484：城市已改「可手动输入」⇒ 区县清单按「包含」收窄（打「上海」也要出「闵行区」等）
 const districtList = computed(() => {
-  const city = filterCity.value
-  return [...new Set(store.shoppingCenters.filter(s => !city || s.city === city).map(s => s.district).filter(Boolean))].sort()
+  const city = (filterCity.value || '').trim()
+  return [...new Set(store.shoppingCenters
+    .filter(s => !city || (s.city || '').includes(city))
+    .map(s => s.district).filter(Boolean))].sort()
 })
 
-watch(filterCity, (newCity) => {
-  if (newCity && filterDistrict.value) {
-    const districts = [...new Set(store.shoppingCenters.filter(s => s.city === newCity).map(s => s.district).filter(Boolean))]
-    if (!districts.includes(filterDistrict.value)) filterDistrict.value = ''
-  }
-  // v1.13.480：商圈下拉的选项按城市收窄（服务端逻辑），换城市后旧值可能已不存在 ⇒ 清掉
-  if (newCity && filterTradeArea.value) filterTradeArea.value = ''
-})
+// 🔴🔴 v1.13.484：城市 / 区县 / 商圈改成**显式级联**，不再靠 watch。
+//   为什么：`@change` 与 watch(pre) 在同一 tick 里的执行顺序是「handler 先、watch 后」，
+//   旧实现（watch 里清 filterTradeArea）会让第一个请求仍带着**旧商圈**发出，
+//   结果是「换了城市 ⇒ 0 条」，而 watch 清完值又不会触发第二次请求（用户看到的是假空集）。
+//   1.3 的原始现象（上海 + 闵行区还列出全上海商圈）也在这条链上：后端只按城市收窄商圈。
+const handleCityChange = () => {
+  // 换城市：区县与商圈都属于上一级，必须一起清（否则 district LIKE 会把结果筛成 0）
+  filterDistrict.value = ''
+  filterTradeArea.value = ''
+  handleSearch()
+}
+const handleDistrictChange = () => {
+  // 商圈按「城市 + 区县」两级收窄（后端 filterOptions.tradeArea），换区县后旧商圈必不属于新区县
+  filterTradeArea.value = ''
+  handleSearch()
+}
 const categoryList = computed(() => [...new Set(store.shoppingCenters.map(s => s.store_category).filter(Boolean))].sort())
+
+/**
+ * ≥ 阈值判据（与后端 `x IS NOT NULL AND x >= ?` 等价）
+ * raw = 输入框里的原始值：null / '' / 非数字 ⇒ 不筛
+ * val = 行上的数值（null = 无数据）⇒ 永不属于任何「≥ 数字」的结果集
+ */
+const numOrNull = (v) => {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+const gteFilter = (raw, val) => {
+  if (raw === null || raw === undefined || raw === '') return true
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return true
+  return val !== null && val >= n
+}
 
 const filteredList = computed(() => {
   // 仅用于 visibleIds 同步（基于 store 全量数据）
   // 🔴 v1.13.480：这里每条判据都必须与后端 `GET /` 的 WHERE 逐条对齐，
   //   否则「表格筛出 N 条、地图亮另一批点」。为此 store 的 light 拉取刻意保留了
-  //   address / store_code / trade_area 三列（见 shoppingCenterStore._fetchShoppingCenters）。
+  //   address / store_code / trade_area / area_wan / 三期评论（见 shoppingCenterStore）。
+  // 🔴 v1.13.484：城市 / 区县从「等值」改成「包含」（与后端 LIKE 一致）。
+  const kw = (searchKeyword.value || '').trim().toLowerCase()
+  const city = (filterCity.value || '').trim()
+  const district = (filterDistrict.value || '').trim()
   return store.shoppingCenters.filter(item => {
-    const matchKeyword = !searchKeyword.value ||
-      item.name.toLowerCase().includes(searchKeyword.value.toLowerCase()) ||
-      (item.address && item.address.toLowerCase().includes(searchKeyword.value.toLowerCase())) ||
-      (item.store_code && item.store_code.toLowerCase().includes(searchKeyword.value.toLowerCase()))
-    const matchCity = !filterCity.value || item.city === filterCity.value
-    const matchDistrict = !filterDistrict.value || item.district === filterDistrict.value
+    const matchKeyword = !kw ||
+      (item.name || '').toLowerCase().includes(kw) ||
+      (item.address || '').toLowerCase().includes(kw) ||
+      (item.store_code || '').toLowerCase().includes(kw)
+    const matchCity = !city || (item.city || '').includes(city)
+    const matchDistrict = !district || (item.district || '').includes(district)
     const matchTradeArea = !filterTradeArea.value || item.trade_area === filterTradeArea.value
     const matchCategory = !filterCategory.value || item.store_category === filterCategory.value
-    const matchStars = !filterStarsMin.value || (item.stars && item.stars >= parseFloat(filterStarsMin.value))
-    const matchComments = !filterCommentsMin.value || (item.comments && item.comments >= parseInt(filterCommentsMin.value))
-    return matchKeyword && matchCity && matchDistrict && matchTradeArea && matchCategory && matchStars && matchComments
+    const matchStars = gteFilter(filterStarsMin.value, numOrNull(item.stars))
+    const matchComments = gteFilter(filterCommentsMin.value, numOrNull(item.comments))
+    const matchGrowth = gteFilter(filterGrowthMin.value, rowGrowth(item))
+    const matchGrowthYear = gteFilter(filterGrowthYearMin.value, rowGrowthYear(item))
+    const matchArea = gteFilter(filterAreaMin.value, numOrNull(item.area_wan))
+    return matchKeyword && matchCity && matchDistrict && matchTradeArea && matchCategory &&
+      matchStars && matchComments && matchGrowth && matchGrowthYear && matchArea
   })
 })
 
@@ -821,7 +937,12 @@ const loadShoppingCenterTable = async () => {
       district: filterDistrict.value, category: filterCategory.value,
       tradeArea: filterTradeArea.value,
       sortBy: scSortBy.value, sortOrder: scSortOrder.value,
-      starsMin: filterStarsMin.value || '', commentsMin: filterCommentsMin.value || ''
+      starsMin: filterStarsMin.value || '', commentsMin: filterCommentsMin.value || '',
+      // 🔴 v1.13.484：⚠️ 不能用 `|| ''` —— 阈值 0 是合法筛选（「增量≥0」= 只看没掉的），
+      //   `0 || ''` 会把它吞成「不筛」，前端显示已筛、后端全量返回。
+      growthMin: filterGrowthMin.value ?? '',
+      growthYearMin: filterGrowthYearMin.value ?? '',
+      areaMin: filterAreaMin.value ?? ''
     })
     const token = sessionStorage.getItem('token')
     const r = await fetch(`/api/shopping-centers?${params}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
@@ -838,7 +959,13 @@ const loadShoppingCenterTable = async () => {
   finally { scTableLoading.value = false }
 }
 
-const hasActiveFilters = computed(() => searchKeyword.value || filterCity.value || filterDistrict.value || filterTradeArea.value || filterCategory.value || filterStarsMin.value || filterCommentsMin.value)
+// v1.13.484：新增三档筛选后，判「是否有筛选」也要把 0 当有效值（⛔ 不能只看 truthy）
+const isFilterSet = (v) => v !== null && v !== undefined && v !== ''
+const hasActiveFilters = computed(() => !!(
+  searchKeyword.value || filterCity.value || filterDistrict.value || filterTradeArea.value ||
+  filterCategory.value || isFilterSet(filterStarsMin.value) || isFilterSet(filterCommentsMin.value) ||
+  isFilterSet(filterGrowthMin.value) || isFilterSet(filterGrowthYearMin.value) || isFilterSet(filterAreaMin.value)
+))
 
 const handleSearch = () => {
   currentPage.value = 1
@@ -854,6 +981,9 @@ const handleClearFilters = () => {
   filterCategory.value = ''
   filterStarsMin.value = ''
   filterCommentsMin.value = ''
+  filterGrowthMin.value = null
+  filterGrowthYearMin.value = null
+  filterAreaMin.value = null
   scSortBy.value = ''
   scSortOrder.value = ''
   tableRef.value?.clearSort?.()
@@ -1103,12 +1233,6 @@ const DETAIL_PERIODS = [
   { label: '2026年6月', key: 'comments_202606' },
   { label: '2026年12月', key: 'comments' },
 ]
-
-const numOrNull = (v) => {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
 
 const detailPoints = computed(() => {
   const r = detailRow.value
@@ -1821,12 +1945,27 @@ onUnmounted(() => {
   flex-wrap: wrap;
   .统计 { margin-left: auto; color: #666; font-size: 14px; }
 }
+/* v1.13.484：数值筛选的常显前缀（「近6月≥」「面积≥」…）。
+   ⛔ 别改回只靠 placeholder —— 填了值 placeholder 就消失，一排数字认不出含义。 */
+.filt-prefix {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 .data-table {
   flex: 1;
   background: white;
   border-radius: 8px;
   padding: 15px;
   overflow: auto;
+}
+/* v1.13.484（需求 1.5）：表头一律单行显示。
+   Element Plus 的 th .cell 默认允许折行 —— 列加到 16 列后「面积(万㎡)」「近6月增量」
+   会被断成两行，表头高度参差、还挤掉数据行的可用高度。列宽已按字宽放大，
+   配合 nowrap 才能既不折行也不裁字（.el-table__header 是 thead 的类名，
+   拖拽列宽后 EP 会重建表头，样式靠 :deep 仍然生效）。 */
+.data-table :deep(.el-table__header th .cell) {
+  white-space: nowrap;
 }
 .pagination-container {
   margin-top: 15px;
