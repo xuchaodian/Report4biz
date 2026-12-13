@@ -104,8 +104,9 @@ export const svgMarkerStyles = {
     </svg>
   `,
 
-  // 购物中心标记：实心大楼剪影（白色楼体 + 品牌色小窗），与门店 store 房屋形明显区分
-  // 白色实心剪影在全城缩放时仍是整块、不会像细描边那样糊；filter id 独立避免与 store 冲突
+  // 购物中心标记：MALL 商场门面（白色实心剪影 + 品牌色 MALL 字），与门店 store 房屋形明显区分
+  // 参照用户提供的 MALL 线稿重绘：梯形招牌 + 立柱 + 双开门 + 两侧星星，实心色块缩小不糊
+  // filter id 独立避免与 store 冲突；SVG 颜色写死 hex，不使用 CSS var()
   mall: (color) => `
     <svg width="36" height="44" viewBox="0 0 36 44" xmlns="http://www.w3.org/2000/svg">
       <defs>
@@ -115,8 +116,15 @@ export const svgMarkerStyles = {
       </defs>
       <path d="M18 0C8.059 0 0 8.059 0 18c0 6 3 11.4 7.5 14.7L18 44l10.5-11.3C33 29.4 36 24 36 18 36 8.059 27.941 0 18 0z"
             fill="${color}" filter="url(#shadowMall)"/>
-      <path d="M14 6h8v20h-8z M9 13h5v13H9z M22 10h5v16h-5z" fill="white"/>
-      <path d="M16 9h2v2h-2z M19 9h2v2h-2z M16 13h2v2h-2z M19 13h2v2h-2z M16 17h2v2h-2z M19 17h2v2h-2z M11 16h2v2h-2z M24 13h2v2h-2z" fill="${color}"/>
+      <path d="M6 7 L30 7 L27.5 14.5 L8.5 14.5 Z" fill="white"/>
+      <text x="18" y="12.7" font-family="Arial,sans-serif" font-size="6.6" font-weight="900" fill="${color}" text-anchor="middle" letter-spacing="0.5">MALL</text>
+      <rect x="7.5" y="15" width="21" height="1.8" rx="0.9" fill="white"/>
+      <rect x="9" y="17" width="1.9" height="9" fill="white"/>
+      <rect x="25.1" y="17" width="1.9" height="9" fill="white"/>
+      <path d="M14.5 26 v-5 a3.5 3.5 0 0 1 7 0 v5 z" fill="white"/>
+      <line x1="18" y1="18" x2="18" y2="26" stroke="${color}" stroke-width="0.9"/>
+      <path d="M4 16 l0.7 -1.6 l0.7 1.6 l1.6 0.7 l-1.6 0.7 l-0.7 1.6 l-0.7 -1.6 l-1.6 -0.7 z" fill="white"/>
+      <path d="M31 16 l0.7 -1.6 l0.7 1.6 l1.6 0.7 l-1.6 0.7 l-0.7 1.6 l-0.7 -1.6 l-1.6 -0.7 z" fill="white"/>
     </svg>
   `
 }
