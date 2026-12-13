@@ -7417,7 +7417,7 @@ const buildAllStoreCluster = () => {
     console.log('[聚合] 购物中心:', data.length)
     data.forEach(s => {
       if (s.latitude && s.longitude) {
-        const icon = createSvgIcon('#9370db', 'star', 1.5)
+        const icon = createSvgIcon('#9370db', 'mall', 1.0)
         const marker = L.marker([s.latitude, s.longitude], { icon })
         marker.bindPopup(buildShoppingCenterPopup(s))
         allStoreClusterGroup.addLayer(marker)
@@ -7877,7 +7877,7 @@ const loadShoppingCenters = async (skipFetch = false) => {
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
-    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'pin', 1.0)
+    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', 1.0)
 
     const popupContent = buildShoppingCenterPopup(store)
 
@@ -7919,7 +7919,7 @@ const reloadShoppingCenterLayer = () => {
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
-    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'pin', 1.0)
+    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', 1.0)
     const marker = L.marker([store.latitude, store.longitude], { icon, draggable: !mapLocked.value })
     marker.bindPopup(buildShoppingCenterPopup(store))
     marker.on('mousedown', (e) => { L.DomEvent.stopPropagation(e) })

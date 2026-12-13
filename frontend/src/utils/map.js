@@ -97,10 +97,26 @@ export const svgMarkerStyles = {
           <feDropShadow dx="0" dy="1" stdDeviation="2" flood-opacity="0.3"/>
         </filter>
       </defs>
-      <polygon points="18,2 22,14 34,14 24,22 28,34 18,26 8,34 12,22 2,14 14,14" 
+      <polygon points="18,2 22,14 34,14 24,22 28,34 18,26 8,34 12,22 2,14 14,14"
                fill="${color}" filter="url(#shadowStar)"/>
-      <polygon points="18,8 20,14 26,14 21,18 23,24 18,20 13,24 15,18 10,14 16,14" 
+      <polygon points="18,8 20,14 26,14 21,18 23,24 18,20 13,24 15,18 10,14 16,14"
                fill="white" opacity="0.4"/>
+    </svg>
+  `,
+
+  // 购物中心标记：实心大楼剪影（白色楼体 + 品牌色小窗），与门店 store 房屋形明显区分
+  // 白色实心剪影在全城缩放时仍是整块、不会像细描边那样糊；filter id 独立避免与 store 冲突
+  mall: (color) => `
+    <svg width="36" height="44" viewBox="0 0 36 44" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="shadowMall" x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="0" dy="3" stdDeviation="2" flood-opacity="0.35"/>
+        </filter>
+      </defs>
+      <path d="M18 0C8.059 0 0 8.059 0 18c0 6 3 11.4 7.5 14.7L18 44l10.5-11.3C33 29.4 36 24 36 18 36 8.059 27.941 0 18 0z"
+            fill="${color}" filter="url(#shadowMall)"/>
+      <path d="M14 6h8v20h-8z M9 13h5v13H9z M22 10h5v16h-5z" fill="white"/>
+      <path d="M16 9h2v2h-2z M19 9h2v2h-2z M16 13h2v2h-2z M19 13h2v2h-2z M16 17h2v2h-2z M19 17h2v2h-2z M11 16h2v2h-2z M24 13h2v2h-2z" fill="${color}"/>
     </svg>
   `
 }
@@ -130,7 +146,8 @@ export function createSvgIcon(color, style = 'store', sizeScale = 1) {
     dot: [24, 24],
     diamond: [32, 38],
     flag: [28, 40],
-    star: [36, 36]
+    star: [36, 36],
+    mall: [36, 44]
   }
   
   const baseSize = sizeMap[style] || [36, 44]
