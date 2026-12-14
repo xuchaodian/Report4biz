@@ -3,7 +3,7 @@
     <el-tabs v-model="scActiveTab" class="sc-tabs">
       <el-tab-pane label="购物中心" name="centers">
         <div class="data-header">
-      <h2>购物中心</h2>
+      <h2>购物中心<span class="sc-version-badge" title="购物中心数据最近更新时间：2026年12月5日">2026年12月5日更新</span></h2>
       <div class="header-actions">
         <el-button type="success" @click="openShoppingCenterCompare">
           <el-icon><DataAnalysis /></el-icon>常住人口对比
@@ -574,7 +574,17 @@
       </template>
     </el-dialog>
       </el-tab-pane>
-      <el-tab-pane label="商场餐饮商户" name="tenants">
+      <el-tab-pane name="tenants">
+        <template #label>
+          <span class="sc-tab-label">商场餐饮商户<el-tag
+            class="sc-beta-tag"
+            type="warning"
+            size="small"
+            effect="plain"
+            disable-transitions
+            title="该功能仍在测试中，数据与交互可能调整"
+          >BETA</el-tag></span>
+        </template>
         <div class="data-header">
           <h2>商场餐饮商户</h2>
           <div class="header-actions">
@@ -2007,8 +2017,37 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 20px;
-  h2 { margin: 0; font-size: 18px; color: #333; }
+  /* v1.13.490：标题用 flex 居中对齐 —— 右侧版本标识走 vertical-align:middle 时实测比标题中线低 2.3px */
+  h2 { margin: 0; font-size: 18px; color: #333; display: flex; align-items: center; }
   .header-actions { display: flex; gap: 10px; }
+}
+/* v1.13.490：购物中心标题右侧的数据版本标识（弱化显示，不抢标题层级） */
+.sc-version-badge {
+  margin-left: 8px;
+  padding: 1px 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  background: #f5f7fa;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+/* v1.13.490：「商场餐饮商户」tab 的 BETA 标识。tab 高度由内容决定，
+   ⛔ 不收紧 tag 高度与字号会把 tab 撑高、和相邻 tab 不对齐。 */
+.sc-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sc-beta-tag {
+  height: 16px;
+  line-height: 14px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  border-radius: 3px;
 }
 .filter-bar {
   background: white;
