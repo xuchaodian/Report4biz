@@ -254,8 +254,10 @@ router.get('/', authenticate, (req, res) => {
     //   读不到 `store.icon_color`，全部回落到 MapView 的兜底色 #e6a23c（橙），
     //   而库里每一行都是 #67c23a（绿）⇒ 上线后「购物中心图标集体变橙」的静默回归；
     //   popup 里的「榜单」同理变成空白。这两列是**渲染依赖**，不是可选装饰。
+    // ⚠️ v1.13.489 补 open_time / floor：地图 popup 要在「地址」下方按条件显示这两列，
+    //   缺了就是「表格有值、popup 永远不显示」的静默回归（同 481 icon_color/rank_info 的坑）。
     const selectCols = light
-      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info, area_wan, comments_202606, comments_202512'
+      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info, area_wan, comments_202606, comments_202512, open_time, floor'
       : '*'
 
     // v1.13.480：排序白名单。⛔ 绝不把 req.query.sortBy 直接拼进 SQL（注入面）。

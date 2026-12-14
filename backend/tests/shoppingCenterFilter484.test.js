@@ -258,12 +258,59 @@ describe('E. 前端守卫', () => {
     expect(body.indexOf('评论数')).toBeLessThan(body.indexOf("growthLine('近6月增量'"))
   })
 
-  it('E7 store 的 light 拉取注释与后端一致（17 列）', () => {
+  it('E7 store 的 light 拉取注释与后端一致（19 列）', () => {
     const store = readSrc('frontend/src/stores/shoppingCenterStore.js')
-    expect(store).toMatch(/17 列/)
-    for (const col of ['area_wan', 'comments_202606', 'comments_202512']) {
+    expect(store).toMatch(/19 列/)
+    for (const col of ['area_wan', 'comments_202606', 'comments_202512', 'open_time', 'floor']) {
       expect(store).toContain(col)
     }
+  })
+
+  it('E8 后端 light 列含 open_time / floor（popup 显示依赖，缺了就静默不显示）', () => {
+    const route = readSrc('backend/src/routes/shopping-centers.js')
+    const i = route.indexOf("const selectCols = light")
+    const body = route.slice(i, i + 700)
+    const lightClause = body.slice(0, body.indexOf(": '*'"))
+    for (const col of ['open_time', 'floor', 'area_wan']) {
+      expect(lightClause).toContain(col)
+    }
+  })
+
+  it('E9 popup：不显示编号/分类；地址下方按条件显示面积/开业时间/楼层', () => {
+    const map = readSrc('frontend/src/views/MapView.vue')
+    const i = map.indexOf('const buildShoppingCenterPopup')
+    const body = map.slice(i, map.indexOf('// 加载购物中心', i))
+    // 编号 / 分类两行必须删掉（注意「分类」也可能出现在注释里，只查 <strong> 标签内的显示）
+    expect(body).not.toContain('<strong>编号:</strong>')
+    expect(body).not.toContain('<strong>分类:</strong>')
+    // 新增三项在地址之后、且都是条件显示（`${store.x ?` 或 hasArea）
+    for (const label of ['面积（万m2）', '开业时间', '楼层']) {
+      expect(body).toContain(`<strong>${label}:</strong>`)
+    }
+    expect(body.indexOf('<strong>地址:</strong>')).toBeLessThan(body.indexOf('<strong>面积（万m2）:</strong>'))
+    expect(body).toContain('hasArea ?')
+    expect(body).toMatch(/store\.open_time \?/)
+    expect(body).toMatch(/store\.floor \?/)
+    // 面积判空不能用 truthy（0 是合法值）
+    expect(body).toContain("areaVal !== null && areaVal !== undefined && areaVal !== ''")
+  })
+
+  it('E10 图标按面积分档：三处 createSvgIcon 都走 mallSizeScale，函数分档 10/2 与 1.4/0.7', () => {
+    const map = readSrc('frontend/src/views/MapView.vue')
+    // 三处 mall 图标调用全部传 sizeScale（不再写死 1.0）
+    expect(map.match(/createSvgIcon\([^)]*'mall'[^)]*\)/g)).toHaveLength(3)
+    expect(map.match(/createSvgIcon\([^)]*'mall'\s*,\s*mallSizeScale\(/g)).toHaveLength(3)
+    expect(map).not.toMatch(/createSvgIcon\([^)]*'mall'\s*,\s*1\.0\)/)
+    const i = map.indexOf('const mallSizeScale')
+    const body = map.slice(i, map.indexOf('// ===== 购物中心 popup', i))
+    expect(body).toContain('area >= 10')
+    expect(body).toContain('return 1.4')
+    expect(body).toContain('area < 2')
+    expect(body).toContain('return 0.7')
+    expect(body).toContain('Number.isFinite')
+    // ⛔ 空串边界：Number('')===0，不先拦会把「面积缺失」误判成 <2 万㎡ 而缩小
+    expect(body).toContain("raw === ''")
+    expect(body).toContain("raw === null || raw === undefined")
   })
 })
 
@@ -305,5 +352,31 @@ describe('F. commentGrowth 工具（三处共用的唯一真源）', () => {
     expect(growthColor(0)).toBe('#909399')
     expect(growthColor(-1)).toBe('#909399')
     expect(growthColor(1)).toBe('#2563eb')
+  })
+
+  it('F4 增长率 = 增量÷基期，且基期与增量同期（6m→202606 / 1y→202512）', () => {
+    const { commentGrowthPct } = mod
+    const row = { comments: 500, comments_202606: 400, comments_202512: 100 }
+    expect(commentGrowthPct(row, '6m')).toBeCloseTo(25)      // (500-400)/400 = +25%
+    expect(commentGrowthPct(row, '1y')).toBeCloseTo(400)     // (500-100)/100 = +400%
+  })
+
+  it('F5 基期缺失 / 为 0 ⇒ null（除零无意义，popup 只显示数值不显示百分比）', () => {
+    const { commentGrowthPct } = mod
+    expect(commentGrowthPct({ comments: 500, comments_202606: 0 }, '6m')).toBeNull()
+    expect(commentGrowthPct({ comments: 500, comments_202606: null }, '6m')).toBeNull()
+    expect(commentGrowthPct({ comments: null, comments_202606: 400 }, '6m')).toBeNull()
+    expect(commentGrowthPct({}, '6m')).toBeNull()
+    // 基期为 0 但增量为 0 也一样 null（0/0）
+    expect(commentGrowthPct({ comments: 0, comments_202606: 0 }, '6m')).toBeNull()
+  })
+
+  it('F6 增长率文案：正数带 +、1 位小数；null ⇒ "-"', () => {
+    const { formatGrowthPct } = mod
+    expect(formatGrowthPct(25)).toBe('+25%')
+    expect(formatGrowthPct(12.34)).toBe('+12.3%')
+    expect(formatGrowthPct(-8.33)).toBe('-8.3%')
+    expect(formatGrowthPct(0)).toBe('0%')
+    expect(formatGrowthPct(null)).toBe('-')
   })
 })

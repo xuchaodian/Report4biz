@@ -1970,7 +1970,7 @@ import { currentUidOr } from '@/utils/currentUser.js'
 import { scopeBrandsFor, groupByBrand, compPointsForBrand, normBrand, resolveBrandOwners } from '@/utils/brandScope.js'
 import { authHeaders } from '@/utils/authHeaders.js'
 import { saveDraggedPosition } from '@/utils/mapMarkerDrag.js'
-import { commentGrowth, formatGrowth, growthColor } from '@/utils/commentGrowth.js'
+import { commentGrowth, commentGrowthPct, formatGrowth, formatGrowthPct, growthColor } from '@/utils/commentGrowth.js'
 import AiAssistant from '@/components/AiAssistant.vue'
 import PoiResultPanel from '@/components/PoiResultPanel.vue'
 import PoiSearchPanel from '@/components/map/PoiSearchPanel.vue'
@@ -7417,7 +7417,7 @@ const buildAllStoreCluster = () => {
     console.log('[聚合] 购物中心:', data.length)
     data.forEach(s => {
       if (s.latitude && s.longitude) {
-        const icon = createSvgIcon('#9370db', 'mall', 1.0)
+        const icon = createSvgIcon('#9370db', 'mall', mallSizeScale(s))
         const marker = L.marker([s.latitude, s.longitude], { icon })
         marker.bindPopup(buildShoppingCenterPopup(s))
         allStoreClusterGroup.addLayer(marker)
@@ -7824,6 +7824,20 @@ const updateBrandStoreDisplay = () => {
   if (showCluster.value) buildAllStoreCluster()
 }
 
+// ===== 购物中心图标按商业面积分档缩放（v1.13.489）=====
+// area_wan 单位「万㎡」；⛔ 空值/null 不参与分档，保持 1.0（渲染依赖列缺失不能当成小商场）
+// 分档：≥10 万㎡ ⇒ 1.4×（放大）；<2 万㎡ ⇒ 0.7×（缩小）；2~10 万㎡ ⇒ 1.0（不变）
+const mallSizeScale = (store) => {
+  const raw = store && store.area_wan
+  // ⛔ 空串必须先拦：Number('') === 0，会把「面积缺失」误判成 <2 万㎡ 而缩小
+  if (raw === null || raw === undefined || raw === '') return 1.0
+  const area = Number(raw)
+  if (!Number.isFinite(area)) return 1.0
+  if (area >= 10) return 1.4
+  if (area < 2) return 0.7
+  return 1.0
+}
+
 // ===== 购物中心 popup —— 唯一真源（v1.13.484）=====
 // 三处消费：聚合模式打点（聚合后展开的单点）/ 加载图层 / 重载图层。
 // 旧实现把 popup 字符串写了三遍，内容还不一致（聚合版只有名称+地址，重载版缺编号/分类/榜单）
@@ -7832,16 +7846,27 @@ const buildShoppingCenterPopup = (store) => {
   const color = store.icon_color || '#e6a23c'
   const g6 = commentGrowth(store, '6m')
   const g12 = commentGrowth(store, '1y')
+  const p6 = commentGrowthPct(store, '6m')
+  const p12 = commentGrowthPct(store, '1y')
   // 需求 2：两档增量紧跟「评论数」下方。无趋势数据给 `-`，⛔ 不要折成 0（0 会被读成「持平」）
-  const growthLine = (label, v) => `<p style="margin: 4px 0;"><strong>${label}:</strong> <span style="color: ${growthColor(v)};${v !== null && v > 0 ? 'font-weight: 600;' : ''}">${formatGrowth(v)}</span></p>`
+  // 百分比按「增量÷基期」增长率显示；基期缺失/为 0 ⇒ 只显示数值、不显示括号百分比。
+  const growthLine = (label, v, pct) => {
+    const pctText = pct === null ? '' : ` <span style="font-weight:400;">(${formatGrowthPct(pct)})</span>`
+    return `<p style="margin: 4px 0;"><strong>${label}:</strong> <span style="color: ${growthColor(v)};${v !== null && v > 0 ? 'font-weight: 600;' : ''}">${formatGrowth(v)}</span>${pctText}</p>`
+  }
+  // 面积 / 开业时间 / 楼层：⛔ 不默认显示，有值才显示（与「榜单」同一口径）。
+  // 面积 0 是合法值 ⇒ 判空用 != null 而不是 `if (store.area_wan)`。
+  const areaVal = store.area_wan
+  const hasArea = areaVal !== null && areaVal !== undefined && areaVal !== ''
   return `<div style="min-width: 200px; font-size: 13px;">
         <h4 style="margin: 0 0 8px 0; color: ${color};">🏬 ${store.name}</h4>
         <p style="margin: 4px 0;"><strong>类型:</strong> <span style="color: ${color};">购物中心</span></p>
-        <p style="margin: 4px 0;"><strong>编号:</strong> ${store.store_code || '-'}</p>
-        <p style="margin: 4px 0;"><strong>分类:</strong> ${store.store_category || '-'}</p>
         <p style="margin: 4px 0;"><strong>地址:</strong> ${(store.city || '') + (store.district || '') + (store.address || '-')}</p>
+        ${hasArea ? `<p style="margin: 4px 0;"><strong>面积（万m2）:</strong> ${Number(areaVal).toLocaleString()}</p>` : ''}
+        ${store.open_time ? `<p style="margin: 4px 0;"><strong>开业时间:</strong> ${store.open_time}</p>` : ''}
+        ${store.floor ? `<p style="margin: 4px 0;"><strong>楼层:</strong> ${store.floor}</p>` : ''}
         ${store.stars ? `<p style="margin: 4px 0;"><strong>星级:</strong> ⭐ ${store.stars}</p>` : ''}
-        ${store.comments ? `<p style="margin: 4px 0;"><strong>评论数:</strong> ${Number(store.comments).toLocaleString()}</p>` : ''}${growthLine('近6月增量', g6)}${growthLine('近1年增量', g12)}
+        ${store.comments ? `<p style="margin: 4px 0;"><strong>评论数:</strong> ${Number(store.comments).toLocaleString()}</p>` : ''}${growthLine('近6月增量', g6, p6)}${growthLine('近1年增量', g12, p12)}
         ${store.rank_info ? `<p style="margin: 4px 0;"><strong>榜单:</strong> ${store.rank_info}</p>` : ''}
       </div>`
 }
@@ -7877,7 +7902,7 @@ const loadShoppingCenters = async (skipFetch = false) => {
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
-    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', 1.0)
+    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', mallSizeScale(store))
 
     const popupContent = buildShoppingCenterPopup(store)
 
@@ -7919,7 +7944,7 @@ const reloadShoppingCenterLayer = () => {
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
-    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', 1.0)
+    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', mallSizeScale(store))
     const marker = L.marker([store.latitude, store.longitude], { icon, draggable: !mapLocked.value })
     marker.bindPopup(buildShoppingCenterPopup(store))
     marker.on('mousedown', (e) => { L.DomEvent.stopPropagation(e) })

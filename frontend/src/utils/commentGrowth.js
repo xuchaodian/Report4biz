@@ -30,10 +30,32 @@ export function commentGrowth(row, span = '6m') {
   return cur - prev
 }
 
+/**
+ * 评论增量增长率（%） = 增量 ÷ 基期 × 100
+ * @param {object} row 购物中心行
+ * @param {'6m'|'1y'} span 6m ⇒ comments_202606；1y ⇒ comments_202512
+ * @returns {number|null} null = 无趋势数据或基期为 0（除零无意义，调用方只显示数值不显示百分比）
+ *
+ * 🔴 基期必须取与 commentGrowth 同一期（6m→202606、1y→202512），⛔ 两处串期会得到自相矛盾的数值与百分比。
+ */
+export function commentGrowthPct(row, span = '6m') {
+  const growth = commentGrowth(row, span)
+  if (growth === null) return null
+  const prev = toNumOrNull(span === '1y' ? row.comments_202512 : row.comments_202606)
+  if (prev === null || prev === 0) return null
+  return (growth / prev) * 100
+}
+
 /** 增量文案：正数带 +（含千分位），null 给 `-` */
 export function formatGrowth(v) {
   if (v === null || v === undefined) return '-'
   return (v > 0 ? '+' : '') + Number(v).toLocaleString()
+}
+
+/** 增长率文案：正数带 +、1 位小数（+25% / +12.5% / -8.3%），null 给 `-` */
+export function formatGrowthPct(v) {
+  if (v === null || v === undefined) return '-'
+  return (v > 0 ? '+' : '') + Number(v.toFixed(1)) + '%'
 }
 
 /** 增量配色：涨=主色 #2563eb，跌/持平/无数据=次要灰（与列表、popup 同一口径） */

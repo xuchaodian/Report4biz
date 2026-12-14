@@ -37,7 +37,8 @@ export const useShoppingCenterStore = defineStore('shoppingCenter', {
     async _fetchShoppingCenters() {
       try {
         // 🔴 v1.13.480：改取轻量 17 列（`?fields=light`）；481 补回 icon_color / rank_info，
-        // 484 再补 area_wan / comments_202606 / comments_202512。
+        // 484 再补 area_wan / comments_202606 / comments_202512；489 再补 open_time / floor
+        //（popup 地址下方按条件显示）。目前 light = 19 列。
         // 数据源换成 19,958 行后，全量 `SELECT *` 是 9.17MB / 每行 19 列，
         // 而 store 的消费者只用到：地图打点（坐标+名称+分类+**颜色**）、筛选下拉（city/district/
         // store_category/trade_area 之外的都已经在服务端做）、visibleIds 联动（keyword 要
