@@ -391,8 +391,8 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
 
 /* ---------------- 能力宫格 ---------------- */
 .caps{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:52px}
-/* 能力卡 9 张：末卡跨 2 列居中，4 列网格不留孤卡（2026-12-15） */
-.caps>.card:last-child{grid-column:2 / span 2}
+/* 仅平台能力 9 卡：末卡跨 2 列居中，4 列网格不留孤卡（2026-12-15）。适用场景/企业级能力均 8 卡整两行，⛔ 不跨列（否则末卡被拉宽） */
+#ability .caps>.card:last-child{grid-column:2 / span 2}
 .card{padding:24px 20px;border:1px solid var(--line);border-radius:var(--r);background:#fff;transition:transform .28s,box-shadow .28s,border-color .28s}
 .card:hover{transform:translateY(-3px);border-color:var(--line2);box-shadow:0 18px 40px -22px rgba(16,32,64,.34)}
 .ci{display:flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:12px;background:#eaf2ff;margin-bottom:15px}
@@ -475,7 +475,7 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
   .nav{display:none}
   .steps{grid-template-columns:1fr 1fr;gap:8px}
   .caps{grid-template-columns:1fr 1fr}
-  .caps>.card:last-child{grid-column:1 / -1}
+  #ability .caps>.card:last-child{grid-column:1 / -1}
   .reason-grid{grid-template-columns:1fr 1fr}
   /* 2 列断点时第 3 张卡独占一行，避免右侧留空 */
   .reason-grid>.rc:last-child:nth-child(odd){grid-column:1 / -1}
@@ -496,7 +496,7 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
   .prog{left:14px;right:14px;bottom:8px}
   .demo-hint{text-align:center}
   .caps{grid-template-columns:1fr;gap:12px}
-  .caps>.card:last-child{grid-column:auto}
+  #ability .caps>.card:last-child{grid-column:auto}
   .reason-grid{grid-template-columns:1fr;gap:12px}
   /* 窄屏把对照表拆成卡片式（th 作小标题、td 用 data-label 回填列名） */
   .cmp-table thead{display:none}
