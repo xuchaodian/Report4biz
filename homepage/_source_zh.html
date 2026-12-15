@@ -391,6 +391,8 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
 
 /* ---------------- 能力宫格 ---------------- */
 .caps{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:52px}
+/* 能力卡 9 张：末卡跨 2 列居中，4 列网格不留孤卡（2026-12-15） */
+.caps>.card:last-child{grid-column:2 / span 2}
 .card{padding:24px 20px;border:1px solid var(--line);border-radius:var(--r);background:#fff;transition:transform .28s,box-shadow .28s,border-color .28s}
 .card:hover{transform:translateY(-3px);border-color:var(--line2);box-shadow:0 18px 40px -22px rgba(16,32,64,.34)}
 .ci{display:flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:12px;background:#eaf2ff;margin-bottom:15px}
@@ -473,6 +475,7 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
   .nav{display:none}
   .steps{grid-template-columns:1fr 1fr;gap:8px}
   .caps{grid-template-columns:1fr 1fr}
+  .caps>.card:last-child{grid-column:1 / -1}
   .reason-grid{grid-template-columns:1fr 1fr}
   /* 2 列断点时第 3 张卡独占一行，避免右侧留空 */
   .reason-grid>.rc:last-child:nth-child(odd){grid-column:1 / -1}
@@ -493,6 +496,7 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
   .prog{left:14px;right:14px;bottom:8px}
   .demo-hint{text-align:center}
   .caps{grid-template-columns:1fr;gap:12px}
+  .caps>.card:last-child{grid-column:auto}
   .reason-grid{grid-template-columns:1fr;gap:12px}
   /* 窄屏把对照表拆成卡片式（th 作小标题、td 用 data-label 回填列名） */
   .cmp-table thead{display:none}
@@ -706,7 +710,13 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
         <h3>门店清洗</h3>
         <p>同址异码、双店型自动识别，合并可一键恢复。</p>
       </div>
-      <!-- 2026-11-21 按业主要求撤下「多品牌竞品口径」卡（能力卡 9→8，4 列网格两整行更齐）。
+      <div class="card">
+        <div class="ci"><img src="assets/icons/shopping-bag.svg" alt="" width="21" height="21"></div>
+        <h3>购物中心</h3>
+        <p>全国近 2 万家购物中心，地图图标按面积缩放；弹窗直读面积、开业时间、楼层与增量百分比。</p>
+      </div>
+      <!-- 2026-12-15 新增「购物中心」卡（能力卡 8→9）；末卡跨 2 列居中，避免 4 列网格留孤卡。
+           2026-11-21 按业主要求撤下「多品牌竞品口径」卡（能力卡 9→8，4 列网格两整行更齐）。
            FAQ 中同主题问答暂保留；如后续要一并撤，须 JSON-LD 与可见 details 两边同改。 -->
     </div>
   </div>

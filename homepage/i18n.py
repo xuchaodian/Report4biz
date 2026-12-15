@@ -211,6 +211,10 @@ I18N = {
     "同址异码、双店型自动识别，合并可一键恢复。": (
         "Auto-detects same address with different codes and dual store types; merges are one-click reversible.",
         "同一住所・異なるコードや複数店舗形態を自動検出。結合はワンクリックで復元可能。"),
+    "购物中心": ("Shopping centers", "ショッピングセンター"),
+    "全国近 2 万家购物中心，地图图标按面积缩放；弹窗直读面积、开业时间、楼层与增量百分比。": (
+        "Nearly 20,000 shopping centers nationwide. Map icons scale with floor area, and pop-ups show area, opening date, floors and growth percentages.",
+        "全国約2万件のショッピングセンター。地図アイコンは面積に応じて拡大縮小し、ポップアップで面積・開業日・階数・増加率を直接確認できます。"),
     "多品牌竞品口径": ("Multi-brand competitor scope", "複数ブランドの競合範囲"),
     "多品牌账号可按每个自有品牌分别设定竞品范围，竞品计数、购买履历导出与网点优化随之分池；支持集团继承与显式全量。": (
         "Multi-brand accounts can set a competitor scope per own brand; competitor counts, purchase history exports and network optimization are segmented accordingly. Group inheritance and explicit all-brands are supported.",
