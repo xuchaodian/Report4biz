@@ -143,6 +143,7 @@ I18N = {
     "AI 选址": ("AI site selection", "AI出店選定"),
     "一句话给出结论": ("One sentence, a clear conclusion", "一言で結論を提示"),
     "看看真实连锁测出什么：549 家门店的体检报告": ("See what a real chain found: a 549-store checkup", "実際のチェーンが見つけたもの：549店舗の診断レポート"),
+    "看看你的行业在问什么：8 类连锁适用场景": ("See what your industry is asking: 8 chain use cases", "あなたの業界が問うこと：8業種の活用シーン"),
     "免费开始使用": ("Get started free", "無料で始める"),
     "看 5 步操作演示": ("See the 5-step walkthrough", "5ステップのデモを見る"),
     "免费门店体检（免登录）": ("Free store checkup (no sign-in)", "無料店舗診断（ログイン不要）"),
