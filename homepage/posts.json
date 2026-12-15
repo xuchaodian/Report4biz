@@ -1,8 +1,16 @@
 {
   "account": "选址赢家Online",
   "cadence": "每周三更新",
-  "updated": "2026-12-03",
+  "updated": "2026-12-15",
   "posts": [
+    {
+      "id": "h3OBjh4Jxjdp32dd",
+      "title": "用 Excel 做销售额预测，到底能做到什么程度？",
+      "date": "2026-12-09",
+      "summary": "前言Excel 适合梳理思路，不适合当决策基础设施在门店开发与市场营销的一线，Excel 堪称最普及、功能最强",
+      "cover": "/assets/posts/h3OBjh4Jxjdp32dd.jpg",
+      "url": "https://mp.weixin.qq.com/s/h3OBjh4Jxjdp32ddDvSTxA"
+    },
     {
       "id": "6IvQD8LNMHOIrnvT",
       "title": "销售额预测 × AI：开店决策，正在从\"艺术\"变成\"科学\"",
