@@ -46,20 +46,32 @@ export function districtProvenance({ dataMonth, districtCount = 0 } = {}) {
   }
 }
 
+/** 0.123 → 12.3%；非法值 → —（⛔ 不显示 NaN） */
+function fmtPct(v) {
+  return Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—'
+}
+
 /**
  * 销售预测页：结果卡下方一条口径
+ * v1.13.491：样本量改用**有样本的门店数**（sampleStores）而不是全部已开业门店数，
+ *   并附朴素基线（同店去年值 / 同城同类型中位数），L1 明确写「经验类比（非统计模型）」。
  * @param {{stats?: object, result?: object}} p
  */
 export function forecastProvenance({ stats, result } = {}) {
   const engine = result?.engine || ''
   const conf = result?.conf
+  const bl = result?.baseline
+  const sampleValue = stats
+    ? `${stats.samples} 行 / ${stats.sampleStores ?? '—'} 家有销售样本的门店` +
+      `（已开业共 ${stats.openStores ?? stats.stores ?? '—'} 家；样本最新年份 ${stats.latestYear ?? '—'}）`
+    : '读取中'
   const items = [
     { label: '数据来源', value: '本账号导入的门店销售记录' },
-    { label: '样本量', value: stats ? `${stats.samples} 行 / ${stats.stores} 家已开业店` : '读取中' },
+    { label: '样本量', value: sampleValue },
     { label: '数据期次', value: '按录入年份，无统一期次' },
     {
       label: '当前引擎',
-      value: engine ? ({ L1: 'L1 经验类比', L2: 'L2 Ridge 回归', L3: 'L3 机器学习' }[engine] || engine) : '尚未运行',
+      value: engine ? ({ L1: 'L1 经验类比（非统计模型）', L2: 'L2 Ridge 回归', L3: 'L3 机器学习' }[engine] || engine) : '尚未运行',
       tone: engine === 'L1' || !engine ? 'warn' : 'ok'
     },
     // v1.13.436：竞品数（特征 comp500）自本版起按**本店品牌的竞品映射**收窄，
@@ -72,20 +84,39 @@ export function forecastProvenance({ stats, result } = {}) {
             : '全量竞品（该门店品牌未配置竞品映射）',
           tone: result.radiusPoints.compScope === 'mapped' ? 'ok' : 'warn'
         }]
+      : []),
+    // v1.13.491：朴素基线（有结果才展示）
+    ...(bl
+      ? [{
+          label: '朴素基线',
+          value: [
+            bl.sameStore ? `同店「去年值」MAPE ${fmtPct(bl.sameStore.mape)}` : null,
+            bl.newStore ? `新店「同城同类型中位数」MAPE ${fmtPct(bl.newStore.mape)}` : null
+          ].filter(Boolean).join(' · ') || '样本不足，无法计算',
+          tone: 'warn'
+        }]
       : [])
   ]
 
   let note
   if (!engine) {
     const gap = stats ? `距 L2 回归（${stats.l2} 行）还差 ${stats.l2Gap} 行` : '样本量读取中'
-    note = `尚未出预测结果。${gap}；以当前样本即使出结果也会回退 L1 经验类比，仅供粗略参考。出结果后显示的「置信度 ±N%」是经验参考区间，不是统计意义上的置信区间。`
+    note = `尚未出预测结果。${gap}；以当前样本即使出结果也会回退 L1 经验类比（非统计模型），仅供粗略参考。出结果后显示的「置信度 ±N%」是经验参考区间，不是统计意义上的置信区间。`
   } else if (engine === 'L1') {
     const gap = stats ? `距 L2 回归（${stats.l2} 行）还差 ${stats.l2Gap} 行` : '样本量读取中'
-    note = `样本不足，当前是经验类比估算：${gap}。结果仅供粗略参考，录入真实销售后引擎会自动升级。`
+    note = `当前是 L1 经验类比（取相似参照店坪效中位数 × 面积），不是回归/机器学习模型，没有验证误差可比；${gap}。结果仅供粗略参考，录入真实销售后引擎会自动升级。`
   } else if (engine === 'L2') {
     note = '回归结果经过按门店分组的留一交叉验证；区间仍会受样本构成影响。'
   } else {
     note = '机器学习结果经过按门店分组的交叉验证，并要求验证误差不劣于 L2；特征归因见下方。'
+  }
+  if (result?.modelMape != null) {
+    note += ` 当前模型验证 MAPE ${fmtPct(result.modelMape)}`
+    if (bl?.newStore) {
+      note += `；新店「同城同类型中位数」基线 MAPE ${fmtPct(bl.newStore.mape)}` +
+        (result.beatsBaseline === true ? '（模型优于基线）' : result.beatsBaseline === false ? '（模型未优于基线，请谨慎参考）' : '')
+    }
+    note += '。'
   }
   if (conf != null) {
     note += `「置信度 ±${conf}%」是系统给出的经验参考区间，不是统计意义上的置信区间。`

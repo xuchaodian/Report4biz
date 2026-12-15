@@ -27,6 +27,7 @@ import { STORE_CATEGORIES_TEXT } from './storeCategory.js'
 export const ENGINE_THRESHOLDS = {
   l2: 50,      // L2 回归启用门槛：门店×年样本行数
   l3: 150,     // L3 机器学习启用门槛：同上（数的是「行」不是门店）
+  l3MinStores: 75, // v1.13.491：L3 另要求**独立门店数** ≥ 75（150 行 ÷ 2 年/店）；与 sales-forecast.js 的 L3_MIN_STORES 同值
   l3Stores: 5  // L3 分组交叉验证要求的最少门店数（forecast_server.py 的 uniq >= 5）
 }
 
@@ -125,7 +126,7 @@ export function salesTemplateHeaders() {
  */
 export const UNLOCK_HINTS = {
   sales: `录满 ${ENGINE_THRESHOLDS.l2} 行门店×年样本 ⇒ 销售预测启用 L2 回归；` +
-    `满 ${ENGINE_THRESHOLDS.l3} 行且覆盖 ≥${ENGINE_THRESHOLDS.l3Stores} 家门店 ⇒ 可启用 L3 机器学习`,
+    `满 ${ENGINE_THRESHOLDS.l3} 行且覆盖 ≥${ENGINE_THRESHOLDS.l3MinStores} 家独立门店 ⇒ 可启用 L3 机器学习`,
   category: '补齐门店区分（选址形态）⇒ 销售预测的参照店「类型匹配」多一个加分项，同城/同商圈匹配更贴近；不填也能出预测',
   area: '补齐营业面积 ⇒ 才能区分大店/小店（双店型判定的关键线索），销售预测多一个特征',
   coord: '补齐经纬度 ⇒ 门店才进入间距计算；成批地址可用「地址解析」一次性补'

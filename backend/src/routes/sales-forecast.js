@@ -12,6 +12,9 @@ import { isVipActive, loadAiUser } from '../utils/aiQuota.js'
 // v1.13.436：半径竞品计数 = 竞品映射口径的唯一实现（训练与推理同口径）
 import { countNearby, fingerprintBrandScopes } from '../utils/forecastNearby.js'
 import { excludeDistrictSql } from '../utils/purchaseScope.js'
+// v1.13.491：可信度透明化 —— 朴素基线对照 + 样本构成（样本行 / 有样本门店 / 城市 / 最新年份）
+import { summarizeBaseline, beatsBaseline } from '../utils/forecastBaseline.js'
+import { sampleComposition } from '../utils/forecastStats.js'
 
 const router = express.Router()
 
@@ -565,6 +568,16 @@ import { ridgeFitStd, loocvL2 } from '../utils/forecastCv.js'
 import http from 'http'
 const L3_URL = 'http://127.0.0.1:9000'
 const L3_MIN = 150          // L3 触发样本门槛（开发期按客户 150 行数据量；正式值可调）
+// 🔴 v1.13.491：行数门槛会被「同店多年」放大 —— 同一家门店录了 3 年就是 3 行，
+//    于是「十来家店 × 多年」也能凑满 150 行，L3 名义达标、实际是在十几家店上学出来的。
+//    必须同时要求**独立门店数** ≥ L3_MIN_STORES（150 行 ÷ 2 年/店 ≈ 75 家）才启用 L3。
+const L3_MIN_STORES = 75
+// 引擎说明（结果卡/口径卡展示；「L1 是经验类比、不是统计模型」必须说清楚）
+const ENGINE_DESC = {
+  L1: '经验类比（取相似参照店的坪效中位数 × 面积），非回归/机器学习模型，无验证误差',
+  L2: 'Ridge 岭回归（按门店分组留一交叉验证）',
+  L3: 'LightGBM 机器学习（按门店分组交叉验证，要求不劣于 L2）'
+}
 const L3_CACHE = new Map()  // `u{user}_n{samples}` -> { mape, n, importance }
 const FEATURE_NAMES = ['logArea', 'deliveryRatio', 'dLive', 'dWork', 'dVisit', 'dRich', 'pop1km', 'pop3km', 'pop5km', 'comp500', 'my500', 'yearCode', 'mallCode', 'tradeCode', 'uniPop', 'uniMale', 'uniFemale', 'uniGuest', 'uniRich', 'uniSpend', 'hasUnicom']
 function postJsonOnce(url, payload, timeout) {
@@ -608,35 +621,29 @@ function buildXForRef(db, ref, userId, isAdmin, profileIds = null) {
   return buildX(ref, ref.area, dr, dv, pop, nearby, ref.year, 0, 0, unicomVector(db, ref.name, profileIds))
 }
 
-// 样本统计（前端提示用）：已开业店数 + 已录入销售样本行数（店×年）+ L2/L3 门槛
+// 样本统计（前端提示用）：样本行数 + **有销售样本的门店数** + 覆盖城市 + 最新年份 + L2/L3 门槛
 router.get('/stats', authenticate, requireVip, (req, res) => {
   try {
     const db = getDb()
     const isAdmin = req.user.role === 'admin'
-    const userId = req.user.id
-    const stores = db.prepare(
-      isAdmin ? `SELECT COUNT(*) c FROM markers WHERE store_type = '已开业' AND merged_into IS NULL`
-              : `SELECT COUNT(*) c FROM markers WHERE user_id = ? AND store_type = '已开业' AND merged_into IS NULL`
-    ).get(...(isAdmin ? [] : [userId])).c
-    const samples = db.prepare(
-      `SELECT COUNT(*) c FROM (
-         SELECT s.store_id, s.year FROM store_sales s JOIN markers m ON s.store_id = m.id AND m.merged_into IS NULL
-         WHERE ${isAdmin ? '1=1' : 'm.user_id = ?'} AND m.store_type = '已开业'
-         GROUP BY s.store_id, s.year
-       )`
-    ).get(...(isAdmin ? [] : [userId])).c
-    // v1.13.186：含【档位估值】的样本数 —— 这些样本的金额是档位区间中点，
-    // 不是用户填的精确值，前端须据此标注「预测不确定度偏大」，⛔ 不能当作等精度样本。
-    const bandSamples = db.prepare(
-      `SELECT COUNT(*) c FROM (
-         SELECT s.store_id, s.year FROM store_sales s JOIN markers m ON s.store_id = m.id AND m.merged_into IS NULL
-         WHERE ${isAdmin ? '1=1' : 'm.user_id = ?'} AND m.store_type = '已开业'
-           AND s.sales_band IS NOT NULL
-         GROUP BY s.store_id, s.year
-       )`
-    ).get(...(isAdmin ? [] : [userId])).c
-    const l2 = 50, l3 = L3_MIN
-    res.json({ success: true, stores, samples, bandSamples, l2, l3, l2Gap: Math.max(l2 - samples, 0), l3Gap: Math.max(l3 - samples, 0) })
+    const st = sampleComposition(db, { userId: req.user.id, isAdmin })
+    const l2 = 50, l3 = L3_MIN, l3MinStores = L3_MIN_STORES
+    res.json({
+      success: true,
+      // ⚠️ stores / openStores 是「已开业门店总数」（分母），⛔ 不是有样本的门店数；
+      //    前端展示样本量必须用 sampleStores（v1.13.491 修正 2,817 vs 8 行的误读）。
+      stores: st.openStores,
+      openStores: st.openStores,
+      sampleStores: st.sampleStores,
+      sampleCities: st.sampleCities,
+      latestYear: st.latestYear,
+      samples: st.samples,
+      bandSamples: st.bandSamples,
+      l2, l3, l3MinStores,
+      l2Gap: Math.max(l2 - st.samples, 0),
+      l3Gap: Math.max(l3 - st.samples, 0),
+      l3StoreGap: Math.max(l3MinStores - st.sampleStores, 0)
+    })
   } catch (e) {
     console.error('[sales-forecast] stats 失败:', e.message)
     res.status(500).json({ message: '样本统计失败' })
@@ -770,12 +777,21 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
     let trainSet = []
     try { trainSet = buildTrainingSet(db, req.user.id, isAdmin) } catch (e) { console.error('[sales-forecast] buildTrainingSet 失败:', e.message) }
 
+    // ===== 朴素基线（v1.13.491）：同店「去年值」+ 新店「同城同类型中位数」+ 候选店参照中位数 =====
+    // 随结果一起下发，让「MAPE 12%」不再是一个孤立数字 —— 有基线才知道模型是不是真的有用。
+    let baseline = null
+    if (trainSet.length) {
+      try {
+        baseline = summarizeBaseline(trainSet, refs, { city: cand.city, storeCategory: cand.store_category, area: candArea })
+      } catch (e) { console.error('[sales-forecast] baseline 失败:', e.message) }
+    }
+
     // ===== L3 机器学习（LightGBM：样本 ≥ L3_MIN 且外卖占比完整率 ≥80%，验证集 MAPE 优于 L2 才启用） =====
     try {
       const drFill = trainSet.length ? trainSet.filter(r => r.deliveryRatio != null).length / trainSet.length : 0
       const nStores = new Set(trainSet.map(r => (r.store && r.store.id) || 0)).size
       console.log('[sales-forecast] L3 trainSet =', trainSet.length, 'stores =', nStores, 'drFill =', drFill.toFixed(2))
-      if (trainSet.length >= L3_MIN && drFill >= 0.8) {
+      if (trainSet.length >= L3_MIN && nStores >= L3_MIN_STORES && drFill >= 0.8) {
         // 🔴 v1.13.290：L2 侧改为按门店分组留一（不再逐行），同一份 trainSet 的分组键也传给 L3，
         //   让 Python 侧用 GroupShuffleSplit 切验证集 —— 否则两端各留一个口径，
         //   同一份样本会给出两个都不诚实的 MAPE。
@@ -834,8 +850,12 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
               origEff: Math.round(im.origEff), newEff: Math.round(im.newEff), dropPct: Math.round(im.dropPct * 100)
             }))
             return res.json({
-              success: true, status: 'ok', level: 9, engine: 'L3',
-              levelName: 'L3 机器学习（LightGBM，基于 ' + trainSet.length + ' 条样本，验证集 MAPE ' + (l3m.mape * 100).toFixed(1) + '%）',
+            success: true, status: 'ok', level: 9, engine: 'L3',
+            levelName: 'L3 机器学习（LightGBM，基于 ' + trainSet.length + ' 条门店×年样本 / ' + nStores + ' 家独立门店，验证集 MAPE ' + (l3m.mape * 100).toFixed(1) + '%）',
+            engineDesc: ENGINE_DESC.L3,
+            modelMape: l3m.mape,
+            beatsBaseline: beatsBaseline(l3m.mape, baseline),
+            baseline,
               candName: cand.name, candArea,
               radiusPopulation: candPop, radiusPoints: candPoints,
               predictComp, predictEff,
@@ -887,6 +907,10 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
             // 🔴 v1.13.290：文案必须说清是**按门店分组**留一（GroupKFold），
             //    写「LOOCV」会让人以为是逐行留一 —— 那个口径的 MAPE 严重偏乐观
             levelName: 'L2 回归模型（基于 ' + trainSet.length + ' 条门店×年样本 / ' + cv.groups + ' 家门店，按门店留一 MAPE ' + (cv.mape * 100).toFixed(1) + '%）',
+            engineDesc: ENGINE_DESC.L2,
+            modelMape: cv.mape,
+            beatsBaseline: beatsBaseline(cv.mape, baseline),
+            baseline,
             candName: cand.name, candArea,
             radiusPopulation: candPop, radiusPoints: candPoints,
             predictComp, predictEff,
@@ -1041,6 +1065,11 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
       engine: 'L1',
       level,
       levelName,
+      // v1.13.491：L1 是经验类比而非统计模型 —— engineDesc 与 modelMape:null 让前端如实展示
+      engineDesc: ENGINE_DESC.L1,
+      modelMape: null,
+      beatsBaseline: null,
+      baseline,
       candName: cand.name,
       candArea,
       radiusPopulation: candPop,

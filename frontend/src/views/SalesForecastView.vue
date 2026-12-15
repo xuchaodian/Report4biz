@@ -6,7 +6,7 @@
         <div class="fc-locked-icon"><AppIcon size="xl" tone="muted"><Lock /></AppIcon></div>
         <div class="fc-locked-title">销售预测为 VIP 用户专属功能</div>
         <div class="fc-locked-desc">
-          基于已开业门店的真实销售，按样本量自动升级预测引擎（L1 类比 → L2 回归 → L3 机器学习），
+          基于已开业门店的真实销售，按样本量自动升级预测引擎（L1 经验类比 → L2 回归 → L3 机器学习），
           预测候选门店的年销售额与置信区间，并模拟新店开业对周边门店的蚕食影响。
         </div>
         <div class="fc-locked-desc">
@@ -22,14 +22,14 @@
       <template #header>
         <div class="fc-header">
           <span><AppIcon class="icon-text"><TrendCharts /></AppIcon>销售预测</span>
-          <span class="fc-sub">基于已开业门店真实销售，预测候选门店年销售额（引擎按样本量自动升级：L1 类比 → L2 回归 → L3 机器学习）</span>
+          <span class="fc-sub">基于已开业门店真实销售，预测候选门店年销售额（引擎按样本量自动升级：L1 经验类比 → L2 回归 → L3 机器学习）</span>
         </div>
       </template>
 
       <!-- 样本量提示条 -->
       <el-alert v-if="stats && stats.samples < stats.l2" type="info" :closable="false" style="margin-bottom: 12px;">
         <template #title>
-          <AppIcon class="icon-text"><DataAnalysis /></AppIcon>当前销售样本 {{ stats.samples }} 行（已开业店 {{ stats.stores }} 家）——距离 <b>L2 回归</b>（{{ stats.l2 }} 行）还差 <b>{{ stats.l2Gap }}</b> 行，录满后自动升级（预测更准）
+          <AppIcon class="icon-text"><DataAnalysis /></AppIcon>当前销售样本 {{ stats.samples }} 行，来自 <b>{{ stats.sampleStores }}</b> 家门店（共 {{ stats.openStores }} 家已开业，样本最新年份 {{ stats.latestYear || '—' }}）——距离 <b>L2 回归</b>（{{ stats.l2 }} 行）还差 <b>{{ stats.l2Gap }}</b> 行，录满后自动升级（预测更准）
           <div class="fc-guide-links">
             <el-button size="small" type="primary" link @click="goSale">去录入销售<AppIcon style="margin-left:2px;"><ArrowRight /></AppIcon></el-button>
             <el-button size="small" type="primary" link @click="downloadSales">下载模板</el-button>
@@ -37,9 +37,9 @@
           </div>
         </template>
       </el-alert>
-      <el-alert v-else-if="stats && stats.samples >= stats.l2 && stats.samples < stats.l3" type="success" :closable="false" style="margin-bottom: 12px;">
+      <el-alert v-else-if="stats && stats.samples >= stats.l2 && !l3Ready" type="success" :closable="false" style="margin-bottom: 12px;">
         <template #title>
-          <AppIcon class="icon-text"><CircleCheck /></AppIcon>L2 回归已启用（{{ stats.samples }} 行样本）——距离 <b>L3 机器学习</b>（{{ stats.l3 }} 行）还差 {{ stats.l3Gap }} 行，持续录入可解锁开店影响模拟
+          <AppIcon class="icon-text"><CircleCheck /></AppIcon>L2 回归已启用（{{ stats.samples }} 行 / {{ stats.sampleStores }} 家门店）——距离 <b>L3 机器学习</b>（{{ stats.l3 }} 行且 ≥{{ stats.l3MinStores }} 家独立门店）还差 {{ l3GapText }}，持续录入可解锁开店影响模拟
           <div class="fc-guide-links">
             <el-button size="small" type="primary" link @click="goSale">去录入销售<AppIcon style="margin-left:2px;"><ArrowRight /></AppIcon></el-button>
             <el-button size="small" type="primary" link @click="downloadSales">下载模板</el-button>
@@ -157,7 +157,7 @@
         <div class="fc-result-card">
           <div class="fc-result-title">
             {{ result.candName }} · 年销售额预测
-            <el-tag size="small" :type="result.engine === 'L3' ? 'warning' : result.engine === 'L2' ? 'success' : 'info'" style="margin-left: 8px;">{{ result.engine === 'L3' ? 'L3 机器学习' : result.engine === 'L2' ? 'L2 回归' : 'L1 类比' }}</el-tag>
+            <el-tag size="small" :type="result.engine === 'L3' ? 'warning' : result.engine === 'L2' ? 'success' : 'info'" style="margin-left: 8px;">{{ result.engine === 'L3' ? 'L3 机器学习' : result.engine === 'L2' ? 'L2 回归' : 'L1 经验类比' }}</el-tag>
           </div>
           <div class="fc-result-main">
             <span class="fc-amount">{{ result.predictCompWan }}</span>
@@ -173,7 +173,37 @@
             <div v-if="result.radiusPoints">
               点位环境：{{ fmtPoints(result.radiusPoints) }}<template v-if="result.radiusPoints.compScope === 'mapped'">（竞品已按「{{ result.radiusPoints.scopeBrand }}」品牌映射收窄）</template>
             </div>
+            <div v-if="result.engineDesc">方法说明：{{ result.engineDesc }}</div>
             <div>参考门店 {{ result.refCount }} 家</div>
+          </div>
+
+          <!-- v1.13.491：L1 明确标注为经验类比（非统计模型） -->
+          <div v-if="result.engine === 'L1'" class="fc-l1-note">
+            <b>L1 是经验类比，不是统计模型：</b>直接取相似参照店的坪效中位数 × 面积，没有交叉验证误差，也不能保证比「拍脑袋」更准；补录真实销售样本达到 L2 门槛后会切换为回归模型。
+          </div>
+
+          <!-- v1.13.491：朴素基线对照（同店去年值 / 新店同城同类型中位数 / 候选店中位数参考） -->
+          <div v-if="result.baseline" class="fc-baseline">
+            <div class="fc-baseline-head">
+              朴素基线对照
+              <span class="fc-baseline-sub">最粗的估算方法能做到多少误差——模型/类比要比它更准才有意义</span>
+            </div>
+            <div class="fc-baseline-grid">
+              <span v-if="result.baseline.sameStore">同店「去年值」：MAPE <b>{{ fmtMape(result.baseline.sameStore.mape) }}</b>（{{ result.baseline.sameStore.n }} 行 / {{ result.baseline.sameStore.stores }} 家）</span>
+              <span v-else>同店「去年值」：样本不足（需同一门店 ≥2 个年份）</span>
+              <span v-if="result.baseline.newStore">新店「同城同类型中位数」：MAPE <b>{{ fmtMape(result.baseline.newStore.mape) }}</b>（{{ result.baseline.newStore.n }} 行）</span>
+              <span v-else>新店「同城同类型中位数」：同城参照店不足</span>
+              <span v-if="result.modelMape != null">
+                当前模型验证 MAPE：<b>{{ fmtMape(result.modelMape) }}</b>
+                <em v-if="result.beatsBaseline === true" class="bl-ok">优于基线</em>
+                <em v-else-if="result.beatsBaseline === false" class="bl-warn">未优于基线，请谨慎参考</em>
+              </span>
+            </div>
+            <div v-if="result.baseline.candidate" class="fc-baseline-cand">
+              候选店同城参照中位数：<b>{{ result.baseline.candidate.amountWan }} 万元/年</b>
+              （{{ result.baseline.candidate.scopeLabel }} {{ result.baseline.candidate.n }} 家；参照坪效中位数 × {{ result.candArea }}㎡）
+            </div>
+            <div v-else class="fc-baseline-cand">候选店同城参照店不足，未生成中位数基线（可先补录同城已开业门店的销售）</div>
           </div>
         </div>
 
@@ -502,6 +532,22 @@ const filteredCandidates = computed(() => {
 })
 
 const stats = ref(null)
+// v1.13.491：L3 启用 = 行数达标 **且** 独立门店数达标（两者缺一都不算 ready）
+const l3Ready = computed(() => {
+  const s = stats.value
+  if (!s) return false
+  return s.samples >= s.l3 && (s.sampleStores == null || s.sampleStores >= (s.l3MinStores || 0))
+})
+const l3GapText = computed(() => {
+  const s = stats.value
+  if (!s) return '—'
+  const parts = []
+  if (s.l3Gap > 0) parts.push(s.l3Gap + ' 行')
+  if (s.l3StoreGap > 0) parts.push(s.l3StoreGap + ' 家独立门店')
+  return parts.length ? parts.join('、') : '0'
+})
+// MAPE（0~1 小数）→ 12.3%；非法/缺失 → —
+const fmtMape = (v) => (Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—')
 const loadStats = async () => {
   try {
     const d = await api.get('/sales-forecast/stats')
@@ -723,6 +769,37 @@ onMounted(() => {
   margin-bottom: 8px;
   font-weight: 500;
 }
+/* v1.13.491：L1 经验类比明示 + 朴素基线对照（结果卡内） */
+.fc-l1-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--el-color-warning);
+  background: #fdf6ec;
+  border-radius: 0 6px 6px 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #6b4a1b;
+}
+.fc-l1-note b { color: #8a5a12; }
+.fc-baseline {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px dashed #e4e7ed;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #4b5563;
+}
+.fc-baseline-head { font-size: 12.5px; font-weight: 600; color: #303133; margin-bottom: 3px; }
+.fc-baseline-sub { font-size: 11px; font-weight: 400; color: var(--text-secondary); margin-left: 6px; }
+.fc-baseline-grid { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.fc-baseline-grid b { color: #303133; font-weight: 600; }
+.fc-baseline-cand { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #ebeef5; color: #303133; }
+.fc-baseline-cand b { color: var(--brand-primary); font-weight: 600; }
+.fc-baseline em { font-style: normal; font-weight: 600; margin-left: 4px; }
+.fc-baseline em.bl-ok { color: var(--el-color-success); }
+.fc-baseline em.bl-warn { color: var(--el-color-warning); }
 .fc-ref-panel {
   margin-top: 12px;
   border: 1px solid #e4e7ed;

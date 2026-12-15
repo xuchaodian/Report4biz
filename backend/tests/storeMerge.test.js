@@ -18,6 +18,8 @@ const markersSrc = read('backend/src/routes/markers.js')
 // v1.13.297：商圈内计数从 routes/districts.js 迁到 utils/districtCount.js（体检要复用同一份）
 const districtsSrc = read('backend/src/utils/districtCount.js')
 const forecastSrc = read('backend/src/routes/sales-forecast.js')
+// v1.13.491：/stats 的样本统计 SQL 抽到 utils/forecastStats.js（样本门店数 ≠ 已开业门店数）
+const forecastStatsSrc = read('backend/src/utils/forecastStats.js')
 const dbSrc = read('backend/src/models/database.js')
 
 /** 取包含某片段的那一行 */
@@ -87,7 +89,8 @@ describe('读路径必须排除已合并行（否则合并等于没合并）', (
     const train = lineWith(forecastSrc, 'function buildTrainingSet')
     const trainBody = forecastSrc.slice(forecastSrc.indexOf(train), forecastSrc.indexOf(train) + 600)
     expect(trainBody.includes('merged_into IS NULL')).toBe(true)
-    expect(lineWith(forecastSrc, "store_type = '已开业' AND merged_into IS NULL")).not.toBe('')
+    // v1.13.491：统计 SQL 在 utils/forecastStats.js（已开业门店数口径），同样必须排除已合并行
+    expect(lineWith(forecastStatsSrc, "store_type = '已开业' AND merged_into IS NULL")).not.toBe('')
   })
 })
 
