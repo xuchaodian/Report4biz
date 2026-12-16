@@ -238,6 +238,16 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
 .hero-case:hover .hc-arrow{transform:translateX(3px)}
 .hero-links{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 24px;margin-top:12px}
 .hero-links .hero-case{margin-top:0}
+/* 1-A 落点高亮：Hero「适用场景」文字链锚到 #scenario 时，闪一下提示落点（:target 首跳、.is-landed 同 hash 重点）。
+ * 🔴 .is-landed 必须用另一组 keyframes 名（Alt）：此时 :target 仍命中且 animation 同名 ⇒ 计算值不变，换类不会重播动画。 */
+@keyframes scenLand{0%{background-color:#dbeafe;box-shadow:inset 0 0 0 2px rgba(30,111,255,.35)}100%{background-color:#f6f8fc;box-shadow:inset 0 0 0 2px rgba(30,111,255,0)}}
+@keyframes scenLandAlt{0%{background-color:#dbeafe;box-shadow:inset 0 0 0 2px rgba(30,111,255,.35)}100%{background-color:#f6f8fc;box-shadow:inset 0 0 0 2px rgba(30,111,255,0)}}
+@keyframes scenHd{0%{color:var(--brand)}100%{color:var(--ink)}}
+@keyframes scenHdAlt{0%{color:var(--brand)}100%{color:var(--ink)}}
+#scenario:target{animation:scenLand 1.6s ease-out 1}
+#scenario.is-landed{animation:scenLandAlt 1.6s ease-out 1}
+#scenario:target .sec-hd h2{animation:scenHd 1.6s ease-out 1}
+#scenario.is-landed .sec-hd h2{animation:scenHdAlt 1.6s ease-out 1}
 /* ---------------- 开关店分析看板入口 banner ---------------- */
 .sw-banner{display:flex;align-items:center;justify-content:space-between;gap:28px;flex-wrap:wrap;
   background:linear-gradient(120deg,#0b1220,#12203d);color:#fff;border-radius:var(--r);padding:30px 34px;
@@ -516,6 +526,8 @@ h1{margin:26px auto 0;max-width:16em;font-size:clamp(38px,5.4vw,66px);line-heigh
 }
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
+  #scenario:target,#scenario.is-landed,
+  #scenario:target .sec-hd h2,#scenario.is-landed .sec-hd h2{animation:none}
   .step.is-on .prog i{animation:none;transform:scaleX(1)}
   .js .rv{opacity:1;transform:none;transition:none}
   .shot,.spot{transition:opacity .2s}

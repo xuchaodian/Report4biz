@@ -32,7 +32,7 @@
     /* 03 竞争追踪：竞品门店追踪图 ⇒ 框住左上「竞品门店追踪图例」卡片（图按 1.6 比例左对齐裁剪，图例未被切） */
     { x: 0.8,  y: 16.6, w: 17.6, h: 10.8, tip: 'Tracking circles follow competitor distribution, showing competitors inside at a glance', below: true  },
     /* 04 得出结论：商圈分析报告（评分 + 数据洞察 + 可视化）⇒ 框住整块「商圈评分」卡片 */
-    { x: 1.0,  y: 23.5, w: 59.5, h: 21.5, tip: 'Five-dimension scoring reveals the catchment's quality at a glance',     below: true  },
+    { x: 1.0,  y: 23.5, w: 59.5, h: 21.5, tip: 'Five-dimension scoring shows catchment quality at a glance',     below: true  },
     /* 05 大屏总览：深色数据大屏 ⇒ 框住左上四组 KPI（在营门店 / 竞品门店 / 闭店 / 覆盖）*/
     { x: 1.4,  y: 10.2, w: 19.6, h: 47.4, tip: 'Stores, competitors and covered cities summarized on one screen',      below: true  }
   ];
@@ -235,5 +235,18 @@
     }
 
     setState('idle');
+  });
+
+  /* ======================== 5. 锚点落点高亮重触发 ========================
+   * #scenario 首跳由 CSS :target 触发；已带 #scenario 时再点同一链，:target 不变
+   * 不会重播动画 ⇒ 这里移除/重加 .is-landed 强制重播（CSP：只走外置脚本）。 */
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href="#scenario"]') : null;
+    if (!a) return;
+    var sec = document.getElementById('scenario');
+    if (!sec || location.hash !== '#scenario') return;
+    sec.classList.remove('is-landed');
+    void sec.offsetWidth;
+    sec.classList.add('is-landed');
   });
 })();

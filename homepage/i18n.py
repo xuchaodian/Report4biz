@@ -442,7 +442,7 @@ I18N = {
         "Tracking circles follow competitor distribution, showing competitors inside at a glance",
         "追跡圏は競合分布に基づき生成。圏内の競合を一眺で把握"),
     "五个维度打分，商圈成色一眼看清": (
-        "Five-dimension scoring reveals the catchment's quality at a glance",
+        "Five-dimension scoring shows catchment quality at a glance",
         "5次元のスコアリングで商圏の成色がひと目で分かる"),
     "门店、竞品、覆盖城市，一屏汇总": (
         "Stores, competitors and covered cities summarized on one screen",

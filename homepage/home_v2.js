@@ -236,4 +236,17 @@
 
     setState('idle');
   });
+
+  /* ======================== 5. 锚点落点高亮重触发 ========================
+   * #scenario 首跳由 CSS :target 触发；已带 #scenario 时再点同一链，:target 不变
+   * 不会重播动画 ⇒ 这里移除/重加 .is-landed 强制重播（CSP：只走外置脚本）。 */
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href="#scenario"]') : null;
+    if (!a) return;
+    var sec = document.getElementById('scenario');
+    if (!sec || location.hash !== '#scenario') return;
+    sec.classList.remove('is-landed');
+    void sec.offsetWidth;
+    sec.classList.add('is-landed');
+  });
 })();
