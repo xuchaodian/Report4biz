@@ -190,17 +190,28 @@
         show-icon
         class="ss-note-item"
       />
-      <el-alert
-        v-if="result.saturatedDropped > 0"
-        :title="`已按饱和保护剔除 ${result.saturatedDropped} 个点位（半径内同品牌门店已达门限）`"
-        type="info"
-        :closable="false"
-        show-icon
-        class="ss-note-item"
-      />
+      <!-- P1：饱和剔除提示条精细化 —— 除总数外可展开看前 3 个剔除样例（坐标 + 同品牌家数 + 饱和半径） -->
+      <div v-if="result.saturatedDropped > 0" class="ss-note-group">
+        <el-alert
+          :title="`已按饱和保护剔除 ${result.saturatedDropped} 个点位（饱和半径内同品牌门店已达门限）`"
+          type="info"
+          :closable="false"
+          show-icon
+          class="ss-note-item"
+        />
+        <details v-if="(result.saturatedSamples || []).length" class="ss-drop">
+          <summary>查看 {{ result.saturatedSamples.length }} 个剔除样例（最多前 3 个）</summary>
+          <ul class="ss-drop-list">
+            <li v-for="(s, i) in result.saturatedSamples" :key="i">
+              <span class="ss-mono">{{ fmtLatLng(s.center) }}</span> —— {{ s.radiusM }} 米内同品牌 {{ s.ownWithinR }} 家
+            </li>
+          </ul>
+        </details>
+      </div>
       <el-alert
         v-if="result.crowdDropped > 0"
         :title="`${result.crowdDropped} 个点位联通无有效人口数据，已剔除（未按 0 分参与排名）`"
+        description="单点精算失败或返回全 0 人口时剔除该点，不按 0 分参与排名；其余点位照常出榜。"
         type="info"
         :closable="false"
         show-icon
@@ -209,6 +220,7 @@
       <el-alert
         v-if="(result.missingDims || []).length"
         :title="`本次未评维度：${missingLabel}`"
+        description="未评维度不参与加权，总分按已评维度的权重归一化。"
         type="info"
         :closable="false"
         show-icon
@@ -224,6 +236,24 @@
           · 剩余 <b>{{ result.quota.remaining }}</b> 次
         </template>
       </div>
+    </div>
+
+    <!-- ── 结果地图（P1 可视化：散点着色 + 框选范围；⛔ 不画热力面）────── -->
+    <div v-if="result && hasMapPoints" class="ss-card ss-map-card">
+      <div class="ss-map-head">
+        <div class="ss-map-title">
+          点位分布
+          <span class="ss-muted">{{ mapCaption }}</span>
+        </div>
+        <div class="ss-legend" aria-label="分档色阶">
+          <span v-for="b in bandLegend" :key="b.key" class="ss-legend-item">
+            <i class="ss-legend-dot" :style="{ background: b.color }"></i>{{ b.label }} <b>{{ b.count }}</b>
+          </span>
+        </div>
+      </div>
+      <div ref="mapRef" class="ss-map" role="region"
+           :aria-label="`点位分布地图，共 ${result.items.length} 个点位，按${scoreUnit}色阶显示`"></div>
+      <p class="ss-map-tip">点地图上的序号看该点的分维分；点表格「定位」把地图移到对应点位。</p>
     </div>
 
     <!-- ── 结果表 ─────────────────────────────────────────────────────── -->
@@ -249,17 +279,23 @@
         </span>
       </div>
 
-      <el-table v-loading="ranking" :data="result.items" stripe size="small" class="ss-table">
+      <el-table v-loading="ranking" :data="result.items" stripe size="small" class="ss-table"
+                :row-class-name="rowClass">
         <el-table-column prop="rank" label="#" width="48" />
-        <el-table-column :label="isCoarse ? '初筛分' : '评分'" width="110">
+        <el-table-column :label="isCoarse ? '初筛分' : '评分'" width="150">
           <template #default="{ row }">
             <div class="ss-score">{{ isCoarse ? row.coarseScore : row.score }}</div>
-            <div class="ss-dims">
-              <span :title="`客群 ${fmtDim(row.dims.crowd)}`">客{{ fmtDim(row.dims.crowd) }}</span>
-              <span :title="`竞品 ${fmtDim(row.dims.competition)}`">竞{{ fmtDim(row.dims.competition) }}</span>
-              <!-- 仅初筛不含商圈维度 ⇒ ⛔ 不要渲染空的「商—」，那会让人以为商圈没数据 -->
-              <span v-if="!isCoarse" :title="`商圈 ${fmtDim(row.dims.district)}`">商{{ fmtDim(row.dims.district) }}</span>
-              <span :title="`自牌 ${fmtDim(row.dims.cannibal)}`">自{{ fmtDim(row.dims.cannibal) }}</span>
+            <!-- P1 维度色条：只渲染本次真评过的维度（⛔ 不给 null 画 0 长条，那会把「未评」说成「0 分」） -->
+            <div class="ss-dims" :aria-label="`${isCoarse ? '初筛' : '评分'}分维`">
+              <template v-if="dimBars(row).length">
+                <div v-for="d in dimBars(row)" :key="d.key" class="ss-dim-row"
+                     :title="`${d.label} ${d.val} 分（0-100）`">
+                  <span class="ss-dim-k">{{ d.short }}</span>
+                  <span class="ss-dim-track"><i class="ss-dim-fill" :style="{ width: d.width + '%', background: d.color }"></i></span>
+                  <span class="ss-dim-v">{{ d.val }}</span>
+                </div>
+              </template>
+              <span v-else class="ss-muted">—</span>
             </div>
           </template>
         </el-table-column>
@@ -327,8 +363,10 @@
              但被固定列压住的那 40px 永远滑不出来，用户读到的是半截数字。
              ⚠️ 绑定的是 prop（不是内联样式），不会像 §6.126 那样盖过 @media。
         -->
-        <el-table-column label="操作" width="104" :fixed="isNarrow ? false : 'right'">
+        <el-table-column label="操作" width="136" :fixed="isNarrow ? false : 'right'">
           <template #default="{ row }">
+            <el-button link type="primary" size="small" :aria-label="`在地图上定位第 ${row.rank} 个点位`"
+                       @click="locate(row)">定位</el-button>
             <el-button link type="primary" size="small" @click="saveCandidate(row)">存为候选</el-button>
           </template>
         </el-table-column>
@@ -381,9 +419,11 @@
  * ③ **未评维度要明示**：P0 不接「可达配套」（D），商圈也可能没覆盖，
  *    顶部提示条必须说清"这次少算了哪一维"，⛔ 不能让用户以为五维都算了。
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
 
 const RADII = [500, 1000, 1500, 3000]
 const DEFAULT_BOX_KM = 4   // 选城市后默认给 4km × 4km 的框
@@ -408,6 +448,186 @@ const estimateInfo = ref(null)
  *    「标题写初筛、表头写精算」的自相矛盾）。
  */
 const isCoarse = computed(() => result.value?.mode === 'coarse')
+
+/**
+ * P1 可视化（v1.13.492）：结果地图 + 维度色条。
+ * 🔴 色阶只用于「点本身的分档着色」，⛔ 不画热力面（会让人误读成"整片区域都能开"）。
+ * 🔴 初筛分与选址评分是两把尺子：初筛用 `coarseScore`（框选内相对水平），
+ *    精算用 `score`（绝对评分）—— 本页用 `isCoarse` 统一切换，⛔ 不要两处混读。
+ */
+const SCORE_BANDS = [
+  { key: 'high', min: 80, color: '#dc2626', label: '≥80 分' },
+  { key: 'mid', min: 60, color: '#ea580c', label: '60–79 分' },
+  { key: 'low', min: -Infinity, color: '#9ca3af', label: '<60 分' }
+]
+/** 维度色条定义：⛔ 不含 access —— P0 未接入可达配套，恒为 null，不该出现一条 0 长条 */
+const DIM_DEFS = [
+  { key: 'crowd', short: '客', label: '客群', color: '#2563eb' },
+  { key: 'competition', short: '竞', label: '竞品', color: '#ea580c' },
+  { key: 'district', short: '商', label: '商圈', color: '#7c3aed' },
+  { key: 'cannibal', short: '自', label: '自牌', color: '#0d9488' }
+]
+
+/** 当前榜单 row 的分数：初筛读 coarseScore、精算读 score；非有限数返回 null */
+function scoreOf(row) {
+  const raw = isCoarse.value ? row?.coarseScore : row?.score
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : null
+}
+function bandOf(row) {
+  const s = scoreOf(row)
+  if (s === null) return SCORE_BANDS[SCORE_BANDS.length - 1]
+  return SCORE_BANDS.find((b) => s >= b.min) || SCORE_BANDS[SCORE_BANDS.length - 1]
+}
+
+/**
+ * 维度色条数据：只收**本次真评过**的维度（dims[k] 为有限数）。
+ * 🔴 仅初筛的 dims 没有 district 键 ⇒ 自然跳过；⛔ 不能用 `Number(undefined)` 兜 0 画条。
+ */
+function dimBars(row) {
+  const dims = row?.dims || {}
+  const out = []
+  for (const d of DIM_DEFS) {
+    const raw = dims[d.key]
+    if (raw === null || raw === undefined || raw === '') continue
+    const n = Number(raw)
+    if (!Number.isFinite(n)) continue
+    out.push({ ...d, val: Math.round(n), width: Math.max(0, Math.min(100, n)) })
+  }
+  return out
+}
+
+const hasMapPoints = computed(() => (result.value?.items || []).length > 0)
+const scoreUnit = computed(() => (isCoarse.value ? '初筛相对分' : '选址评分'))
+const mapCaption = computed(() => (isCoarse.value
+  ? '初筛分着色（框选内相对水平，不是选址评分；不画热力面）'
+  : '按选址评分着色（不画热力面）'))
+const bandLegend = computed(() => {
+  const items = result.value?.items || []
+  return SCORE_BANDS.map((b) => ({
+    ...b,
+    count: items.filter((r) => bandOf(r).key === b.key).length
+  }))
+})
+
+const mapRef = ref(null)
+const selectedRank = ref(null)
+let map = null
+let markerByRank = new Map()
+let mapResizeHandler = null
+
+function disposeMap() {
+  if (mapResizeHandler) {
+    window.removeEventListener('resize', mapResizeHandler)
+    mapResizeHandler = null
+  }
+  markerByRank = new Map()
+  if (map) {
+    try { map.remove() } catch (e) { /* noop */ }
+    map = null
+  }
+}
+
+function popupHtml(row, band) {
+  const s = scoreOf(row)
+  const dimsText = dimBars(row).map((d) => `${d.label} ${d.val}`).join(' · ')
+  const lat = Number(row?.center?.[1])
+  const lng = Number(row?.center?.[0])
+  return `<div style="min-width:150px;font-size:12px;line-height:1.7">`
+    + `<div style="font-weight:700;margin-bottom:2px">#${Number(row?.rank) || ''} · ${s === null ? '—' : s} ${isCoarse.value ? '分（初筛相对分）' : '分'}</div>`
+    + `<div style="color:#5a6270">${band.label}${dimsText ? '｜' + dimsText : ''}</div>`
+    + `<div style="color:#5a6270">半径 ${Number(row?.radius) || 0} 米 · ${Number.isFinite(lat) && Number.isFinite(lng) ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : '—'}</div>`
+    + '</div>'
+}
+
+function initResultMap(res) {
+  if (!mapRef.value) return
+  disposeMap()
+  map = L.map(mapRef.value, {
+    zoomControl: true,
+    // 地图嵌在长页面里：滚轮缩放会抢页面滚动，交给 +/− 或双击
+    scrollWheelZoom: false,
+    center: [31.2304, 121.4737],
+    zoom: 12
+  })
+  L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}', {
+    subdomains: ['1', '2', '3', '4'],
+    maxZoom: 18,
+    attribution: '&copy; 高德地图'
+  }).addTo(map)
+
+  const bounds = []
+  const bbox = res?.bbox
+  if (Array.isArray(bbox) && bbox.length === 4 && bbox.every((x) => Number.isFinite(Number(x)))) {
+    const [w, s, e, n] = bbox.map(Number)
+    if (w < e && s < n) {
+      bounds.push([s, w], [n, e])
+      L.rectangle([[s, w], [n, e]], {
+        color: '#2563eb', weight: 1, dashArray: '4 4', fill: false, interactive: false
+      }).addTo(map)
+    }
+  }
+
+  for (const row of res?.items || []) {
+    const lat = Number(row?.center?.[1])
+    const lng = Number(row?.center?.[0])
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    const band = bandOf(row)
+    const icon = L.divIcon({
+      className: 'ss-pin-icon',
+      // Leaflet divIcon 的 innerHTML 在 scoped CSS 作用域外 ⇒ 样式必须内联
+      html: `<span style="display:flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:${band.color};color:#fff;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);box-sizing:border-box">${Number(row?.rank) || ''}</span>`,
+      iconSize: [24, 24],
+      iconAnchor: [12, 12],
+      popupAnchor: [0, -12]
+    })
+    const marker = L.marker([lat, lng], { icon, title: `第 ${row.rank} 个点位` }).addTo(map)
+    marker.bindPopup(popupHtml(row, band))
+    marker.on('click', () => { selectedRank.value = row.rank })
+    markerByRank.set(row.rank, marker)
+    bounds.push([lat, lng])
+  }
+
+  if (bounds.length) {
+    try { map.fitBounds(bounds, { padding: [24, 24], maxZoom: 15 }) } catch (e) { /* noop */ }
+  }
+  mapResizeHandler = () => { if (map) map.invalidateSize() }
+  window.addEventListener('resize', mapResizeHandler)
+  nextTick(() => { if (map) map.invalidateSize() })
+}
+
+/** 点位定位：表格「定位」→ 地图移过去 + 开弹窗 + 高亮该行 */
+function locate(row) {
+  const lat = Number(row?.center?.[1])
+  const lng = Number(row?.center?.[0])
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
+  selectedRank.value = row.rank
+  if (!map && result.value) initResultMap(result.value)
+  nextTick(() => {
+    if (!map) return
+    const m = markerByRank.get(row.rank)
+    map.setView([lat, lng], Math.max(map.getZoom(), 15), { animate: true })
+    if (m) m.openPopup()
+    if (mapRef.value && typeof mapRef.value.scrollIntoView === 'function') {
+      mapRef.value.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  })
+}
+
+function rowClass({ row }) {
+  return row && row.rank === selectedRank.value ? 'ss-row-active' : ''
+}
+
+watch(result, async (v) => {
+  selectedRank.value = null
+  disposeMap()
+  if (!v || !(v.items || []).length) return
+  await nextTick()
+  // 连续两次出榜：旧回调醒来时结果已换新 ⇒ 不能再按旧 result 建地图
+  if (result.value !== v) return
+  initResultMap(v)
+})
 
 /**
  * 仅初筛的口径声明（标题下面那段）。
@@ -538,6 +758,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposeMap()
   if (!narrowMq) return
   if (narrowMq.removeEventListener) narrowMq.removeEventListener('change', onNarrowChange)
   else if (narrowMq.removeListener) narrowMq.removeListener(onNarrowChange)
@@ -919,6 +1140,15 @@ function fmtDim(v) {
   return Number.isFinite(v) ? v : '—'
 }
 
+/** 剔除样例坐标：center 为 [lng, lat]（与表格「坐标」列同序：纬度在前） */
+function fmtLatLng(center) {
+  if (!Array.isArray(center) || center.length < 2) return '—'
+  const lng = Number(center[0])
+  const lat = Number(center[1])
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '—'
+  return `${lat.toFixed(5)}, ${lng.toFixed(5)}`
+}
+
 function brandText(byBrand) {
   // byBrand 形如 `{ 星巴克: 3, 瑞幸咖啡: 2 }`（后端 countWithin 的产物）。
   // ⚠️ 必须显式排除数组：`typeof [] === 'object'`，只判 object 的话，
@@ -1083,12 +1313,121 @@ watch(() => form.city, () => applyCityBox())
   color: var(--el-color-primary, #2563eb);
   line-height: 1.1;
 }
+/* P1 维度色条：原「客 80 竞 60」纯文字改为「短标签 + 条 + 分值」，未评维度不画条 */
 .ss-dims {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+.ss-dim-row {
+  display: flex;
+  align-items: center;
   gap: 4px;
-  font-size: 11px;
+}
+.ss-dim-k {
+  width: 12px;
+  flex-shrink: 0;
+  font-size: 10px;
   color: var(--text-secondary, #5a6270);
-  margin-top: 2px;
+  line-height: 1;
+}
+.ss-dim-track {
+  flex: 1;
+  min-width: 24px;
+  height: 5px;
+  border-radius: 3px;
+  background: #eef1f5;
+  overflow: hidden;
+}
+.ss-dim-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+.ss-dim-v {
+  width: 22px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 10px;
+  color: var(--text-secondary, #5a6270);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+/* P1 结果地图：⛔ 不画热力面，只打点 */
+.ss-map-card {
+  padding-bottom: 12px;
+}
+.ss-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.ss-map-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-regular, #3d4450);
+}
+.ss-map-title .ss-muted {
+  margin-left: 6px;
+  font-weight: 400;
+}
+.ss-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-regular, #3d4450);
+}
+.ss-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.ss-legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.ss-map {
+  height: 340px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--el-border-color-lighter, #e6e8eb);
+  background: #f5f7fa;
+}
+.ss-map-tip {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary, #5a6270);
+}
+/* P1 剔除样例折叠块 */
+.ss-drop {
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--el-border-color-lighter, #e6e8eb);
+  border-radius: 6px;
+  background: #fafbfc;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-regular, #3d4450);
+}
+.ss-drop summary {
+  cursor: pointer;
+  color: var(--el-color-primary, #2563eb);
+}
+.ss-drop-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+:deep(.ss-row-active td) {
+  background: #eff6ff !important;
 }
 .ss-ellipsis {
   overflow: hidden;
@@ -1129,6 +1468,9 @@ watch(() => form.city, () => applyCityBox())
   }
   .ss-bbox-f :deep(.el-input-number) {
     width: 74px;
+  }
+  .ss-map {
+    height: 260px;
   }
 }
 </style>
