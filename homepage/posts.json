@@ -1,8 +1,16 @@
 {
   "account": "选址赢家Online",
   "cadence": "每周三更新",
-  "updated": "2026-12-15",
+  "updated": "2026-12-17",
   "posts": [
+    {
+      "id": "As8EoFqfGIncGrVl",
+      "title": "销售额预测不准？先看看你的数据清单缺了什么",
+      "date": "2026-12-16",
+      "summary": "前言模型再先进，垃圾数据也出不来好结果我们已在前面的文章里讲过 AI 和 Excel 的销售额预测方法。",
+      "cover": "/assets/posts/As8EoFqfGIncGrVl.jpg",
+      "url": "https://mp.weixin.qq.com/s/As8EoFqfGIncGrVllo9Law"
+    },
     {
       "id": "h3OBjh4Jxjdp32dd",
       "title": "用 Excel 做销售额预测，到底能做到什么程度？",
