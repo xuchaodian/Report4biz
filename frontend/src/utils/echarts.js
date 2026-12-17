@@ -13,7 +13,7 @@
  */
 import { init, dispose, use, graphic } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import { BarChart, LineChart, PieChart, RadarChart } from 'echarts/charts'
+import { BarChart, LineChart, PieChart, RadarChart, ScatterChart } from 'echarts/charts'
 import {
   TitleComponent,
   TooltipComponent,
@@ -21,7 +21,8 @@ import {
   GridComponent,
   RadarComponent,
   PolarComponent,
-  MarkLineComponent
+  MarkLineComponent,
+  AriaComponent
 } from 'echarts/components'
 
 // 注册使用的渲染器和组件
@@ -37,7 +38,9 @@ use([
   GridComponent,
   RadarComponent,    // 竞品雷达的极坐标雷达框（indicator / axisName）
   PolarComponent,    // 竞品雷达「8 方向分布」玫瑰图（polar + angleAxis / radiusAxis）
-  MarkLineComponent  // 门店对比图的平均值虚线
+  MarkLineComponent, // 门店对比图的平均值虚线
+  ScatterChart,      // 销售预测·投后回测（预测 vs 实际散点，v1.13.493 / I7）
+  AriaComponent      // canvas 图无障碍描述（aria.enabled + label.description）
 ])
 
 // 导出与全量 echarts 兼容的 API

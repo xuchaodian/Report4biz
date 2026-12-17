@@ -15,6 +15,11 @@ import { excludeDistrictSql } from '../utils/purchaseScope.js'
 // v1.13.491：可信度透明化 —— 朴素基线对照 + 样本构成（样本行 / 有样本门店 / 城市 / 最新年份）
 import { summarizeBaseline, beatsBaseline } from '../utils/forecastBaseline.js'
 import { sampleComposition } from '../utils/forecastStats.js'
+// v1.13.493（I7）：投后回测纯函数（实际值聚合 / 目标店 / 指标 / 归因 / admin 收窄）
+import {
+  aggregateActuals, selectBacktestTargets, buildBacktestItem, computeMetrics,
+  groupDeviations, topDeviations, toAdminBacktest, BACKTEST_HIT_THRESHOLD, BACKTEST_LIMIT_MAX
+} from '../utils/forecastBacktest.js'
 
 const router = express.Router()
 
@@ -377,14 +382,14 @@ async function calcRadiusPoints(db, lat, lng, userId, isAdmin, myBrand) {
   return out
 }
 
-function getReferenceStores(db, userId, isAdmin) {
+function getReferenceStores(db, userId, isAdmin, excludeStoreId = null) {
   const curYear = new Date().getFullYear()
   const targetYear = curYear - 1 // 最近完整年份
   const ms = db.prepare(
     isAdmin ? `SELECT * FROM markers WHERE merged_into IS NULL` : `SELECT * FROM markers WHERE user_id = ? AND merged_into IS NULL`
   ).all(...(isAdmin ? [] : [userId]))
-  // 已开业门店（非候选）
-  const open = ms.filter(m => m.store_type === '已开业')
+  // 已开业门店（非候选）；v1.13.493（I7）：回测时整店剔除目标店，防自身当参照
+  const open = ms.filter(m => m.store_type === '已开业' && (excludeStoreId == null || Number(m.id) !== Number(excludeStoreId)))
   if (open.length === 0) return []
   const sales = db.prepare(`SELECT * FROM store_sales WHERE month = 0`).all()
   const refs = []
@@ -506,10 +511,11 @@ function buildX(store, area, dr, dv, pop, nearby, year, mallCode, tradeCode, uni
   ]
 }
 // 构建训练集：该用户已开业店 × 有销售记录的年份（年度记录 month=0 + 月度按年聚合），不跨用户
-function buildTrainingSet(db, userId, isAdmin) {
+function buildTrainingSet(db, userId, isAdmin, excludeStoreId = null) {
   // v1.13.283：排除已合并的重复门店行 —— 否则同一家店会被当成两个样本，把训练集撑大
   const ms = db.prepare(isAdmin ? `SELECT * FROM markers WHERE merged_into IS NULL` : `SELECT * FROM markers WHERE user_id = ? AND merged_into IS NULL`).all(...(isAdmin ? [] : [userId]))
-  const open = ms.filter(m => m.store_type === '已开业')
+  // v1.13.493（I7）：回测时整店剔除目标店（所有年度样本），防止训练集泄漏自身
+  const open = ms.filter(m => m.store_type === '已开业' && (excludeStoreId == null || Number(m.id) !== Number(excludeStoreId)))
   const annual = db.prepare(`SELECT store_id, year, SUM(sales_amount) AS amount, MAX(delivery_ratio) AS dr, AVG(store_area) AS area FROM store_sales WHERE month > 0 GROUP BY store_id, year`).all()
   const y0 = db.prepare(`SELECT * FROM store_sales WHERE month = 0`).all()
   const mallSet = new Set(), tradeSet = new Set()
@@ -519,8 +525,17 @@ function buildTrainingSet(db, userId, isAdmin) {
     const baseArea = m.store_area || m.area
     if (!baseArea || baseArea <= 0) continue
     const recs = []
-    y0.filter(s => s.store_id === m.id).forEach(r => recs.push({ year: r.year, amount: r.sales_amount, dr: r.delivery_ratio, area: r.store_area || baseArea }))
-    annual.filter(s => s.store_id === m.id).forEach(r => recs.push({ year: r.year, amount: r.amount, dr: r.dr, area: r.area || baseArea }))
+    const recYears = new Set()
+    y0.filter(s => s.store_id === m.id).forEach(r => {
+      recYears.add(r.year)
+      recs.push({ year: r.year, amount: r.sales_amount, dr: r.delivery_ratio, area: r.store_area || baseArea })
+    })
+    // v1.13.493（I7）：同店同年已有年度记录时不再叠加月度按年聚合（原先双计，样本被撑大）
+    annual.filter(s => s.store_id === m.id).forEach(r => {
+      if (recYears.has(r.year)) return
+      recYears.add(r.year)
+      recs.push({ year: r.year, amount: r.amount, dr: r.dr, area: r.area || baseArea })
+    })
     for (const rec of recs) {
       if (!rec.amount || rec.amount <= 0 || rec.area <= 0) continue
       cands.push({ store: m, rec })
@@ -718,64 +733,63 @@ router.get('/ref-stores', authenticate, requireVip, (req, res) => {
   }
 })
 
-router.post('/predict', authenticate, requireVip, async (req, res) => {
-  try {
-    const db = getDb()
-    const storeId = Number(req.body.storeId)
-    if (!storeId) return res.status(400).json({ message: '缺少 storeId' })
-    const isAdmin = req.user.role === 'admin'
-    const profileIds = profileScopeIds(db, req, isAdmin)
-    const cand = db.prepare(
-      isAdmin ? `SELECT * FROM markers WHERE id = ?` : `SELECT * FROM markers WHERE id = ? AND user_id = ?`
-    ).get(storeId, ...(isAdmin ? [] : [req.user.id]))
-    if (!cand) return res.status(404).json({ message: '门店不存在' })
-    if (cand.store_type !== '重点候选' && cand.store_type !== '一般候选') {
-      return res.status(400).json({ message: '仅支持对候选门店（重点候选/一般候选）预测' })
-    }
+/**
+ * 预测核心：单店预测（在线候选店 / 投后回测共用，v1.13.493 从 POST /predict 抽出）
+ *
+ * 在线候选店：excludeStoreId=null、year=当前年、withPoints=true（结果卡要点位环境）。
+ * 投后回测：目标为已开业门店，excludeStoreId=目标店 id（训练集/参照池整店剔除）、
+ *   year=实际年度、withPoints=false（省高德调用，特征不含点位环境）。
+ * @param {object} db
+ * @param {{userId:number, isAdmin:boolean, profileIds:?Array<number>, target:object, candArea:number,
+ *          refSelection?:number[], withPoints?:boolean, excludeStoreId?:?number, year?:?number}} opts
+ */
+async function predictCore(db, opts) {
+  const {
+    userId, isAdmin, profileIds,
+    target: cand, candArea,
+    refSelection = [],
+    withPoints = true,
+    excludeStoreId = null
+  } = opts
+  const yearForX = opts.year != null ? Number(opts.year) : new Date().getFullYear()
+  const candDistrict = findDistrict(cand.latitude, cand.longitude)
+  const candProfile = storeProfileVector(db, cand.name, profileIds)
 
-    const candDistrict = findDistrict(cand.latitude, cand.longitude)
-    const candProfile = storeProfileVector(db, cand.name, profileIds)
-    const candArea = cand.store_area || cand.area
-    if (!candArea || candArea <= 0) {
-      return res.json({ success: true, status: 'insufficient', message: '该候选门店缺少营业面积，无法预测（请在「我的门店」编辑补充面积）' })
+  const refsAll = getReferenceStores(db, userId, isAdmin, excludeStoreId)
+  if (refsAll.length === 0) {
+    return { success: true, status: 'insufficient', message: '暂无参照门店（需要已开业门店录入年度销售数据）' }
+  }
+  // 参照店圈定（可选）：用户在圈定集内类比，降级链自动补足；未圈定则全自动（双轨默认）
+  let refs = refsAll
+  if (refSelection.length) {
+    refs = refsAll.filter(r => refSelection.includes(r.storeId))
+    if (refs.length === 0) {
+      return { success: true, status: 'insufficient', message: '圈定的参照门店均无有效销售数据，请重新圈定（或恢复系统自动）' }
     }
-    const candDr = null // 候选店暂无销售记录，用业态默认（前端传或按品牌查 DELIVERY_RATIO_MAP）
+  }
 
-    const refsAll = getReferenceStores(db, req.user.id, isAdmin)
-    if (refsAll.length === 0) {
-      return res.json({ success: true, status: 'insufficient', message: '暂无参照门店（需要已开业门店录入年度销售数据）' })
-    }
-    // 参照店圈定（可选）：用户在圈定集内类比，降级链自动补足；未圈定则全自动（双轨默认）
-    const refSelection = Array.isArray(req.body.refSelection)
-      ? [...new Set(req.body.refSelection.map(Number).filter(n => n > 0 && !isNaN(n)))]
-      : []
-    let refs = refsAll
-    if (refSelection.length) {
-      refs = refsAll.filter(r => refSelection.includes(r.storeId))
-      if (refs.length === 0) {
-        return res.json({ success: true, status: 'insufficient', message: '圈定的参照门店均无有效销售数据，请重新圈定（或恢复系统自动）' })
-      }
-    }
+  // 候选店半径常住人口（免费网格 1/3/5km，结果卡片展示 + 降级链第 2 级画像匹配）
+  const candPop = calcRadiusPopulation(db, cand.latitude, cand.longitude, cand.city)
+  // 候选店半径点位信息（竞品/我的门店 DB + 写字楼/大学/医院/地铁/购物中心 高德 POI）
+  // 🔴 竞品数按**候选店自己的品牌**收窄（推理口径），与训练集同口径
+  // 回测时不复算（只做展示元数据，特征里不含它；省掉每家店 ~14 次高德调用）
+  const candPoints = withPoints
+    ? await calcRadiusPoints(db, cand.latitude, cand.longitude, userId, isAdmin, cand.brand)
+    : null
 
-    // 候选店半径常住人口（免费网格 1/3/5km，结果卡片展示 + 降级链第 2 级画像匹配）
-    const candPop = calcRadiusPopulation(db, cand.latitude, cand.longitude, cand.city)
-    // 候选店半径点位信息（竞品/我的门店 DB + 写字楼/大学/医院/地铁/购物中心 高德 POI）
-    // 🔴 竞品数按**候选店自己的品牌**收窄（推理口径），与训练集同口径
-    const candPoints = await calcRadiusPoints(db, cand.latitude, cand.longitude, req.user.id, isAdmin, cand.brand)
+  const candRef = {
+    brand: cand.brand,
+    city: cand.city,
+    mallType: cand.mall_type,
+    tradeAreaType: cand.trade_area_type,
+    storeCategory: cand.store_category,
+    districtName: candDistrict ? candDistrict.name : null,
+    districtCity: candDistrict ? candDistrict.city : null
+  }
 
-    const candRef = {
-      brand: cand.brand,
-      city: cand.city,
-      mallType: cand.mall_type,
-      tradeAreaType: cand.trade_area_type,
-      storeCategory: cand.store_category,
-      districtName: candDistrict ? candDistrict.name : null,
-      districtCity: candDistrict ? candDistrict.city : null
-    }
-
-    // ===== 训练集（L2/L3 共用，只构建一次） =====
-    let trainSet = []
-    try { trainSet = buildTrainingSet(db, req.user.id, isAdmin) } catch (e) { console.error('[sales-forecast] buildTrainingSet 失败:', e.message) }
+  // ===== 训练集（L2/L3 共用，只构建一次；回测剔除目标店整店） =====
+  let trainSet = []
+  try { trainSet = buildTrainingSet(db, userId, isAdmin, excludeStoreId) } catch (e) { console.error('[sales-forecast] buildTrainingSet 失败:', e.message) }
 
     // ===== 朴素基线（v1.13.491）：同店「去年值」+ 新店「同城同类型中位数」+ 候选店参照中位数 =====
     // 随结果一起下发，让「MAPE 12%」不再是一个孤立数字 —— 有基线才知道模型是不是真的有用。
@@ -799,8 +813,10 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         const cvL2 = loocvL2(trainSet, 1)
         // 🔴 v1.13.436：key 必须含**品牌竞品口径指纹** —— 用户改了映射后样本数与特征数都不变，
         //    原来的 key 会命中旧模型：训练集按新口径重建、推理却用旧权重，口径悄悄分叉且无报错。
-        const scopeFp = fingerprintBrandScopes(db, req.user.id, trainSet.map(r => (r.store && r.store.brand) || ''))
-        const cacheKey = 'u' + req.user.id + '_n' + trainSet.length + '_g' + nStores + '_d' + FEATURE_NAMES.length + '_s' + scopeFp
+        const scopeFp = fingerprintBrandScopes(db, userId, trainSet.map(r => (r.store && r.store.brand) || ''))
+        // 🔴 v1.13.493（I7）：key 还要含**剔除的目标店** —— 回测时两家店样本数恰好相同（如都 2 年）
+        //    会让排除 A 训练出的模型被排除 B 复用（模型在训练集里见过 B ⇒ 泄漏）。在线为 '' 与旧行为等价。
+        const cacheKey = 'u' + userId + '_n' + trainSet.length + '_g' + nStores + '_d' + FEATURE_NAMES.length + '_s' + scopeFp + (excludeStoreId != null ? '_x' + excludeStoreId : '')
         let l3m = L3_CACHE.get(cacheKey)
         if (!l3m) {
           const tr = await postJson(L3_URL + '/train', { X: trainSet.map(r => r.X), y: trainSet.map(r => r.y), features: FEATURE_NAMES, groups: storeIds })
@@ -821,13 +837,15 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         if (l3Use) {
           const dv = candDistrict ? districtProfileVector(candDistrict) : [0, 0, 0, 0]
           // 🔴 推理口径：候选店品牌（与训练集的「样本店品牌」同源）
-          // v1.13.451：候选点位**不传 excludeStoreId** —— 它不在 markers 里，「周边已有同品牌店」
-          //   正是要数的东西（复盘某已开店时会把该店自己算 1 家，误差恒为 1，可接受）。
-          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin, cand.brand)
+          // v1.13.451：候选点位**不传 excludeStoreId**（excludeStoreId=null ⇒ 0 家门店不在 markers 里，
+          //   「周边已有同品牌店」正是要数的东西）；v1.13.493（I7）：回测目标是已开业门店，
+          //   excludeStoreId=目标店 id ⇒ 排除自身（否则自己恒算 1 家，口径与训练不一致）。
+          const nearbyOpts = excludeStoreId != null ? { excludeStoreId } : undefined
+          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, userId, isAdmin, cand.brand, nearbyOpts)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
-          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, new Date().getFullYear(), 0, 0, unicomVector(db, cand.name, profileIds))
+          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, yearForX, 0, 0, unicomVector(db, cand.name, profileIds))
           const nearRefs = refs.filter(r => haversineDist(cand.latitude, cand.longitude, r.lat, r.lng) <= 3000)
-          const X_near = nearRefs.map(r => buildXForRef(db, r, req.user.id, isAdmin, profileIds))
+          const X_near = nearRefs.map(r => buildXForRef(db, r, userId, isAdmin, profileIds))
           const pr = await postJson(L3_URL + '/predict', { X_cand: candX, X_near })
           if (pr && pr.success) {
             const predictComp = Math.round(pr.predEff * candArea)
@@ -849,7 +867,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
               name: nearRefs[i] ? nearRefs[i].name : '', brand: nearRefs[i] ? nearRefs[i].brand : '',
               origEff: Math.round(im.origEff), newEff: Math.round(im.newEff), dropPct: Math.round(im.dropPct * 100)
             }))
-            return res.json({
+            return {
             success: true, status: 'ok', level: 9, engine: 'L3',
             levelName: 'L3 机器学习（LightGBM，基于 ' + trainSet.length + ' 条门店×年样本 / ' + nStores + ' 家独立门店，验证集 MAPE ' + (l3m.mape * 100).toFixed(1) + '%）',
             engineDesc: ENGINE_DESC.L3,
@@ -866,7 +884,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
               refCount: top5.length, refs: refList,
               impacts, importance: l3m.importance,
               candDistrict: candDistrict ? { city: candDistrict.city, name: candDistrict.name } : null
-            })
+            }
           }
         }
       }
@@ -881,10 +899,11 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
         if (cv.mape < 0.35) {
           const model = ridgeFitStd(trainSet.map(r => r.X), trainSet.map(r => r.y), 1)
           const dv = candDistrict ? districtProfileVector(candDistrict) : [0, 0, 0, 0]
-          // v1.13.451：同 L3 推理 —— 候选点位不排自身（见上方说明）
-          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, req.user.id, isAdmin, cand.brand)
+          // v1.13.451：同 L3 推理 —— 候选点位不排自身（见上方说明）；v1.13.493 回测传 excludes 排除自身
+          const nearbyOpts = excludeStoreId != null ? { excludeStoreId } : undefined
+          const nearby = countNearby(db, cand.latitude, cand.longitude, 500, userId, isAdmin, cand.brand, nearbyOpts)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
-          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, new Date().getFullYear(), 0, 0, unicomVector(db, cand.name, profileIds))
+          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, yearForX, 0, 0, unicomVector(db, cand.name, profileIds))
           const predLog = model.predictRaw(candX)
           const predictComp = Math.round(Math.exp(predLog) * candArea)
           const predictEff = predictComp
@@ -902,7 +921,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
             pingxiao: Math.round(ref.salesAmount / ref.area), sim: null
           }))
           const confPct = Math.max(10, Math.min(Math.round(cv.residStd * 100), 50))
-          return res.json({
+          return {
             success: true, status: 'ok', level: 8, engine: 'L2',
             // 🔴 v1.13.290：文案必须说清是**按门店分组**留一（GroupKFold），
             //    写「LOOCV」会让人以为是逐行留一 —— 那个口径的 MAPE 严重偏乐观
@@ -920,7 +939,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
             rangeWan: [Math.round(predictComp / 10000 * (1 - confPct / 100)), Math.round(predictComp / 10000 * (1 + confPct / 100))],
             refCount: top5.length, refs: refList,
             candDistrict: candDistrict ? { city: candDistrict.city, name: candDistrict.name } : null
-          })
+          }
         }
       }
     } catch (e) {
@@ -1025,7 +1044,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
     }
 
     if (matched.length === 0) {
-      return res.json({ success: true, status: 'insufficient', message: '无可用参照门店' })
+      return { success: true, status: 'insufficient', message: '无可用参照门店' }
     }
 
     // ===== 坪效预测 =====
@@ -1059,7 +1078,7 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
       sim: sim != null ? Math.round(sim * 100) : null
     }))
 
-    res.json({
+    return {
       success: true,
       status: 'ok',
       engine: 'L1',
@@ -1083,10 +1102,172 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
       refCount: matched.length,
       refs: refList,
       candDistrict: candDistrict ? { city: candDistrict.city, name: candDistrict.name } : null
+    }
+}
+
+// ===================== 预测（在线候选店） =====================
+router.post('/predict', authenticate, requireVip, async (req, res) => {
+  try {
+    const db = getDb()
+    const storeId = Number(req.body.storeId)
+    if (!storeId) return res.status(400).json({ message: '缺少 storeId' })
+    const isAdmin = req.user.role === 'admin'
+    const profileIds = profileScopeIds(db, req, isAdmin)
+    const cand = db.prepare(
+      isAdmin ? `SELECT * FROM markers WHERE id = ?` : `SELECT * FROM markers WHERE id = ? AND user_id = ?`
+    ).get(storeId, ...(isAdmin ? [] : [req.user.id]))
+    if (!cand) return res.status(404).json({ message: '门店不存在' })
+    if (cand.store_type !== '重点候选' && cand.store_type !== '一般候选') {
+      return res.status(400).json({ message: '仅支持对候选门店（重点候选/一般候选）预测' })
+    }
+    const candArea = cand.store_area || cand.area
+    if (!candArea || candArea <= 0) {
+      return res.json({ success: true, status: 'insufficient', message: '该候选门店缺少营业面积，无法预测（请在「我的门店」编辑补充面积）' })
+    }
+    // 参照店圈定（可选）：用户在圈定集内类比，降级链自动补足；未圈定则全自动（双轨默认）
+    const refSelection = Array.isArray(req.body.refSelection)
+      ? [...new Set(req.body.refSelection.map(Number).filter(n => n > 0 && !isNaN(n)))]
+      : []
+    const out = await predictCore(db, {
+      userId: req.user.id, isAdmin, profileIds,
+      target: cand, candArea,
+      refSelection,
+      withPoints: true,
+      excludeStoreId: null,
+      year: null
     })
+    res.json(out)
   } catch (e) {
     console.error('[sales-forecast] predict 失败:', e.message)
     res.status(500).json({ message: '预测失败：' + e.message })
+  }
+})
+
+// ===================== 投后回测（I7 / v1.13.493） =====================
+// 口径与纯函数见 utils/forecastBacktest.js；本段只做取数、逐店调用 predictCore、缓存与权限收窄。
+const BACKTEST_CACHE = new Map()
+const BACKTEST_TTL = 10 * 60 * 1000
+const BACKTEST_CACHE_MAX = 50
+
+/** 数据指纹：销售行数/金额合计/最近更新时间 + 门店行数与最大 id（防改了数据仍命中旧缓存） */
+function backtestFingerprint(db, userId, isAdmin) {
+  const sales = isAdmin
+    ? db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(updated_at), '') t, COALESCE(SUM(sales_amount), 0) s FROM store_sales`).get()
+    : db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(updated_at), '') t, COALESCE(SUM(sales_amount), 0) s FROM store_sales WHERE user_id = ?`).get(userId)
+  const mk = isAdmin
+    ? db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(id), 0) i FROM markers WHERE merged_into IS NULL`).get()
+    : db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(id), 0) i FROM markers WHERE user_id = ? AND merged_into IS NULL`).get(userId)
+  return [sales.c, Math.round(Number(sales.s) || 0), sales.t || '', mk.c, mk.i].join('|')
+}
+function readBacktestCache(key) {
+  const hit = BACKTEST_CACHE.get(key)
+  if (!hit) return null
+  if (hit.exp <= Date.now()) { BACKTEST_CACHE.delete(key); return null }
+  return { ...hit.v, cached: true }
+}
+function writeBacktestCache(key, value) {
+  if (BACKTEST_CACHE.size >= BACKTEST_CACHE_MAX) BACKTEST_CACHE.delete(BACKTEST_CACHE.keys().next().value)
+  BACKTEST_CACHE.set(key, { v: value, exp: Date.now() + BACKTEST_TTL })
+}
+
+router.get('/backtest', authenticate, requireVip, async (req, res) => {
+  try {
+    const db = getDb()
+    const isAdmin = req.user.role === 'admin'
+    const userId = req.user.id
+    const limit = Math.max(1, Math.min(Number(req.query.limit) || BACKTEST_LIMIT_MAX, BACKTEST_LIMIT_MAX))
+    const refresh = req.query.refresh === '1'
+    const fp = backtestFingerprint(db, userId, isAdmin)
+    const cacheKey = `${isAdmin ? 'a' : 'u'}${userId}|${limit}|${fp}`
+    if (!refresh) {
+      const cached = readBacktestCache(cacheKey)
+      if (cached) return res.json(cached)
+    }
+
+    const profileIds = profileScopeIds(db, req, isAdmin)
+    const markers = db.prepare(
+      isAdmin ? `SELECT * FROM markers WHERE merged_into IS NULL` : `SELECT * FROM markers WHERE user_id = ? AND merged_into IS NULL`
+    ).all(...(isAdmin ? [] : [userId]))
+    // 🔴 非 admin 只读本人销售行；admin 仅用于聚合（toAdminBacktest 收窄，不出任何金额/明细）
+    const salesRows = db.prepare(
+      isAdmin
+        ? `SELECT store_id, year, month, sales_amount, store_area, delivery_ratio, sales_band FROM store_sales`
+        : `SELECT store_id, year, month, sales_amount, store_area, delivery_ratio, sales_band FROM store_sales WHERE user_id = ?`
+    ).all(...(isAdmin ? [] : [userId]))
+    const agg = aggregateActuals(salesRows)
+    const { targets, excluded: selEx, eligibleStores } = selectBacktestTargets(markers, agg.byStore, { limit })
+    const notes = [
+      '回算口径：对每家已开业且有完整年度销售的门店，整店从训练集与参照池剔除后用现有预测链重算预测值，再与实际对比；不是开业当时的真实预测留痕',
+      '实际营收：年度记录（month=0 精确值）优先（视为完整年度）；无年度记录则取满 12 个月的月度精确合计；未满 12 个月的月度行与「档位估值」行不计入',
+      '预测与实际均为含外卖口径的年销售额；外卖占比按品牌默认（不使用实际外卖占比）；人口/商圈/POI 为当前快照，无历史版本',
+      '汇总按每店最新完整年度 1 行（独立门店口径）；历史年度仅明细展示；单次最多回测 20 家，结果缓存 10 分钟（可刷新重算）'
+    ]
+    const excluded = {
+      noSales: selEx.noSales, noArea: selEx.noArea, noCoord: selEx.noCoord, overLimit: selEx.overLimit,
+      bandYears: agg.bandYears, partialYears: agg.partialYears, skipped: []
+    }
+    const base = {
+      success: true, threshold: BACKTEST_HIT_THRESHOLD, eligibleStores, excluded, notes,
+      generatedAt: new Date().toISOString()
+    }
+    let out
+    if (!targets.length) {
+      out = {
+        ...base, status: 'insufficient', reason: 'no_sales',
+        message: '暂无可回测门店：需要已开业门店录入完整年度销售（年度记录，或满 12 个月的月度记录）',
+        summary: null, items: [], groups: null, topOver: [], topUnder: []
+      }
+    } else {
+      const items = []
+      for (const t of targets) {
+        try {
+          const pred = await predictCore(db, {
+            userId, isAdmin, profileIds,
+            target: t.store, candArea: t.area,
+            refSelection: [],
+            withPoints: false,
+            excludeStoreId: t.store.id,
+            year: t.actual.year
+          })
+          if (!pred || pred.status !== 'ok') {
+            excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: pred?.message || 'insufficient' })
+            continue
+          }
+          const item = buildBacktestItem(t, pred, { threshold: BACKTEST_HIT_THRESHOLD })
+          if (item) items.push(item)
+          else excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: '预测值或实际值无效' })
+        } catch (e) {
+          console.error('[sales-forecast] backtest 单店失败 store=' + t.store.id + ':', e.message)
+          excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: e.message })
+        }
+      }
+      const sample = computeMetrics(items, { threshold: BACKTEST_HIT_THRESHOLD })
+      if (items.length < 2) {
+        out = {
+          ...base, status: 'insufficient', reason: 'too_few',
+          message: `可完成回测的门店仅 ${items.length} 家，至少需要 2 家（剔除自身后才有可类比参照店）；请先补录其他已开业门店的完整年度销售`,
+          summary: { ...sample, warning: null }, items: [], groups: null, topOver: [], topUnder: []
+        }
+      } else {
+        const groups = groupDeviations(items)
+        const { over, under } = topDeviations(items, 3)
+        const engines = { L1: 0, L2: 0, L3: 0 }
+        for (const it of items) if (engines[it.engine] != null) engines[it.engine]++
+        const warning = items.length < 3 ? `样本仅 ${items.length} 家，汇总指标仅供参考` : null
+        out = {
+          ...base, status: 'ok', reason: null, message: '',
+          summary: { ...sample, warning },
+          engines,
+          items, groups, topOver: over, topUnder: under
+        }
+      }
+    }
+    if (isAdmin) out = toAdminBacktest(out)
+    writeBacktestCache(cacheKey, out)
+    res.json(out)
+  } catch (e) {
+    console.error('[sales-forecast] backtest 失败:', e.message)
+    res.status(500).json({ message: '投后回测失败：' + e.message })
   }
 })
 

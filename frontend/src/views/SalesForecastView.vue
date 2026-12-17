@@ -26,6 +26,30 @@
         </div>
       </template>
 
+      <!-- v1.13.493（I7）：单店预测 / 投后回测 切换（原生 button + role=tab，键盘可达） -->
+      <div class="fc-tabs" role="tablist" aria-label="销售预测功能切换">
+        <button
+          type="button"
+          role="tab"
+          id="fc-tab-predict"
+          :aria-selected="activeTab === 'predict'"
+          class="fc-tab"
+          :class="{ 'is-active': activeTab === 'predict' }"
+          @click="activeTab = 'predict'"
+        >单店预测</button>
+        <button
+          type="button"
+          role="tab"
+          id="fc-tab-backtest"
+          aria-controls="fc-pane-backtest"
+          :aria-selected="activeTab === 'backtest'"
+          class="fc-tab"
+          :class="{ 'is-active': activeTab === 'backtest' }"
+          @click="activeTab = 'backtest'"
+        >投后回测</button>
+      </div>
+
+      <div v-show="activeTab === 'predict'" class="fc-pane-predict">
       <!-- 样本量提示条 -->
       <el-alert v-if="stats && stats.samples < stats.l2" type="info" :closable="false" style="margin-bottom: 12px;">
         <template #title>
@@ -374,6 +398,9 @@
       </div>
 
       <el-empty v-else-if="!loading && filteredCandidates.length === 0" description="暂无候选门店（重点候选/一般候选）" />
+      </div>
+
+      <SalesBacktestPanel v-if="activeTab === 'backtest'" />
     </el-card>
   </div>
 
@@ -389,6 +416,7 @@ import { ElMessage } from 'element-plus'
 import { Search, ArrowRight, ArrowDown, DataAnalysis, CircleCheck, TrendCharts, Tools, WarningFilled, Lock, GoldMedal, Document, Money } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import ImportGuideDialog from '@/components/ImportGuideDialog.vue'
+import SalesBacktestPanel from '@/components/SalesBacktestPanel.vue'
 import { downloadSalesTemplate } from '@/utils/importTemplates.js'
 import { forecastProvenance as buildForecastProvenance } from '@/utils/dataProvenance'
 // 开店测算（v1.13.357）：成本模型全部在 utils/storeSim.js，视图只负责收集输入与展示
@@ -403,6 +431,8 @@ const userStore = useUserStore()
 //   ⛔ 不得就地写 role === 'vip' || role === 'admin' —— 那会漏掉 trial 试用用户，
 //      正是 v1.13.208 线上 bug 的成因；backend/tests/vipGateGuard.test.js 会判红。
 const isVip = computed(() => userStore.isVipActive)
+// v1.13.493（I7）：单店预测 / 投后回测 视图切换（回测面板懒加载，切过去才请求）
+const activeTab = ref('predict')
 
 // ===== 录入引导（v1.13.292）=====
 // 字段清单与模板统一来自 utils/importSpecs.js / importTemplates.js，
@@ -714,6 +744,13 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 .fc-guide-links { display: flex; align-items: center; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
+/* v1.13.493（I7）：单店预测 / 投后回测 切换 */
+.fc-tabs { display: flex; gap: 4px; margin: 0 0 12px; border-bottom: 1px solid #e4e7ed; }
+.fc-tab { appearance: none; border: 0; border-bottom: 2px solid transparent; background: transparent; font: inherit;
+  font-size: 13px; color: var(--text-regular); padding: 8px 14px; margin-bottom: -1px; cursor: pointer; line-height: 1.4; }
+.fc-tab:hover { color: var(--brand-primary); }
+.fc-tab:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: -2px; }
+.fc-tab.is-active { color: var(--brand-primary); border-bottom-color: var(--brand-primary); font-weight: 600; }
 
 .fc-tip {
   font-size: 12px;

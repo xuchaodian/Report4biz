@@ -158,16 +158,17 @@ describe('VIP 门禁：前后端 isVipActive 口径必须一致', () => {
     expect(ai).toMatch(/isVipActive\(\s*loadAiUser\(/)
   })
 
-  it('后端「销售预测」4 个端点全部走 requireVip + 读库取角色（禁用 JWT 快照）', () => {
+  it('后端「销售预测」5 个端点全部走 requireVip + 读库取角色（禁用 JWT 快照）', () => {
     const sf = stripComments(fs.readFileSync(path.join(REPO_ROOT, 'backend/src/routes/sales-forecast.js'), 'utf8'))
     // ① 判据必须复用单一函数，不得就地判等
     expect(sf).toMatch(/isVipActive\(/)
     // ② 必须现查库（req.user 是签发时快照：approve 不 bump token_version，
     //    改角色后旧 token 里的 role 仍是 user ⇒ 按 JWT 判会让试用用户被后端 403）
     expect(sf).toMatch(/loadAiUser\(\s*getDb\(\)\s*,\s*req\.user\?\.id\s*\)/)
-    // ③ 4 个端点（candidates / stats / ref-stores / predict）一个都不能漏
+    // ③ 5 个端点（candidates / stats / ref-stores / predict / backtest）一个都不能漏
+    //    v1.13.493（I7）：新增投后回测 GET /backtest，同样必须挂 VIP 门禁
     const gated = sf.match(/authenticate,\s*requireVip/g) || []
-    expect(gated.length, '销售预测端点未全部挂 requireVip').toBe(4)
+    expect(gated.length, '销售预测端点未全部挂 requireVip').toBe(5)
   })
 
   it('trial 的 AI 月额度必须小于 vip（防止「功能门禁」被误写成「计费档位」）', () => {

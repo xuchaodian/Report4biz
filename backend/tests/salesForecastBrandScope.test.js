@@ -249,8 +249,8 @@ describe('D. 调用点守卫（源码级：本批次最容易漏的就是某个�
     for (const c of candCalls) expect(c).not.toContain('excludeStoreId')
   })
 
-  it('D4 L3 缓存 key 必须含口径指纹', () => {
-    expect(SRC).toContain('fingerprintBrandScopes(db, req.user.id, trainSet.map')
+  it('D4 L3 缓存 key 必须含口径指纹（v1.13.493 起在 predictCore 内用 userId）', () => {
+    expect(SRC).toContain('fingerprintBrandScopes(db, userId, trainSet.map')
     expect(SRC).toContain("+ '_s' + scopeFp")
   })
 
