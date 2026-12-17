@@ -45,6 +45,12 @@
           <span v-if="data.engines">引擎：L1 {{ data.engines.L1 }} 家 · L2 {{ data.engines.L2 }} 家 · L3 {{ data.engines.L3 }} 家</span>
           <span v-if="data.cached" class="sb-cached">缓存结果（10 分钟内）</span>
         </div>
+        <div v-if="data.popReplay && data.popReplay.summary" class="sb-pop-replay" role="note">
+          <span class="sb-pop-title">人口快照回放</span>
+          <span>按{{ data.popReplay.asOfRule }}</span>
+          <span>网格：匹配 {{ data.popReplay.summary.gridExact }} 家 · 近似回落 {{ data.popReplay.summary.gridFallback }} 家 · 无快照 {{ data.popReplay.summary.gridMissing }} 家</span>
+          <span>联通画像：有月度快照 {{ data.popReplay.summary.uniMatched }} 家 · 无快照 {{ data.popReplay.summary.uniNone }} 家</span>
+        </div>
         <el-alert v-if="summary.warning" type="warning" :closable="false" show-icon class="sb-alert">{{ summary.warning }}</el-alert>
 
         <!-- KPI -->
@@ -159,11 +165,14 @@
                 <el-tag size="small" :type="row.intervalHit ? 'success' : 'info'">{{ row.intervalHit ? '是' : '否' }}</el-tag>
               </template>
             </el-table-column>
+            <el-table-column label="人口快照" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.popSnap && row.popSnap.label ? row.popSnap.label : '—' }}</template>
+            </el-table-column>
             <el-table-column label="引擎" width="96" align="center">
               <template #default="{ row }"><el-tag size="small" type="info">{{ row.engine }} ±{{ row.conf }}%</el-tag></template>
             </el-table-column>
           </el-table>
-          <div class="sb-chart-note">「区间命中」= 实际落在该店预测的参考区间（置信度 ±conf%）内；实际口径已排除未满 12 个月的月度行与档位估值。</div>
+          <div class="sb-chart-note">「区间命中」= 实际落在该店预测的参考区间（置信度 ±conf%）内；实际口径已排除未满 12 个月的月度行与档位估值。「人口快照」= 按目标年度末（12 月）回放的人口数据版本（1km 网格 / 联通月度画像）。</div>
         </div>
 
         <!-- 剔除说明 -->
@@ -481,6 +490,8 @@ onBeforeUnmount(() => { disposeCharts() })
 .sb-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 12px; color: var(--text-regular); margin-bottom: 10px; }
 .sb-scope b { color: #303133; }
 .sb-cached { color: var(--text-secondary); }
+.sb-pop-replay { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12px; color: var(--text-regular); background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 6px 10px; margin-bottom: 10px; }
+.sb-pop-title { font-weight: 600; color: var(--brand-primary); }
 .sb-kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
 .sb-kpi { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 9px; padding: 10px 12px; min-width: 0; }
 .sb-kpi-label { font-size: 11.5px; color: #6b7280; line-height: 1.4; }

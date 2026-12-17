@@ -20,6 +20,11 @@ import {
   aggregateActuals, selectBacktestTargets, buildBacktestItem, computeMetrics,
   groupDeviations, topDeviations, toAdminBacktest, BACKTEST_HIT_THRESHOLD, BACKTEST_LIMIT_MAX
 } from '../utils/forecastBacktest.js'
+// v1.13.494（P2）：历史人口快照回放（联通画像月度 as-of + 1km 网格按入库年版本）
+import {
+  asOfMonthForYear, normalizeCityMonth, pickUnicomSnapshot, pickGridRow,
+  summarizePopSnaps, popSnapLabel
+} from '../utils/popSnapshot.js'
 
 const router = express.Router()
 
@@ -168,13 +173,17 @@ function profileScopeIds(db, req, isAdmin) {
   return readableUserIds(db, req.user.id)
 }
 
-function storeProfileVector(db, storeName, userIds = null) {
+function storeProfileVector(db, storeName, userIds = null, opts = {}) {
   // 显式空数组 = 无可见范围 ⇒ 直接判无权，绝不退化成"不过滤"
   if (Array.isArray(userIds) && userIds.length === 0) return null
   const scopeSql = Array.isArray(userIds) ? `AND user_id IN (${placeholders(userIds.length)})` : ''
+  // v1.13.494（P2）：回测 as-of 月 ⇒ 只认 city_month ≤ 截止月的购买快照（⛔ 借用未来月份画像）
+  const asOf = normalizeCityMonth(opts.asOfMonth)
+  const asOfSql = asOf ? `AND city_month IS NOT NULL AND city_month != '' AND city_month <= ?` : ''
+  const orderSql = asOf ? `ORDER BY city_month DESC, id DESC` : `ORDER BY id DESC`
   const row = db.prepare(
-    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC LIMIT 1`
-  ).get(storeName, ...(Array.isArray(userIds) ? userIds : []))
+    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ${asOfSql} ${orderSql} LIMIT 1`
+  ).get(storeName, ...(Array.isArray(userIds) ? userIds : []), ...(asOf ? [asOf] : []))
   if (!row || !row.result_data) return null
   try {
     const d = JSON.parse(row.result_data)
@@ -240,12 +249,16 @@ function parseUnicomVector(resultData) {
 }
 // 单店查库版（候选店/参照店特征用）
 // ★ v1.13.156 同 storeProfileVector：补上可见域过滤，关闭「按门店名跨账号读」的洞。
-function unicomVector(db, storeName, userIds = null) {
+function unicomVector(db, storeName, userIds = null, opts = {}) {
   if (Array.isArray(userIds) && userIds.length === 0) return null
   const scopeSql = Array.isArray(userIds) ? `AND user_id IN (${placeholders(userIds.length)})` : ''
+  // v1.13.494（P2）：同 storeProfileVector —— 回测按目标年度末回放月度快照
+  const asOf = normalizeCityMonth(opts.asOfMonth)
+  const asOfSql = asOf ? `AND city_month IS NOT NULL AND city_month != '' AND city_month <= ?` : ''
+  const orderSql = asOf ? `ORDER BY city_month DESC, id DESC` : `ORDER BY id DESC`
   const row = db.prepare(
-    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC LIMIT 1`
-  ).get(storeName, ...(Array.isArray(userIds) ? userIds : []))
+    `SELECT result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ${asOfSql} ${orderSql} LIMIT 1`
+  ).get(storeName, ...(Array.isArray(userIds) ? userIds : []), ...(asOf ? [asOf] : []))
   return row ? parseUnicomVector(row.result_data) : null
 }
 
@@ -257,17 +270,24 @@ const POP_RESULT_TTL = 5 * 60 * 1000
 const popGeoCache = new PersistentCache('sales-pop-geo', { ttl: POP_GEO_TTL, maxSize: 5 })
 const popResultCache = new PersistentCache('sales-pop-result', { ttl: POP_RESULT_TTL, maxSize: 500 })
 // 定位城市人口网格（category='population'，name 含城市名）
-function getPopShapefile(db, city) {
+// v1.13.494（P2）：加 opts.asOfYear ⇒ 按该城网格入库年份回放当时可得版本；
+//   目标年早于所有版本时回落最早可用版本（近似），详见 utils/popSnapshot.js::pickGridRow。
+//   ⛔ 在线 /predict 不传 asOfYear ⇒ 取最近上传版本（原行为）。
+function getPopShapefile(db, city, opts = {}) {
   const name = String(city || '').replace(/市$/, '')
   if (!name) return null
-  return db.prepare(`SELECT id, name FROM shapefiles WHERE category = 'population' AND name LIKE ?`).get(`%${name}%`) || null
+  const rows = db.prepare(
+    `SELECT id, name, created_at FROM shapefiles WHERE category = 'population' AND name LIKE ? ORDER BY id ASC`
+  ).all(`%${name}%`)
+  const picked = pickGridRow(rows, opts.asOfYear)
+  return picked ? picked.row : null
 }
 // 计算点位 1km/3km/5km 半径内常住人口（turf 圆 + 面积加权，与 /api/shapefiles/calculate-population 同款）
-function calcRadiusPopulation(db, lat, lng, city) {
+function calcRadiusPopulation(db, lat, lng, city, opts = {}) {
   const radii = [1000, 3000, 5000]
   const out = {}
   if (!lat || !lng) return out
-  const sf = getPopShapefile(db, city)
+  const sf = getPopShapefile(db, city, opts)
   if (!sf) return out
   let geojson = null
   const cached = popGeoCache.get(sf.id)
@@ -511,7 +531,10 @@ function buildX(store, area, dr, dv, pop, nearby, year, mallCode, tradeCode, uni
   ]
 }
 // 构建训练集：该用户已开业店 × 有销售记录的年份（年度记录 month=0 + 月度按年聚合），不跨用户
-function buildTrainingSet(db, userId, isAdmin, excludeStoreId = null) {
+// v1.13.494（P2）：opts.asOfYear/asOfMonth ⇒ 回测回放（网格人口按入库年版本、联通画像按 ≤ 目标年度末月度快照）
+function buildTrainingSet(db, userId, isAdmin, excludeStoreId = null, opts = {}) {
+  const asOfMonth = normalizeCityMonth(opts.asOfMonth)
+  const popOpts = opts.asOfYear != null ? { asOfYear: opts.asOfYear } : undefined
   // v1.13.283：排除已合并的重复门店行 —— 否则同一家店会被当成两个样本，把训练集撑大
   const ms = db.prepare(isAdmin ? `SELECT * FROM markers WHERE merged_into IS NULL` : `SELECT * FROM markers WHERE user_id = ? AND merged_into IS NULL`).all(...(isAdmin ? [] : [userId]))
   // v1.13.493（I7）：回测时整店剔除目标店（所有年度样本），防止训练集泄漏自身
@@ -546,10 +569,13 @@ function buildTrainingSet(db, userId, isAdmin, excludeStoreId = null) {
   const MALL_CODES = new Map([...mallSet].map((v, i) => [v, i + 1]))
   const TRADE_CODES = new Map([...tradeSet].map((v, i) => [v, i + 1]))
   // 联通画像向量预取（一次查库，按用户隔离；仅该用户已购联通的门店有向量）
+  // 🔴 v1.13.494：回放时只取 city_month ≤ 年度末的月度快照（⛔ 未来月份）；并显式排序避免「首行随机」
   const uniMap = new Map()
+  const asOfSql = asOfMonth ? `AND city_month IS NOT NULL AND city_month != '' AND city_month <= ?` : ''
+  const orderSql = asOfMonth ? `ORDER BY city_month DESC, id DESC` : `ORDER BY id DESC`
   const unRows = db.prepare(
-    `SELECT store_name, result_data FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != ''`
-  ).all(...(isAdmin ? [] : [userId]))
+    `SELECT store_name, result_data FROM purchases WHERE ${isAdmin ? '1=1' : 'user_id = ?'} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ${asOfSql} ${orderSql}`
+  ).all(...(isAdmin ? [] : [userId]), ...(asOfMonth ? [asOfMonth] : []))
   for (const u of unRows) {
     if (!uniMap.has(u.store_name)) uniMap.set(u.store_name, parseUnicomVector(u.result_data))
   }
@@ -557,7 +583,7 @@ function buildTrainingSet(db, userId, isAdmin, excludeStoreId = null) {
   for (const { store: m, rec } of cands) {
     const d = findDistrict(m.latitude, m.longitude)
     const dv = d ? districtProfileVector(d) : [0, 0, 0, 0]
-    const pop = calcRadiusPopulation(db, m.latitude, m.longitude, m.city)
+    const pop = calcRadiusPopulation(db, m.latitude, m.longitude, m.city, popOpts)
     // 🔴 v1.13.436：**训练口径 = 这家样本店自己的品牌**。
     //    ⛔ 不能传账号级并集：一家滨寿司店的 comp500 里混进食其家的竞品，
     //    等于给「竞争密度 → 坪效」这条关系灌噪声（训练与推理必须同口径）。
@@ -626,14 +652,14 @@ function haversineDist(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.asin(Math.sqrt(a))
 }
 // 参照店特征（与训练样本同构，供影响模拟）
-function buildXForRef(db, ref, userId, isAdmin, profileIds = null) {
+function buildXForRef(db, ref, userId, isAdmin, profileIds = null, opts = {}) {
   const dv = ref.district ? districtProfileVector(ref.district) : [0, 0, 0, 0]
-  const pop = calcRadiusPopulation(db, ref.lat, ref.lng, ref.city)
+  const pop = calcRadiusPopulation(db, ref.lat, ref.lng, ref.city, opts)
   // 🔴 v1.13.436：与 buildTrainingSet 同一口径 —— 用**该参照店自己的品牌**
   // 🔴 v1.13.451：同品牌 + 排除自身（ref.storeId = markers.id），与训练样本逐字节同构
   const nearby = countNearby(db, ref.lat, ref.lng, 500, userId, isAdmin, ref.brand, { excludeStoreId: ref.storeId })
   const dr = ref.deliveryRatio != null ? ref.deliveryRatio : (DELIVERY_RATIO_MAP[ref.brand] ?? DELIVERY_RATIO_FALLBACK)
-  return buildX(ref, ref.area, dr, dv, pop, nearby, ref.year, 0, 0, unicomVector(db, ref.name, profileIds))
+  return buildX(ref, ref.area, dr, dv, pop, nearby, ref.year, 0, 0, unicomVector(db, ref.name, profileIds, opts))
 }
 
 // 样本统计（前端提示用）：样本行数 + **有销售样本的门店数** + 覆盖城市 + 最新年份 + L2/L3 门槛
@@ -752,8 +778,16 @@ async function predictCore(db, opts) {
     excludeStoreId = null
   } = opts
   const yearForX = opts.year != null ? Number(opts.year) : new Date().getFullYear()
+  // 🔴 v1.13.494（P2）：历史人口快照回放 —— 仅 /backtest 传 popAsOfYear；
+  //   /predict 不传 ⇒ replayYear=null ⇒ 所有 opts 为 undefined，行为与 493 完全一致。
+  //   回放时训练集/参照店/目标店都用同一「目标年度末」快照重建（整链回放，不混年份快照）。
+  const replayYear = opts.popAsOfYear != null ? Number(opts.popAsOfYear) : null
+  const replayAsOfMonth = asOfMonthForYear(replayYear)
+  const popOpts = replayYear != null ? { asOfYear: replayYear } : undefined
+  const uniOpts = replayAsOfMonth ? { asOfMonth: replayAsOfMonth } : undefined
+  const replayOpts = replayYear != null ? { asOfYear: replayYear, asOfMonth: replayAsOfMonth } : undefined
   const candDistrict = findDistrict(cand.latitude, cand.longitude)
-  const candProfile = storeProfileVector(db, cand.name, profileIds)
+  const candProfile = storeProfileVector(db, cand.name, profileIds, uniOpts)
 
   const refsAll = getReferenceStores(db, userId, isAdmin, excludeStoreId)
   if (refsAll.length === 0) {
@@ -769,7 +803,8 @@ async function predictCore(db, opts) {
   }
 
   // 候选店半径常住人口（免费网格 1/3/5km，结果卡片展示 + 降级链第 2 级画像匹配）
-  const candPop = calcRadiusPopulation(db, cand.latitude, cand.longitude, cand.city)
+  // v1.13.494（P2）：回测时 popOpts.asOfYear ⇒ 用目标年度可得版本的网格快照
+  const candPop = calcRadiusPopulation(db, cand.latitude, cand.longitude, cand.city, popOpts)
   // 候选店半径点位信息（竞品/我的门店 DB + 写字楼/大学/医院/地铁/购物中心 高德 POI）
   // 🔴 竞品数按**候选店自己的品牌**收窄（推理口径），与训练集同口径
   // 回测时不复算（只做展示元数据，特征里不含它；省掉每家店 ~14 次高德调用）
@@ -789,7 +824,7 @@ async function predictCore(db, opts) {
 
   // ===== 训练集（L2/L3 共用，只构建一次；回测剔除目标店整店） =====
   let trainSet = []
-  try { trainSet = buildTrainingSet(db, userId, isAdmin, excludeStoreId) } catch (e) { console.error('[sales-forecast] buildTrainingSet 失败:', e.message) }
+  try { trainSet = buildTrainingSet(db, userId, isAdmin, excludeStoreId, replayOpts) } catch (e) { console.error('[sales-forecast] buildTrainingSet 失败:', e.message) }
 
     // ===== 朴素基线（v1.13.491）：同店「去年值」+ 新店「同城同类型中位数」+ 候选店参照中位数 =====
     // 随结果一起下发，让「MAPE 12%」不再是一个孤立数字 —— 有基线才知道模型是不是真的有用。
@@ -816,7 +851,8 @@ async function predictCore(db, opts) {
         const scopeFp = fingerprintBrandScopes(db, userId, trainSet.map(r => (r.store && r.store.brand) || ''))
         // 🔴 v1.13.493（I7）：key 还要含**剔除的目标店** —— 回测时两家店样本数恰好相同（如都 2 年）
         //    会让排除 A 训练出的模型被排除 B 复用（模型在训练集里见过 B ⇒ 泄漏）。在线为 '' 与旧行为等价。
-        const cacheKey = 'u' + userId + '_n' + trainSet.length + '_g' + nStores + '_d' + FEATURE_NAMES.length + '_s' + scopeFp + (excludeStoreId != null ? '_x' + excludeStoreId : '')
+        // v1.13.494（P2）：回放快照年也进 key —— 同一店同一年度，在线快照与 as-of 快照训练出的模型不可复用
+        const cacheKey = 'u' + userId + '_n' + trainSet.length + '_g' + nStores + '_d' + FEATURE_NAMES.length + '_s' + scopeFp + (excludeStoreId != null ? '_x' + excludeStoreId : '') + (replayYear != null ? '_p' + replayYear : '')
         let l3m = L3_CACHE.get(cacheKey)
         if (!l3m) {
           const tr = await postJson(L3_URL + '/train', { X: trainSet.map(r => r.X), y: trainSet.map(r => r.y), features: FEATURE_NAMES, groups: storeIds })
@@ -843,9 +879,9 @@ async function predictCore(db, opts) {
           const nearbyOpts = excludeStoreId != null ? { excludeStoreId } : undefined
           const nearby = countNearby(db, cand.latitude, cand.longitude, 500, userId, isAdmin, cand.brand, nearbyOpts)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
-          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, yearForX, 0, 0, unicomVector(db, cand.name, profileIds))
+          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, yearForX, 0, 0, unicomVector(db, cand.name, profileIds, uniOpts))
           const nearRefs = refs.filter(r => haversineDist(cand.latitude, cand.longitude, r.lat, r.lng) <= 3000)
-          const X_near = nearRefs.map(r => buildXForRef(db, r, userId, isAdmin, profileIds))
+          const X_near = nearRefs.map(r => buildXForRef(db, r, userId, isAdmin, profileIds, replayOpts))
           const pr = await postJson(L3_URL + '/predict', { X_cand: candX, X_near })
           if (pr && pr.success) {
             const predictComp = Math.round(pr.predEff * candArea)
@@ -903,7 +939,7 @@ async function predictCore(db, opts) {
           const nearbyOpts = excludeStoreId != null ? { excludeStoreId } : undefined
           const nearby = countNearby(db, cand.latitude, cand.longitude, 500, userId, isAdmin, cand.brand, nearbyOpts)
           const dr = DELIVERY_RATIO_MAP[cand.brand] ?? DELIVERY_RATIO_FALLBACK
-          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, yearForX, 0, 0, unicomVector(db, cand.name, profileIds))
+          const candX = buildX(cand, candArea, dr, dv, candPop, nearby, yearForX, 0, 0, unicomVector(db, cand.name, profileIds, uniOpts))
           const predLog = model.predictRaw(candX)
           const predictComp = Math.round(Math.exp(predLog) * candArea)
           const predictEff = predictComp
@@ -955,7 +991,7 @@ async function predictCore(db, opts) {
     // L1 门店画像相似度（双方购联通数据）
     if (candProfile) {
       const scored = refs
-        .map(r => ({ r, sim: cosineSimilarity(candProfile, storeProfileVector(db, r.name, profileIds)) }))
+        .map(r => ({ r, sim: cosineSimilarity(candProfile, storeProfileVector(db, r.name, profileIds, uniOpts)) }))
         .filter(x => x.sim > 0.5)
         .sort((a, b) => b.sim - a.sim)
       if (scored.length >= MIN_REFS) {
@@ -969,7 +1005,7 @@ async function predictCore(db, opts) {
     if (level === 0 && (candPop[1000] || candPop[3000] || candPop[5000])) {
       const scored = []
       for (const r of refs) {
-        const rPop = calcRadiusPopulation(db, r.lat, r.lng, r.city)
+        const rPop = calcRadiusPopulation(db, r.lat, r.lng, r.city, popOpts)
         if (!(rPop[1000] || rPop[3000] || rPop[5000])) continue
         const sim = cosineSimilarity(popVector(candPop), popVector(rPop))
         if (sim > 0.5) scored.push({ ref: r, sim })
@@ -1143,13 +1179,45 @@ router.post('/predict', authenticate, requireVip, async (req, res) => {
   }
 })
 
-// ===================== 投后回测（I7 / v1.13.493） =====================
-// 口径与纯函数见 utils/forecastBacktest.js；本段只做取数、逐店调用 predictCore、缓存与权限收窄。
+// ===================== 投后回测（I7 / v1.13.493；v1.13.494 加历史人口快照回放） =====================
+// 口径与纯函数见 utils/forecastBacktest.js / utils/popSnapshot.js；本段只做取数、逐店调用 predictCore、缓存与权限收窄。
 const BACKTEST_CACHE = new Map()
 const BACKTEST_TTL = 10 * 60 * 1000
 const BACKTEST_CACHE_MAX = 50
 
-/** 数据指纹：销售行数/金额合计/最近更新时间 + 门店行数与最大 id（防改了数据仍命中旧缓存） */
+/**
+ * 单店人口快照标注（v1.13.494 回放口径；仅聚合信息，不含金额/画像明细）
+ * · 网格：该城 category='population' 行里按入库年 → as-of 版本（pickGridRow）
+ * · 联通：该店 purchases 行里按 city_month ≤ 目标年度末取最近月度快照（pickUnicomSnapshot）
+ */
+function popSnapshotForStore(db, city, storeName, asOfYear, profileIds) {
+  const name = String(city || '').replace(/市$/, '')
+  let grid = null
+  if (name) {
+    const rows = db.prepare(
+      `SELECT id, name, created_at FROM shapefiles WHERE category = 'population' AND name LIKE ? ORDER BY id ASC`
+    ).all(`%${name}%`)
+    grid = pickGridRow(rows, asOfYear)
+  }
+  const asOfMonth = asOfMonthForYear(asOfYear)
+  let uni = null
+  if (storeName && !(Array.isArray(profileIds) && profileIds.length === 0)) {
+    const scopeSql = Array.isArray(profileIds) ? `AND user_id IN (${placeholders(profileIds.length)})` : ''
+    const rows = db.prepare(
+      `SELECT id, city_month, result_data FROM purchases WHERE store_name = ? ${scopeSql} AND ${excludeDistrictSql('')} AND result_data IS NOT NULL AND result_data != '' ORDER BY id DESC`
+    ).all(storeName, ...(Array.isArray(profileIds) ? profileIds : []))
+    uni = pickUnicomSnapshot(rows, asOfMonth)
+  }
+  const snap = {
+    gridYear: grid && grid.year != null ? grid.year : null,
+    gridExact: grid ? !!grid.exact : false,
+    uniMonth: uni && uni.month ? uni.month : null
+  }
+  snap.label = popSnapLabel(snap)
+  return snap
+}
+
+/** 数据指纹：销售行数/金额合计/最近更新时间 + 门店行数与最大 id + 人口快照版本（防改了数据仍命中旧缓存） */
 function backtestFingerprint(db, userId, isAdmin) {
   const sales = isAdmin
     ? db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(updated_at), '') t, COALESCE(SUM(sales_amount), 0) s FROM store_sales`).get()
@@ -1157,7 +1225,10 @@ function backtestFingerprint(db, userId, isAdmin) {
   const mk = isAdmin
     ? db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(id), 0) i FROM markers WHERE merged_into IS NULL`).get()
     : db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(id), 0) i FROM markers WHERE user_id = ? AND merged_into IS NULL`).get(userId)
-  return [sales.c, Math.round(Number(sales.s) || 0), sales.t || '', mk.c, mk.i].join('|')
+  // v1.13.494：人口快照变了（新购月度画像 / 新上传网格）⇒ 缓存失效
+  const pop = db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(city_month), '') m, COALESCE(MAX(id), 0) i FROM purchases WHERE ${excludeDistrictSql('')}`).get()
+  const grid = db.prepare(`SELECT COUNT(*) c, COALESCE(MAX(id), 0) i FROM shapefiles WHERE category = 'population'`).get()
+  return [sales.c, Math.round(Number(sales.s) || 0), sales.t || '', mk.c, mk.i, 'r1', pop.c, pop.m || '', pop.i, grid.c, grid.i].join('|')
 }
 function readBacktestCache(key) {
   const hit = BACKTEST_CACHE.get(key)
@@ -1199,7 +1270,8 @@ router.get('/backtest', authenticate, requireVip, async (req, res) => {
     const notes = [
       '回算口径：对每家已开业且有完整年度销售的门店，整店从训练集与参照池剔除后用现有预测链重算预测值，再与实际对比；不是开业当时的真实预测留痕',
       '实际营收：年度记录（month=0 精确值）优先（视为完整年度）；无年度记录则取满 12 个月的月度精确合计；未满 12 个月的月度行与「档位估值」行不计入',
-      '预测与实际均为含外卖口径的年销售额；外卖占比按品牌默认（不使用实际外卖占比）；人口/商圈/POI 为当前快照，无历史版本',
+      '预测与实际均为含外卖口径的年销售额；外卖占比按品牌默认（不使用实际外卖占比）',
+      '人口快照回放（按目标年度末 12 月）：联通画像只取 city_month ≤ 目标年度 12 月的最近月度快照（无则按无画像回填，不借用未来月份）；1km 网格取入库年 ≤ 目标年度的最近版本，无更早版本时回落最早可用版本并标「近似」；训练集/参照店/目标店整链同一口径；商圈/POI 仍为当前快照，无历史版本',
       '汇总按每店最新完整年度 1 行（独立门店口径）；历史年度仅明细展示；单次最多回测 20 家，结果缓存 10 分钟（可刷新重算）'
     ]
     const excluded = {
@@ -1208,6 +1280,7 @@ router.get('/backtest', authenticate, requireVip, async (req, res) => {
     }
     const base = {
       success: true, threshold: BACKTEST_HIT_THRESHOLD, eligibleStores, excluded, notes,
+      popReplay: null,
       generatedAt: new Date().toISOString()
     }
     let out
@@ -1227,15 +1300,19 @@ router.get('/backtest', authenticate, requireVip, async (req, res) => {
             refSelection: [],
             withPoints: false,
             excludeStoreId: t.store.id,
-            year: t.actual.year
+            year: t.actual.year,
+            // v1.13.494（P2）：按目标实际年度末回放历史人口快照（整链同口径）
+            popAsOfYear: t.actual.year
           })
           if (!pred || pred.status !== 'ok') {
             excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: pred?.message || 'insufficient' })
             continue
           }
           const item = buildBacktestItem(t, pred, { threshold: BACKTEST_HIT_THRESHOLD })
-          if (item) items.push(item)
-          else excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: '预测值或实际值无效' })
+          if (item) {
+            item.popSnap = popSnapshotForStore(db, t.store.city, t.store.name, t.actual.year, profileIds)
+            items.push(item)
+          } else excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: '预测值或实际值无效' })
         } catch (e) {
           console.error('[sales-forecast] backtest 单店失败 store=' + t.store.id + ':', e.message)
           excluded.skipped.push({ storeId: t.store.id, name: t.store.name, reason: e.message })
@@ -1254,10 +1331,18 @@ router.get('/backtest', authenticate, requireVip, async (req, res) => {
         const engines = { L1: 0, L2: 0, L3: 0 }
         for (const it of items) if (engines[it.engine] != null) engines[it.engine]++
         const warning = items.length < 3 ? `样本仅 ${items.length} 家，汇总指标仅供参考` : null
+        // v1.13.494（P2）：人口快照回放汇总（逐店 popSnap 的聚合计数，不含金额）
+        const popReplay = {
+          asOfRule: '目标年度末（YYYY-12）',
+          years: [...new Set(items.map(i => i.year))].sort(),
+          summary: summarizePopSnaps(items.map(i => i.popSnap)),
+          note: '联通画像按 city_month ≤ 目标年度末取最近月度快照（无则无画像）；1km 网格按入库年版本，缺更早版本时回落并标「近似」'
+        }
         out = {
           ...base, status: 'ok', reason: null, message: '',
           summary: { ...sample, warning },
           engines,
+          popReplay,
           items, groups, topOver: over, topUnder: under
         }
       }

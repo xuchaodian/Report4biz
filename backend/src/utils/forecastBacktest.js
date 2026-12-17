@@ -261,6 +261,7 @@ export function toAdminBacktest(result) {
     summary: result ? (result.summary || null) : null,
     engines: result ? (result.engines || null) : null,
     excluded: { ...exCounts, skippedCount: skipped.length },
+    popReplay: result ? (result.popReplay || null) : null,
     notes: (result && result.notes) || [],
     generatedAt: result && result.generatedAt,
     items: [],
