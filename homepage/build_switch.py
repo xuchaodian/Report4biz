@@ -26,6 +26,7 @@ import os, json, html
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_JSON = os.path.join(HERE, "switch_data.json")
+CAT_JSON = os.path.join(HERE, "brand_categories.json")  # 品牌→业态映射（人工维护，新增品牌未映射自动落「其他」）
 ROOT = "https://www.mka-online.cn"
 FREE_CHECKUP = "https://mka-online.cn/free-checkup"
 REGISTER = "https://mka-online.cn/register"
@@ -34,10 +35,10 @@ REGISTER = "https://mka-online.cn/register"
 UI = {
     "zh": {
         "lang": "zh-CN", "title": "连锁品牌开关店分析 · 选址赢家Online",
-        "desc": "184 个连锁品牌、6 期门店快照的开关店与净增趋势，选址决策的市场大盘参考。",
+        "desc": "184 个连锁品牌、7 期门店快照的开关店与净增趋势，选址决策的市场大盘参考。",
         "brand": "选址赢家Online", "home": "返回官网", "checkup": "门店体检", "register": "免费注册",
-        "h1": "连锁品牌开关店分析", "tag": "6期 · 15个月",
-        "sub": "数据区间 2025/03 – 2026/06 · 184 个连锁品牌 · 基于门店位置快照，以唯一门店 ID 跨期匹配",
+        "h1": "连锁品牌开关店分析", "tag": "7期 · 21个月",
+        "sub": "数据区间 2025/03 – 2026/12 · 184 个连锁品牌 · 基于门店位置快照，以唯一门店 ID 跨期匹配",
         "kpi_total": "期末门店总数", "kpi_brand": "覆盖品牌", "kpi_new": "累计新开", "kpi_closed": "累计关闭",
         "kpi_brand_sub": "全国连锁品牌", "kpi_new_sub": "含中途重开", "kpi_closed_sub": "快照未出现",
         "trend": "品牌门店数趋势", "trend_tag": "在上方勾选品牌，默认展示净增前 8", "pick": "选择品牌（默认净增Top8）",
@@ -48,15 +49,15 @@ UI = {
         "note": "口径说明：门店在某期快照中未出现即记为「关闭」，可能包含少量临时未采集；「重开」指中途消失后又出现的门店。关闭/新开数字因中途进出而偏大，<b>净增</b>更能反映真实扩张。",
         "cta_h": "市场在洗牌，你的门店呢？",
         "cta_p": "看到品牌大盘的开关店，不如看看自己的门店有没有被同品牌贴邻蚕食。「免费门店体检」免登录、不上传数据，地图点选当场出结果。",
-        "cta_btn": "免费门店体检（免登录） →", "foot1": "本页为市场聚合统计，仅供选址决策参考，不构成投资建议。数据截至 2026/06。",
+        "cta_btn": "免费门店体检（免登录） →", "foot1": "本页为市场聚合统计，仅供选址决策参考，不构成投资建议。数据截至 2026/12。",
         "foot2": "数据来源说明：基于门店位置快照聚合，不涉及个体经营数据。",
     },
     "en": {
         "lang": "en", "title": "Chain Brand Store Openings & Closures · SiteWinner",
-        "desc": "Opening, closing and net-growth trends across 184 chain brands over 6 snapshots — a market benchmark for site decisions.",
+        "desc": "Opening, closing and net-growth trends across 184 chain brands over 7 snapshots — a market benchmark for site decisions.",
         "brand": "SiteWinner", "home": "Home", "checkup": "Store Checkup", "register": "Sign Up Free",
-        "h1": "Chain Brand Store Openings & Closures", "tag": "6 waves · 15 months",
-        "sub": "Coverage 2025/03 – 2026/06 · 184 chain brands · matched across snapshots by unique store ID",
+        "h1": "Chain Brand Store Openings & Closures", "tag": "7 waves · 21 months",
+        "sub": "Coverage 2025/03 – 2026/12 · 184 chain brands · matched across snapshots by unique store ID",
         "kpi_total": "Stores at latest wave", "kpi_brand": "Brands covered", "kpi_new": "Cumulative openings", "kpi_closed": "Cumulative closures",
         "kpi_brand_sub": "nationwide chains", "kpi_new_sub": "incl. reopenings", "kpi_closed_sub": "absent in snapshot",
         "trend": "Store Count by Brand", "trend_tag": "Select brands above; top 8 by net growth by default", "pick": "Select brands (Top 8 by net)",
@@ -67,15 +68,15 @@ UI = {
         "note": "Method: a store absent in a given snapshot is counted as \"closed\" (some may be temporarily uncollected); \"reopened\" means it disappeared and reappeared. Open/close counts are inflated by such churn — <b>net growth</b> better reflects real expansion.",
         "cta_h": "The market is reshuffling. What about your stores?",
         "cta_p": "Instead of watching market aggregates, check whether your own stores cannibalize each other. Free Store Checkup needs no login or data upload — pick stores on the map and get instant results.",
-        "cta_btn": "Free Store Checkup (no login) →", "foot1": "Market-level aggregate statistics for reference only; not investment advice. Data through 2026/06.",
+        "cta_btn": "Free Store Checkup (no login) →", "foot1": "Market-level aggregate statistics for reference only; not investment advice. Data through 2026/12.",
         "foot2": "Method: aggregated from location snapshots; no individual store operating data involved.",
     },
     "ja": {
         "lang": "ja", "title": "チェーンブランドの出店・閉店分析 · サイトウィナー",
-        "desc": "184チェーンブランド・6期の店舗スナップショットによる出店・閉店・純増の推移。出店判断の市場baseline。",
+        "desc": "184チェーンブランド・7期の店舗スナップショットによる出店・閉店・純増の推移。出店判断の市場baseline。",
         "brand": "サイトウィナー", "home": "ホームへ戻る", "checkup": "店舗チェック", "register": "無料登録",
-        "h1": "チェーンブランドの出店・閉店分析", "tag": "6期 · 15か月",
-        "sub": "対象期間 2025/03 – 2026/06 · 184チェーンブランド · 店舗位置スナップショットを一意IDで期間突合",
+        "h1": "チェーンブランドの出店・閉店分析", "tag": "7期 · 21か月",
+        "sub": "対象期間 2025/03 – 2026/12 · 184チェーンブランド · 店舗位置スナップショットを一意IDで期間突合",
         "kpi_total": "期末店舗数", "kpi_brand": "対象ブランド", "kpi_new": "累計出店", "kpi_closed": "累計閉店",
         "kpi_brand_sub": "全国チェーン", "kpi_new_sub": "再開店を含む", "kpi_closed_sub": "スナップショット未出現",
         "trend": "ブランド別店舗数推移", "trend_tag": "上でブランドを選択。既定は純増Top8", "pick": "ブランドを選択（既定：純増Top8）",
@@ -86,7 +87,7 @@ UI = {
         "note": "算出方法：ある期のスナップショットに無い店舗を「閉店」とカウント（一時的な未取得を含む場合あり）。「再開店」は一度消えて再出現した店舗。出店・閉店数は変動により大きめになるため、<b>純増</b>が実質的な拡大を反映します。",
         "cta_h": "市場は再編中。あなたの店舗は？",
         "cta_p": "市場の集計を見るより、自店舗同士のカニバリゼーションを確認しましょう。無料店舗チェックはログイン・データアップロード不要、地図で点選するだけですぐ結果が出ます。",
-        "cta_btn": "無料店舗チェック（ログイン不要） →", "foot1": "本ページは市場の集計統計で、参考情報のみです。投資助言ではありません。データは2026/06まで。",
+        "cta_btn": "無料店舗チェック（ログイン不要） →", "foot1": "本ページは市場の集計統計で、参考情報のみです。投資助言ではありません。データは2026/12まで。",
         "foot2": "データ方法：位置スナップショットの集計であり、個店の経営データは含まれません。",
     },
 }
@@ -104,7 +105,18 @@ def esc(s):
 
 def load_data():
     with open(DATA_JSON, encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    # 注入品牌业态分类（🔴 映射缺失的品牌落「其他」，⛔ 直接抛错中断构建）
+    with open(CAT_JSON, encoding="utf-8") as f:
+        cat = json.load(f)
+    cmap = cat["map"]
+    unknown = [b["brand"] for b in data["brands"] if b["brand"] not in cmap]
+    if unknown:
+        print("  ⚠️ %d 个品牌未映射业态，落「其他」: %s" % (len(unknown), "、".join(unknown[:8])))
+    for b in data["brands"]:
+        b["cat"] = cmap.get(b["brand"], "other")
+    data["cats"] = cat["categories"]
+    return data
 
 
 def kpis(data, ui):
@@ -114,7 +126,7 @@ def kpis(data, ui):
     last, first = t[-1]["total"], t[0]["total"]
     sign = ("+" if last - first > 0 else "") + format(last - first, ",")
     return [
-        (ui["kpi_total"], format(last, ","), "15m %s" % sign if ui["lang"] != "zh-CN" else "15个月 %s 家" % sign),
+        (ui["kpi_total"], format(last, ","), "21m %s" % sign if ui["lang"] != "zh-CN" else "21个月 %s 家" % sign),
         (ui["kpi_brand"], str(data["meta"]["brand_count"]), ui["kpi_brand_sub"]),
         (ui["kpi_new"], format(total_new, ","), ui["kpi_new_sub"]),
         (ui["kpi_closed"], format(total_closed, ","), ui["kpi_closed_sub"]),
@@ -165,6 +177,11 @@ body{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaH
 .dd-panel{display:none;position:absolute;top:calc(100%% + 6px);left:0;z-index:20;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.1);width:320px;padding:12px}
 .dd-panel.open{display:block}
 .dd-search{width:100%%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;margin-bottom:8px}
+.dd-cats{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:9px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.dd-cat{font-size:11px;line-height:1;padding:5px 8px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--sub);cursor:pointer;white-space:nowrap}
+.dd-cat:hover{border-color:var(--brand);color:var(--brand)}
+.dd-cat.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.dd-cat .n{opacity:.7;margin-left:3px}
 .dd-list{max-height:260px;overflow:auto}
 .dd-item{display:flex;align-items:center;gap:8px;padding:5px 4px;font-size:13px;cursor:pointer;border-radius:5px}
 .dd-item:hover{background:#f0f5ff}
@@ -213,6 +230,7 @@ tbody tr:hover{background:#fafafa}
         <button class="dd-btn" id="ddBtn" data-act="toggleDD" aria-expanded="false">%(pick)s ▾</button>
         <div class="dd-panel" id="ddPanel">
           <input type="text" class="dd-search" id="ddSearch" data-act="brandSearch" placeholder="%(search)s">
+          <div class="dd-cats" id="ddCats"></div>
           <div class="dd-list" id="ddList"></div>
           <div style="margin-top:8px;display:flex;gap:8px">
             <button class="btn ghost" style="flex:1" data-act="top8">%(top8)s</button>
@@ -259,9 +277,12 @@ tbody tr:hover{background:#fafafa}
 # 看板逻辑独立 JS（CSP script-src self ⇒ 内联 script 会被静默拦掉，必须外置）
 SCRIPT_JS = r"""const DATA = %(data_json)s;
 const P = DATA.meta.periods;
+const LAST = P.length - 1;   // 🔴 末列动态取，⛔ 写死 5（6期）—— 换期数只改数据即可
+const MID = 2;               // 表格展示的中间期（第3期）
 const RED='#d92b2b', GREEN='#1a9e5c', PRIMARY='#1e6fff';
 const L = %(ui_json)s;
 let selected = new Set();
+let activeCat = 'all';   // 业态筛选：'all' 或 brand_categories.json 里的分类 key
 let charts = {};
 let sortCol = 'net', sortAsc = false;
 
@@ -333,7 +354,7 @@ function renderRank(){
   charts.rankChart.setOption({
     tooltip:{trigger:'axis',axisPointer:{type:'shadow'},formatter:p=>{
       const d=top[p[0].dataIndex];
-      return '<b>'+d.brand+'</b><br/>'+P[0]+': '+fmt(d.counts[0])+'<br/>'+P[5]+': '+fmt(d.counts[5])+'<br/>'+L.c_net+': <span style="color:'+RED+'">'+sign(d.net)+'</span>';
+      return '<b>'+d.brand+'</b><br/>'+P[0]+': '+fmt(d.counts[0])+'<br/>'+P[LAST]+': '+fmt(d.counts[LAST])+'<br/>'+L.c_net+': <span style="color:'+RED+'">'+sign(d.net)+'</span>';
     }},
     grid:{left:100,right:60,top:10,bottom:30},
     xAxis:{type:'value',splitLine:{lineStyle:{color:'#f0f2f5'}}},
@@ -354,7 +375,7 @@ function renderCity(){
   },true);
 }
 function renderTable(){
-  const cols=[['brand',L.c_brand],['counts_0',P[0]],['counts_2',P[2]],['counts_5',P[5]],['net',L.c_net],['new',L.c_new],['closed',L.c_closed],['reopen',L.c_reopen]];
+  const cols=[['brand',L.c_brand],['counts_0',P[0]],['counts_'+MID,P[MID]],['counts_'+LAST,P[LAST]],['net',L.c_net],['new',L.c_new],['closed',L.c_closed],['reopen',L.c_reopen]];
   let rows=DATA.brands.filter(b=>selected.size===0||selected.has(b.brand));
   rows.sort((a,b)=>{
     const va=sortCol.startsWith('counts_')?a.counts[+sortCol.split('_')[1]]:a[sortCol];
@@ -363,7 +384,7 @@ function renderTable(){
   });
   document.querySelector('#tbl thead').innerHTML='<tr>'+cols.map(c=>'<th data-act="sort" data-col="'+c[0]+'">'+c[1]+(sortCol===c[0]?(sortAsc?' ▲':' ▼'):'')+'</th>').join('')+'</tr>';
   document.querySelector('#tbl tbody').innerHTML=rows.map(b=>'<tr>'+
-    '<td><b>'+b.brand+'</b></td><td>'+fmt(b.counts[0])+'</td><td>'+fmt(b.counts[2])+'</td><td>'+fmt(b.counts[5])+'</td>'+
+    '<td><b>'+b.brand+'</b></td><td>'+fmt(b.counts[0])+'</td><td>'+fmt(b.counts[MID])+'</td><td>'+fmt(b.counts[LAST])+'</td>'+
     '<td style="color:'+color(b.net)+';font-weight:600">'+sign(b.net)+'</td>'+
     '<td style="color:'+RED+'">'+fmt(b.new)+'</td><td style="color:'+GREEN+'">'+fmt(b.closed)+'</td><td>'+fmt(b.reopen)+'</td></tr>').join('');
 }
@@ -377,6 +398,7 @@ document.addEventListener('click',function(e){
   var a=el.getAttribute('data-act');
   if(a==='toggleDD'){e.stopPropagation();toggleDD()}
   else if(a==='closeDD')closeDD();
+  else if(a==='cat')setCat(el.getAttribute('data-cat'));
   else if(a==='top8')selectTop(8);
   else if(a==='clear')selectAll(false);
   else if(a==='sort')sortBy(el.getAttribute('data-col'));
@@ -389,11 +411,22 @@ document.addEventListener('change',function(e){
   var el=e.target;
   if(el.getAttribute('data-act')==='brand')toggleBrand(el.getAttribute('data-brand'),el.checked);
 });
+function catLabel(c){var k=(L.lang==='zh-CN'?'zh':L.lang);return c[k]||c.zh||c.key}
+function renderCatBar(){
+  // 🔴 每类实时计数（按当前搜索词过滤前先算总量，按钮上显示该类品牌数）
+  const counts={};
+  DATA.brands.forEach(b=>{counts[b.cat]=(counts[b.cat]||0)+1});
+  document.getElementById('ddCats').innerHTML=DATA.cats.map(c=>
+    '<button type="button" class="dd-cat'+(activeCat===c.key?' on':'')+'" data-act="cat" data-cat="'+c.key+'">'+catLabel(c)+(c.key==='all'?'':'<span class="n">'+counts[c.key]+'</span>')+'</button>'
+  ).join('');
+}
+function setCat(k){activeCat=k;renderCatBar();renderBrandList()}
 function renderBrandList(){
   const q=(document.getElementById('ddSearch').value||'').trim();
-  const list=DATA.brands.filter(b=>b.brand.includes(q)).slice(0,150);
+  // 🔴 业态分类 + 搜索双过滤；分类已把列表拆小，⛔ 不再按固定条数截断（否则尾部品牌永远选不到）
+  const list=DATA.brands.filter(b=>(activeCat==='all'||b.cat===activeCat)&&b.brand.includes(q));
   document.getElementById('ddList').innerHTML=list.map(b=>
-    '<label class="dd-item"><input type="checkbox" data-act="brand" data-brand="'+b.brand+'" '+(selected.has(b.brand)?'checked':'')+'><span>'+b.brand+'</span><span class="c">'+fmt(b.counts[5])+'</span></label>'
+    '<label class="dd-item"><input type="checkbox" data-act="brand" data-brand="'+b.brand+'" '+(selected.has(b.brand)?'checked':'')+'><span>'+b.brand+'</span><span class="c">'+fmt(b.counts[LAST])+'</span></label>'
   ).join('')||'<div style="color:#909399;padding:8px">'+L.no_match+'</div>';
 }
 function toggleBrand(b,on){on?selected.add(b):selected.delete(b);renderTrend();renderTable()}
@@ -401,6 +434,7 @@ function selectTop(n){selected=new Set([...DATA.brands].sort((a,b)=>b.net-a.net)
 function selectAll(on){selected=on?new Set(DATA.brands.map(b=>b.brand)):new Set();renderBrandList();renderTrend();renderTable()}
 window.addEventListener('load',()=>{
   initCharts();
+  renderCatBar();
   selectTop(8);
   renderFlow();renderTotal();renderRank();renderCity();
   window.addEventListener('resize',()=>Object.values(charts).forEach(c=>c.resize()));
@@ -417,7 +451,8 @@ def page(data, lang):
         "kpi_closed", "kpi_closed_sub", "c_new", "c_closed", "c_net",
         "c_brand", "c_reopen", "no_match"
     )}
-    ui_js["delta15"] = "15个月" if lang == "zh" else ("15m" if lang == "en" else "15か月")
+    ui_js["delta15"] = "21个月" if lang == "zh" else ("21m" if lang == "en" else "21か月")
+    ui_js["lang"] = ui["lang"]  # 业态按钮按语言取标签（zh-CN/en/ja）
     ctx = {
         "lang": ui["lang"], "title": esc(ui["title"]), "desc": esc(ui["desc"]),
         "root": ROOT, "checkup": FREE_CHECKUP, "brand": esc(ui["brand"]),

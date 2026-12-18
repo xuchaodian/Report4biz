@@ -27,6 +27,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8')
 const exists = p => fs.existsSync(path.join(ROOT, p))
 
 const DATA = 'homepage/switch_data.json'
+const CAT = 'homepage/brand_categories.json'
 const BUILD = 'homepage/build_switch.py'
 const SRC = 'homepage/_source_zh.html'
 const SITEMAP = 'homepage/sitemap.xml'
@@ -48,7 +49,7 @@ describe('开关店分析看板守卫', () => {
     expect(d).toHaveProperty('timeline')
     expect(d).toHaveProperty('brands')
     expect(d).toHaveProperty('city_top')
-    expect(d.meta.periods.length).toBe(6)
+    expect(d.meta.periods.length).toBe(7)
     expect(d.brands.length).toBeGreaterThan(100)
     expect(d.city_top.length).toBeGreaterThan(0)
     // 每期字段完整
@@ -153,5 +154,52 @@ describe('开关店分析看板守卫', () => {
   it('H 组：构建脚本写明 nginx ^~ + alias 提醒', () => {
     const build = stripComments(read(BUILD))
     expect(build, '应提醒 nginx 用 ^~ + alias').toMatch(/\^~[\s\S]{0,80}alias|alias[\s\S]{0,80}\^~/)
+  })
+
+  it('I 组：7 期 2026/12 数据 + 表格末列动态（⛔ 写死 counts[5]）', () => {
+    const d = JSON.parse(read(DATA))
+    expect(d.meta.periods[d.meta.periods.length - 1]).toBe('2026/12')
+    expect(d.timeline[d.timeline.length - 1].period).toBe('2026/12')
+    for (const b of d.brands) expect(b.counts.length).toBe(7)
+    // 构建脚本必须用 LAST 动态取末列，⛔ 回退到写死 P[5]/counts[5]
+    const build = stripComments(read(BUILD))
+    expect(build, '缺动态末列 LAST 定义').toContain('const LAST = P.length - 1')
+    expect(build, '⛔ 表格列仍写死 counts_5').not.toContain("['counts_5',P[5]]")
+    expect(build, '⛔ tooltip 仍写死 P[5]').not.toContain("P[5]+': '+fmt(d.counts[5])")
+    // 三语页面文案须为 7 期 / 21 个月 / 截至 2026/12
+    const texts = { zh: read(PAGES.zh), en: read(PAGES.en), ja: read(PAGES.ja) }
+    expect(texts.zh).toContain('7期 · 21个月')
+    expect(texts.zh).toContain('2026/12')
+    expect(texts.en).toContain('7 waves · 21 months')
+    expect(texts.ja).toContain('7期 · 21か月')
+    // 首页 banner 同步 7 期
+    expect(stripComments(read(SRC))).toContain('7 期门店快照')
+  })
+
+  it('J 组：品牌业态映射完整 + 分类按钮链路（⛔ 平铺列表/截断 150）', () => {
+    const d = JSON.parse(read(DATA))
+    const cat = JSON.parse(read(CAT))
+    // 映射覆盖全部品牌，无悬空 key、无重复分类目标
+    const keys = new Set(cat.categories.map(c => c.key))
+    expect(keys.has('all')).toBe(true)
+    for (const b of d.brands) {
+      expect(cat.map[b.brand], '品牌未映射业态: ' + b.brand).toBeTruthy()
+      expect(keys.has(cat.map[b.brand]), '映射到未知分类: ' + b.brand).toBe(true)
+    }
+    expect(Object.keys(cat.map).length).toBe(d.brands.length)
+    // 每个分类都有三语标签
+    for (const c of cat.categories) {
+      expect(c.zh && c.en && c.ja, '分类缺三语标签: ' + c.key).toBeTruthy()
+    }
+    // 构建脚本注入映射 + 三语页面有分类按钮容器 + JS 双过滤（⛔ slice(0,150) 截断）
+    const build = stripComments(read(BUILD))
+    expect(build).toContain('brand_categories.json')
+    expect(build).toContain('data["cats"]')
+    expect(build).toContain("b[\"cat\"] = cmap.get")
+    expect(build).toContain('renderCatBar()')
+    expect(build, '⛔ 品牌列表仍写死截断 150').not.toContain('slice(0,150)')
+    for (const lang of ['zh', 'en', 'ja']) {
+      expect(read(PAGES[lang]), lang + ' 页缺分类按钮容器').toContain('id="ddCats"')
+    }
   })
 })

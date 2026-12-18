@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>チェーンブランドの出店・閉店分析 · サイトウィナー</title>
-<meta name="description" content="184チェーンブランド・6期の店舗スナップショットによる出店・閉店・純増の推移。出店判断の市場baseline。">
+<meta name="description" content="184チェーンブランド・7期の店舗スナップショットによる出店・閉店・純増の推移。出店判断の市場baseline。">
 <link rel="canonical" href="https://www.mka-online.cn/switch-analysis/">
 <meta name="robots" content="index,follow">
 <style>
@@ -42,6 +42,11 @@ body{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaH
 .dd-panel{display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:20;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.1);width:320px;padding:12px}
 .dd-panel.open{display:block}
 .dd-search{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;margin-bottom:8px}
+.dd-cats{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:9px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.dd-cat{font-size:11px;line-height:1;padding:5px 8px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--sub);cursor:pointer;white-space:nowrap}
+.dd-cat:hover{border-color:var(--brand);color:var(--brand)}
+.dd-cat.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.dd-cat .n{opacity:.7;margin-left:3px}
 .dd-list{max-height:260px;overflow:auto}
 .dd-item{display:flex;align-items:center;gap:8px;padding:5px 4px;font-size:13px;cursor:pointer;border-radius:5px}
 .dd-item:hover{background:#f0f5ff}
@@ -79,8 +84,8 @@ tbody tr:hover{background:#fafafa}
 </div></header>
 <div class="wrap">
   <div class="page-hd">
-    <h1>チェーンブランドの出店・閉店分析 <em>6期 · 15か月</em></h1>
-    <div class="sub">対象期間 2025/03 – 2026/06 · 184チェーンブランド · 店舗位置スナップショットを一意IDで期間突合</div>
+    <h1>チェーンブランドの出店・閉店分析 <em>7期 · 21か月</em></h1>
+    <div class="sub">対象期間 2025/03 – 2026/12 · 184チェーンブランド · 店舗位置スナップショットを一意IDで期間突合</div>
   </div>
   <div class="kpis" id="kpis"></div>
   <div class="panel">
@@ -90,6 +95,7 @@ tbody tr:hover{background:#fafafa}
         <button class="dd-btn" id="ddBtn" data-act="toggleDD" aria-expanded="false">ブランドを選択（既定：純増Top8） ▾</button>
         <div class="dd-panel" id="ddPanel">
           <input type="text" class="dd-search" id="ddSearch" data-act="brandSearch" placeholder="ブランド検索…">
+          <div class="dd-cats" id="ddCats"></div>
           <div class="dd-list" id="ddList"></div>
           <div style="margin-top:8px;display:flex;gap:8px">
             <button class="btn ghost" style="flex:1" data-act="top8">純増Top8</button>
@@ -121,7 +127,7 @@ tbody tr:hover{background:#fafafa}
     <a href="https://mka-online.cn/free-checkup">無料店舗チェック（ログイン不要） →</a>
   </div>
   <div class="foot">
-    <p>本ページは市場の集計統計で、参考情報のみです。投資助言ではありません。データは2026/06まで。</p>
+    <p>本ページは市場の集計統計で、参考情報のみです。投資助言ではありません。データは2026/12まで。</p>
     <p>データ方法：位置スナップショットの集計であり、個店の経営データは含まれません。</p>
     <p><a href="https://www.mka-online.cn/">ホームへ戻る</a> · <a href="https://www.mka-online.cnsitemap.xml">Sitemap</a> · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">沪ICP备2026010607号-1</a></p>
   </div>

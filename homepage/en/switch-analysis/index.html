@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Chain Brand Store Openings &amp; Closures · SiteWinner</title>
-<meta name="description" content="Opening, closing and net-growth trends across 184 chain brands over 6 snapshots — a market benchmark for site decisions.">
+<meta name="description" content="Opening, closing and net-growth trends across 184 chain brands over 7 snapshots — a market benchmark for site decisions.">
 <link rel="canonical" href="https://www.mka-online.cn/switch-analysis/">
 <meta name="robots" content="index,follow">
 <style>
@@ -42,6 +42,11 @@ body{font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaH
 .dd-panel{display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:20;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.1);width:320px;padding:12px}
 .dd-panel.open{display:block}
 .dd-search{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font-size:13px;margin-bottom:8px}
+.dd-cats{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:9px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.dd-cat{font-size:11px;line-height:1;padding:5px 8px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--sub);cursor:pointer;white-space:nowrap}
+.dd-cat:hover{border-color:var(--brand);color:var(--brand)}
+.dd-cat.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.dd-cat .n{opacity:.7;margin-left:3px}
 .dd-list{max-height:260px;overflow:auto}
 .dd-item{display:flex;align-items:center;gap:8px;padding:5px 4px;font-size:13px;cursor:pointer;border-radius:5px}
 .dd-item:hover{background:#f0f5ff}
@@ -79,8 +84,8 @@ tbody tr:hover{background:#fafafa}
 </div></header>
 <div class="wrap">
   <div class="page-hd">
-    <h1>Chain Brand Store Openings &amp; Closures <em>6 waves · 15 months</em></h1>
-    <div class="sub">Coverage 2025/03 – 2026/06 · 184 chain brands · matched across snapshots by unique store ID</div>
+    <h1>Chain Brand Store Openings &amp; Closures <em>7 waves · 21 months</em></h1>
+    <div class="sub">Coverage 2025/03 – 2026/12 · 184 chain brands · matched across snapshots by unique store ID</div>
   </div>
   <div class="kpis" id="kpis"></div>
   <div class="panel">
@@ -90,6 +95,7 @@ tbody tr:hover{background:#fafafa}
         <button class="dd-btn" id="ddBtn" data-act="toggleDD" aria-expanded="false">Select brands (Top 8 by net) ▾</button>
         <div class="dd-panel" id="ddPanel">
           <input type="text" class="dd-search" id="ddSearch" data-act="brandSearch" placeholder="Search brands…">
+          <div class="dd-cats" id="ddCats"></div>
           <div class="dd-list" id="ddList"></div>
           <div style="margin-top:8px;display:flex;gap:8px">
             <button class="btn ghost" style="flex:1" data-act="top8">Top 8 net</button>
@@ -121,7 +127,7 @@ tbody tr:hover{background:#fafafa}
     <a href="https://mka-online.cn/free-checkup">Free Store Checkup (no login) →</a>
   </div>
   <div class="foot">
-    <p>Market-level aggregate statistics for reference only; not investment advice. Data through 2026/06.</p>
+    <p>Market-level aggregate statistics for reference only; not investment advice. Data through 2026/12.</p>
     <p>Method: aggregated from location snapshots; no individual store operating data involved.</p>
     <p><a href="https://www.mka-online.cn/">Home</a> · <a href="https://www.mka-online.cnsitemap.xml">Sitemap</a> · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">沪ICP备2026010607号-1</a></p>
   </div>
