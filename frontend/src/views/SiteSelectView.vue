@@ -35,7 +35,7 @@
       <el-form :model="form" label-width="92px" label-position="left" class="ss-form">
         <div class="ss-grid">
           <el-form-item label="城市">
-            <el-select v-model="form.city" filterable clearable placeholder="用于本地网格初筛（可留空）" class="ss-w-full">
+            <el-select v-model="form.city" filterable placeholder="用于本地网格初筛" class="ss-w-full">
               <el-option v-for="c in cities" :key="c.city" :label="`${c.city}（${c.featureCount} 格）`" :value="c.city" />
             </el-select>
           </el-form-item>
@@ -50,7 +50,7 @@
           <el-form-item label="账号额度">
             <div class="ss-inline">
               <span class="ss-num">{{ remaining }}</span>
-              <span class="ss-muted">次（平台联通人口余额）</span>
+              <span class="ss-muted">次（本账号可用余额）</span>
             </div>
           </el-form-item>
 
@@ -74,7 +74,7 @@
             </el-select>
           </el-form-item>
 
-          <el-form-item label="联通账期">
+          <el-form-item label="联通月份">
             <el-select v-model="form.cityMonth" clearable placeholder="默认最新可用" class="ss-w-full">
               <el-option v-for="m in months" :key="m.value" :label="m.label" :value="m.value" />
             </el-select>
@@ -96,16 +96,18 @@
             <div class="ss-hint">去重距离：两条推荐不会靠得比它更近。</div>
           </el-form-item>
 
-          <el-form-item label="饱和保护">
-            <div class="ss-inline">
-              <el-switch v-model="form.satEnabled" />
-              <el-input-number v-model="form.satRadiusM" :min="1000" :max="5000" :step="500" size="small" :disabled="!form.satEnabled" />
-              <span class="ss-muted">米内 ≥</span>
-              <el-input-number v-model="form.satMaxOwn" :min="1" :max="5" size="small" :disabled="!form.satEnabled" />
-              <span class="ss-muted">家即剔除</span>
-            </div>
-            <div v-if="!form.myBrand" class="ss-hint ss-warn">
-              未选择自有品牌 ⇒ 饱和保护会跳过（「饱和」按品牌判定）
+          <el-form-item label="饱和保护" class="ss-span-all">
+            <div class="ss-sat">
+              <div class="ss-sat-ctl">
+                <el-switch v-model="form.satEnabled" />
+                <el-input-number v-model="form.satRadiusM" class="ss-sat-num" :min="1000" :max="5000" :step="500" size="small" :disabled="!form.satEnabled" />
+                <span class="ss-muted">米内 ≥</span>
+                <el-input-number v-model="form.satMaxOwn" class="ss-sat-num" :min="1" :max="5" size="small" :disabled="!form.satEnabled" />
+                <span class="ss-muted">家即剔除</span>
+              </div>
+              <span v-if="!form.myBrand" class="ss-hint ss-warn ss-sat-tip">
+                未选择自有品牌 ⇒ 饱和保护会跳过（「饱和」按品牌判定）
+              </span>
             </div>
           </el-form-item>
         </div>
@@ -703,7 +705,7 @@ const bboxArea = computed(() => {
  *    也就不知道该采购多少 —— 而 `POST /estimate` 本来就不查联通、不扣配额。
  *    正确做法：预估照跑，把「需要 X / 剩余 Y / 还差 Z」摆出来，再拦住 rank。
  */
-const canRun = computed(() => bboxArea.value > 0 && bboxArea.value <= 400)
+const canRun = computed(() => !!form.city && bboxArea.value > 0 && bboxArea.value <= 400)
 
 const quotaAlert = computed(() => {
   if (remaining.value > 0) return null
@@ -778,10 +780,9 @@ async function loadMonths() {
 }
 
 /**
- * 🔴 配额必须查**物理池**（/api/site-select/quota），不能查 /api/purchase/quota。
- *    后者是 `users.quota`（账号被分配的额度）；本功能仅管理员可用，而 admin 走
- *    `checkQuota` 时只校验物理池 ⇒ 管理员很可能「账号额度 0 次、池里还有 1200 次」。
- *    拿账号额度当门禁会让按钮永久禁用。
+ * 🔴 v1.13.496：账号额度读取本账号**实际可用剩余次数**（后端 /api/site-select/quota
+ *    返回 min(物理池剩余, 账号授权剩余)），与个人中心/用户管理同口径。
+ *    ⚠️ 446 起 admin 也受账号额度约束，不能再把物理池余额当「账号额度」显示。
  */
 async function loadQuota() {
   try {
@@ -861,7 +862,7 @@ async function runEstimate() {
       }
       parts.push(
         `预计消耗 ${Math.max(0, d.quotaEstimate - d.cacheHitGuess)} 次（${d.cacheHitGuess} 点可复用已购数据）`,
-        `当前剩余 ${d.remaining} 次`
+        `账号可用 ${d.remaining} 次`
       )
       // 375c：去掉行首 `⚠️`。174 起界面文案统一不带 emoji（弹窗本身已有 warning 图标，
       //   再加一个符号是重复；而且它在窄屏弹窗里会换行成孤零零一个符号）。
@@ -874,7 +875,7 @@ async function runEstimate() {
       const left = Number(d.remaining || 0)
       if (needPool > left) {
         await ElMessageBox.alert(
-          `本次需要 ${needPool} 次联通人口，当前剩余 ${left} 次，还差 ${needPool - left} 次。\n请先采购联通人口次数后再生成推荐（本次预估未扣费）。`,
+          `本次需要 ${needPool} 次联通人口，当前账号可用 ${left} 次，还差 ${needPool - left} 次。\n请先在「用户管理」为本账号分配配额，或采购联通人口次数后再生成推荐（本次预估未扣费）。`,
           '配额不足',
           { type: 'warning', confirmButtonText: '知道了', customStyle: { whiteSpace: 'pre-line', lineHeight: '1.7' } }
         )
@@ -1208,6 +1209,32 @@ watch(() => form.city, () => applyCityBox())
   gap: 8px;
   flex-wrap: wrap;
 }
+/* v1.13.496：饱和保护整行铺满（跨 3 列）⇒ 控件与提示可在同一行，不再折成两行 */
+.ss-span-all {
+  grid-column: 1 / -1;
+}
+.ss-sat {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: nowrap;
+  width: 100%;
+}
+.ss-sat-ctl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.ss-sat-ctl :deep(.ss-sat-num) {
+  width: 96px;
+  flex: 0 0 96px;
+}
+.ss-sat-tip {
+  margin-top: 0;
+  white-space: nowrap;
+}
 .ss-num {
   font-size: 18px;
   font-weight: 600;
@@ -1427,6 +1454,17 @@ watch(() => form.city, () => applyCityBox())
   }
   .ss-map {
     height: 260px;
+  }
+  /* 窄屏（390px）：饱和保护整行仍是 1 列，控件与提示允许折行防横向溢出 */
+  .ss-sat {
+    flex-wrap: wrap;
+  }
+  .ss-sat-ctl {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .ss-sat-tip {
+    white-space: normal;
   }
 }
 </style>

@@ -84,7 +84,7 @@ beforeAll(async () => {
 
   const db = getDb()
   const u = db.prepare(`INSERT INTO users (username, email, password, role, quota) VALUES (?, ?, ?, ?, ?)`)
-    .run('burn_admin', 'burn_admin@test.local', 'x', 'admin', 0)
+    .run('burn_admin', 'burn_admin@test.local', 'x', 'admin', 10000)  // v1.13.496：446 起 admin 也受账号额度约束，给足够授权额度供熔断路径测试
   token = jwtSign({ id: u.lastInsertRowid, username: 'burn_admin', role: 'admin' })
 
   // 池子给足：确保「被拒绝」是熔断导致的，而不是 pool_exhausted

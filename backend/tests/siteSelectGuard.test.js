@@ -664,8 +664,8 @@ describe('J. 负变异：改坏必须报红', () => {
 
   it('M16 把余额塞回 canRun（余额 0 时预估按钮变灰）', () => {
     const body = base.view.replace(
-      'const canRun = computed(() => bboxArea.value > 0 && bboxArea.value <= 400)',
-      'const canRun = computed(() => bboxArea.value > 0 && bboxArea.value <= 400 && remaining.value > 0)'
+      'const canRun = computed(() => !!form.city && bboxArea.value > 0 && bboxArea.value <= 400)',
+      'const canRun = computed(() => !!form.city && bboxArea.value > 0 && bboxArea.value <= 400 && remaining.value > 0)'
     )
     expect(mutate({ view: body }).some((p) => p.startsWith('N1'))).toBe(true)
   })

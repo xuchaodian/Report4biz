@@ -49,7 +49,7 @@ import { REUSE_TOL_M, radiusIncludes, parseRadii } from '../utils/reuseKey.js'
 //    若这里把 `smartsteps_cache` 算进来，预估就会比实际扣费低 —— 用户会认为系统骗人。
 //    该文件是纯解析器（零 import），不会把 DB / express 拖进来。
 import { parsePopulation1001 } from '../utils/unicomPopulation.js'
-import { getPoolRemaining } from '../utils/quotaPool.js'
+import { getPoolRemaining, getOwnQuota } from '../utils/quotaPool.js'
 import { isAllBrandsToken } from '../utils/competitorScope.js'
 import { loadCompetitorIndex } from '../utils/competitorPoints.js'
 import { IN_BUSINESS_SQL, IN_BUSINESS_PARAMS } from '../utils/storeStatus.js'
@@ -78,6 +78,16 @@ import {
 import { excludeDistrictSql } from '../utils/purchaseScope.js'
 
 const router = express.Router()
+
+/**
+ * 本账号「实际可用剩余次数」= min(平台物理池剩余, 账号授权剩余)。
+ * 账号授权剩余 = getOwnQuota（users.quota − Σ active quota_used），与个人中心/用户管理同口径。
+ * 🔴 v1.13.496：「账号额度」与 estimate/rank/coarse 回传的 `remaining` 统一走这里，
+ *    ⛔ 不要混用 getPoolRemaining —— 否则界面显示 2258 而账号实际可用 0。
+ */
+function accountRemaining(db, userId) {
+  return Math.min(getPoolRemaining(db), getOwnQuota(db, userId))
+}
 
 /** 自有门店「最近距离」的搜索窗（米）—— 窗外一律视为独立（与体检 capM 同思路） */
 const OWN_SEARCH_CAP_M = 20000
@@ -130,6 +140,11 @@ function parseParams(body) {
     errors.push({ field: 'radius', message: '评估半径只支持 500 / 1000 / 1500 / 3000 米' })
   }
 
+  const city = String(src.city || '').trim()
+  if (!city) {
+    errors.push({ field: 'city', message: '请先选择城市（用于本地网格初筛）' })
+  }
+
   const cityMonth = String(src.cityMonth || '').trim()
   if (cityMonth && !/^\d{6}$/.test(cityMonth)) {
     errors.push({ field: 'cityMonth', message: '账期格式应为 YYYYMM（如 202609）' })
@@ -160,7 +175,7 @@ function parseParams(body) {
       bbox,
       stepM,
       radius,
-      city: String(src.city || '').trim(),
+      city,
       myBrand: String(src.myBrand || '').trim(),
       cityMonth,
       topN: clampInt(src.topN, TOP_N.default, TOP_N.min, TOP_N.max),
@@ -615,16 +630,21 @@ router.get('/cities', authenticate, requireAdmin, (req, res) => {
 })
 
 /**
- * GET /api/site-select/quota —— 本功能可用的**物理池**剩余次数
+ * GET /api/site-select/quota —— 本账号实际可用剩余次数
  *
- * 🔴 为什么不用 `GET /api/purchase/quota`：那个返回的是 `users.quota`（账号被分配的额度），
- *    而本功能只有管理员能用、`checkQuota` 对 admin 直接放行只校验物理池 ⇒
- *    管理员很可能「账号额度 0 次但池里有 1200 次」。拿账号额度当门禁会让按钮永久禁用。
- *    与 §9.2 的判据保持同一来源（getPoolRemaining）。
+ * 🔴 v1.13.496（业主 2026-12-18）：界面「账号额度」读取本账号真实剩余次数 ——
+ *    `getOwnQuota`（users.quota − Σ active quota_used，与个人中心/用户管理同口径），
+ *    并受平台物理池余量上限约束 ⇒ `remaining = min(pool, own)`；另回传 own / pool 供排查。
+ *    （446 起 admin 也受账号额度约束，旧注释「admin 免账号额度」已不成立。）
  */
 router.get('/quota', authenticate, requireAdmin, (req, res) => {
   try {
-    return res.json({ success: true, data: { remaining: getPoolRemaining(getDb()) } })
+    const db = getDb()
+    const pool = getPoolRemaining(db)
+    const own = getOwnQuota(db, req.user?.id)
+    // 🔴 v1.13.496：界面「账号额度」= 本账号实际可用剩余次数（getOwnQuota：users.quota − active quota_used），
+    //    与个人中心/用户管理同口径；同时受平台物理池上限约束 ⇒ 取两者较小值，⛔ 不再直接报物理池余额。
+    return res.json({ success: true, data: { remaining: Math.min(pool, own), own, pool } })
   } catch (e) {
     console.error('[site-select/quota]', e)
     return res.status(500).json({ success: false, code: 'internal', message: e.message })
@@ -726,7 +746,7 @@ router.post('/coarse', authenticate, requireAdmin, (req, res) => {
         returned: items.length,
         warnings,
         // 🔴 明确 0 消耗：本次不查池、不扣费，`remaining` 原样带出只为界面显示一致
-        quota: { estimate: 0, used: 0, fromCacheCount: 0, remaining: getPoolRemaining(db) },
+        quota: { estimate: 0, used: 0, fromCacheCount: 0, remaining: accountRemaining(db, user?.id) },
         items
       }
     })
@@ -758,7 +778,7 @@ router.post('/estimate', authenticate, requireAdmin, (req, res) => {
     }
 
     const preciseCount = coarse.preciseList.length
-    const remaining = getPoolRemaining(db)
+    const remaining = accountRemaining(db, user?.id)
     const needFromPool = Math.max(0, preciseCount - cacheHitGuess)
     const warnings = [...coarse.warnings]
     // 🔴 这里原先无条件推一句「更换评估半径将重新消耗配额（已购数据按半径复用）」。
@@ -853,7 +873,7 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
           crowdDropped: 0,
           returned: 0,
           warnings: [...coarse.warnings, '该范围内没有可评估的点位，请扩大框选范围或放宽饱和门限'],
-          quota: { estimate: 0, used: 0, fromCacheCount: 0, remaining: getPoolRemaining(db) },
+          quota: { estimate: 0, used: 0, fromCacheCount: 0, remaining: accountRemaining(db, user?.id) },
           weights: SITE_WEIGHTS,
           coverage: {},
           missingDims: Object.keys(SITE_WEIGHTS),
@@ -878,6 +898,19 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
         code: 'pool_exhausted',
         message: `联通人口剩余 ${remainingBefore} 次，本次需 ${needFromPool} 次（${cacheHitGuess} 点可复用已购数据），请先采购或缩小范围（减少精算点数/框选范围）`,
         remaining: remainingBefore,
+        need: needFromPool
+      })
+    }
+
+    // 🔴 v1.13.496：账号额度闸门前置（446 起 admin 也受 users.quota 约束）。
+    //    ⛔ 不能只查物理池：否则「账号可用 0 次、池里 2258 次」会先让用户确认一次大额消耗再在首个点被告知额度不足。
+    const ownBefore = getOwnQuota(db, user?.id)
+    if (ownBefore < needFromPool) {
+      return res.status(403).json({
+        success: false,
+        code: 'own_quota_exhausted',
+        message: `本账号「联通人口数据」可用次数不足（本次需要 ${needFromPool} 次，当前可用 ${Math.min(ownBefore, remainingBefore)} 次）。请联系管理员分配配额，或提交采购申请。`,
+        remaining: Math.min(ownBefore, remainingBefore),
         need: needFromPool
       })
     }
@@ -976,7 +1009,7 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
         success: false,
         code: gateBlocked.code === 'own_quota_exhausted' ? 'own_quota_exhausted' : 'pool_exhausted',
         message: gateBlocked.message,
-        quota: { estimate: need, used: quotaUsed, fromCacheCount, remaining: getPoolRemaining(db) }
+        quota: { estimate: need, used: quotaUsed, fromCacheCount, remaining: accountRemaining(db, user?.id) }
       })
     }
 
@@ -986,7 +1019,7 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
         success: false,
         code: 'city_not_covered',
         message: '联通未返回可用人口数据，无法生成推荐（本次未消耗配额或已按实际调用计费）',
-        quota: { estimate: need, used: quotaUsed, fromCacheCount, remaining: getPoolRemaining(db) }
+        quota: { estimate: need, used: quotaUsed, fromCacheCount, remaining: accountRemaining(db, user?.id) }
       })
     }
 
@@ -1105,7 +1138,7 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
           cacheHitGuess,
           used: quotaUsed,
           fromCacheCount,
-          remaining: getPoolRemaining(db)
+          remaining: accountRemaining(db, user?.id)
         },
         weights: SITE_WEIGHTS,
         coverage,
