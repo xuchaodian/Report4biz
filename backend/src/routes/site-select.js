@@ -116,13 +116,13 @@ function parseParams(body) {
   } else {
     const area = bboxAreaKm2(bbox)
     if (area > MAX_BBOX_AREA_KM2) {
-      errors.push({ field: 'bbox', message: `框选面积约 ${Math.round(area)} km²，超过上限 ${MAX_BBOX_AREA_KM2} km²，请缩小范围或放大步长` })
+      errors.push({ field: 'bbox', message: `框选面积约 ${Math.round(area)} km²，超过上限 ${MAX_BBOX_AREA_KM2} km²，请缩小范围或调大网格大小` })
     }
   }
 
   const stepM = Number(src.stepM)
   if (!SITE_STEP_CHOICES.includes(stepM)) {
-    errors.push({ field: 'stepM', message: '步长只支持 500 / 1000 / 2000 米' })
+    errors.push({ field: 'stepM', message: '网格大小只支持 500 / 1000 / 2000 米' })
   }
 
   const radius = Number(src.radius)
@@ -141,7 +141,7 @@ function parseParams(body) {
     if (probe.points.length > MAX_GRIDS) {
       errors.push({
         field: 'stepM',
-        message: `将枚举 ${probe.points.length} 个候选点，超过上限 ${MAX_GRIDS}，请放大步长或缩小范围`
+        message: `将枚举 ${probe.points.length} 个候选点，超过上限 ${MAX_GRIDS}，请调大网格大小或缩小范围`
       })
     }
   }

@@ -8,7 +8,7 @@
           <el-tag size="small" type="warning" effect="plain">仅管理员</el-tag>
         </h2>
         <p class="ss-sub">
-          框选一块地 → 系统按步长铺出候选点 → <b>免费</b>用竞品/商圈/自有门店/本地网格人口粗排
+          选定城市 → 系统按网格大小铺出候选点 → <b>免费</b>用竞品/商圈/自有门店/本地网格人口粗排
           → 只对前 N 个点查<b>联通人口</b>精算 → 去重后给出 TOP 推荐。
           <br />
           花钱的只有最后一步，且<b>点确认前就能看到要花几次</b>。
@@ -54,36 +54,13 @@
             </div>
           </el-form-item>
 
-          <el-form-item label="框选范围" class="ss-span-2">
-            <div class="ss-bbox">
-              <!--
-                ⚠️ 标签用「最西/最南/最东/最北」，⛔ 不能写「西经/南纬/东经/北纬」。
-                    四个输入装的是**四至边界值**（minx/miny/maxx/maxy），不是经纬度方向。
-                    而「西经 121.35」「南纬 31.18」在中文里读作「西半球经度 121.35」「南半球纬度 31.18」
-                    —— 与字段含义正好相反（上海是东经 121.35、北纬 31.18），
-                    用户会以为自己填错了半球。北纬/东经两格数值巧合读得通，反而更容易蒙混过关。
-              -->
-              <label class="ss-bbox-f">
-                <span>最西</span>
-                <el-input-number v-model="form.west" :step="0.01" :precision="4" :controls="false" size="small" />
-              </label>
-              <label class="ss-bbox-f">
-                <span>最南</span>
-                <el-input-number v-model="form.south" :step="0.01" :precision="4" :controls="false" size="small" />
-              </label>
-              <label class="ss-bbox-f">
-                <span>最东</span>
-                <el-input-number v-model="form.east" :step="0.01" :precision="4" :controls="false" size="small" />
-              </label>
-              <label class="ss-bbox-f">
-                <span>最北</span>
-                <el-input-number v-model="form.north" :step="0.01" :precision="4" :controls="false" size="small" />
-              </label>
-              <span class="ss-muted">约 {{ bboxArea }} km²</span>
-            </div>
-          </el-form-item>
+          <!--
+            v1.13.495：⛔ 不再展示「框选范围」四至坐标输入 —— 标签会让人以为要在地图上拖框，
+            实际页面上没有画框交互，容易误解。范围仍由「选城市」自动铺的默认 4km×4km 框决定
+            （applyCityBox → form.west/south/east/north），后端 bbox 参数照常传，功能不受影响。
+          -->
 
-          <el-form-item label="步长">
+          <el-form-item label="网格大小">
             <el-select v-model="form.stepM" class="ss-w-full">
               <el-option :value="500" label="500 米（更密，预去重后仍有冗余）" />
               <el-option :value="1000" label="1000 米（推荐）" />
@@ -1217,9 +1194,10 @@ watch(() => form.city, () => applyCityBox())
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px 20px;
-}
-.ss-span-2 {
-  grid-column: span 2;
+  /* v1.13.495：默认 stretch 会让同一行较矮的表单项被撑高 ⇒ 其 el-form-item__content
+     （align-items:center）把下拉框垂直居中，与顶部的 label 错开（精算点数/最小间隔带提示行时
+     同排的 评估半径/联通账期/推荐条数 就歪了）。start ⇒ 每项各自按内容高度顶对齐。 */
+  align-items: start;
 }
 .ss-w-full {
   width: 100%;
@@ -1252,22 +1230,6 @@ watch(() => form.city, () => applyCityBox())
   line-height: 1.5;
   color: var(--text-secondary, #5a6270);
   margin-top: 2px;
-}
-.ss-bbox {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.ss-bbox-f {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-regular, #3d4450);
-}
-.ss-bbox-f :deep(.el-input-number) {
-  width: 86px;
 }
 .ss-actions {
   display: flex;
@@ -1460,14 +1422,8 @@ watch(() => form.city, () => applyCityBox())
   .ss-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .ss-span-2 {
-    grid-column: span 1;
-  }
   .ss-head {
     flex-direction: column;
-  }
-  .ss-bbox-f :deep(.el-input-number) {
-    width: 74px;
   }
   .ss-map {
     height: 260px;
