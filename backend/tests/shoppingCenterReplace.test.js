@@ -220,14 +220,14 @@ describe('F. 旧格式兼容', () => {
 })
 
 describe('G. 读取端', () => {
-  it('G1 fields=light 返回 19 列（480 补 address/store_code/trade_area；481 补 icon_color/rank_info；484 补面积与两期评论；489 补 open_time/floor）', async () => {
+  it('G1 fields=light 返回 20 列（480 补 address/store_code/trade_area；481 补 icon_color/rank_info；484 补面积与两期评论；489 补 open_time/floor；498 补 brand 供地图 logo 渲染）', async () => {
     reset()
     await upload('/api/shopping-centers/import-replace', csvBody([rowA, rowB]), adminToken)
     const r = await get('/api/shopping-centers?fields=light')
     expect(r.status).toBe(200)
     const keys = Object.keys(r.body.shoppingCenters[0]).sort()
     expect(keys).toEqual([
-      'address', 'area_wan', 'city', 'comments', 'comments_202512', 'comments_202606',
+      'address', 'area_wan', 'brand', 'city', 'comments', 'comments_202512', 'comments_202606',
       'district', 'floor', 'id', 'icon_color', 'latitude', 'longitude', 'name', 'open_time',
       'rank_info', 'stars', 'store_category', 'store_code', 'trade_area',
     ].sort())

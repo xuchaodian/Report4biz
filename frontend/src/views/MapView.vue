@@ -1988,9 +1988,10 @@ import { trackStepDone } from '@/utils/sceneTrack.js'
 import { requireVip } from '@/utils/vipGate'
 import { executeTool } from '@/utils/aiExecutor'
 import {
-  createCustomIcon, createSvgIcon, createBrandImageIcon, svgMarkerStyles, getCategoryIcon, getStatusColor, getStoreTypeColor, getStoreTypeBorderColor, isStoreClosed,
+  createCustomIcon, createSvgIcon, createBrandImageIcon, createMallBrandIcon, svgMarkerStyles, getCategoryIcon, getStatusColor, getStoreTypeColor, getStoreTypeBorderColor, isStoreClosed,
   calculateDistance, formatDistance, calculateArea, formatArea
 } from '@/utils/map'
+import { mallBrandIconUrl } from '@/utils/mallBrandIcons'
 import axios from 'axios'
 import { bandLabel } from '@/utils/salesBand'
 import echarts from '@/utils/echarts'
@@ -7417,7 +7418,7 @@ const buildAllStoreCluster = () => {
     console.log('[聚合] 购物中心:', data.length)
     data.forEach(s => {
       if (s.latitude && s.longitude) {
-        const icon = createSvgIcon('#9370db', 'mall', mallSizeScale(s))
+        const icon = createShoppingCenterIcon(s, '#9370db')
         const marker = L.marker([s.latitude, s.longitude], { icon })
         marker.bindPopup(buildShoppingCenterPopup(s))
         allStoreClusterGroup.addLayer(marker)
@@ -7838,6 +7839,17 @@ const mallSizeScale = (store) => {
   return 1.0
 }
 
+// ===== 购物中心图标 —— 唯一真源（v1.13.498）=====
+// brand 命中 7 个已收录品牌 ⇒ 用品牌 logo 针形图标；其余仍走原商场 SVG。
+// 🔴 三处消费（聚合打点 / 加载图层 / 重载图层）必须全走这里，⛔ 各写各的（同 popup 的坑）。
+// fallbackColor：聚合视图原本固定用紫色 '#9370db'，⛔ 别借这次改造悄悄改成绿色。
+const createShoppingCenterIcon = (store, fallbackColor = '#e6a23c') => {
+  const scale = mallSizeScale(store)
+  const color = (store && store.icon_color) || fallbackColor
+  const url = mallBrandIconUrl(store && store.brand)
+  return url ? createMallBrandIcon(url, color, scale) : createSvgIcon(color, 'mall', scale)
+}
+
 // ===== 购物中心 popup —— 唯一真源（v1.13.484）=====
 // 三处消费：聚合模式打点（聚合后展开的单点）/ 加载图层 / 重载图层。
 // 旧实现把 popup 字符串写了三遍，内容还不一致（聚合版只有名称+地址，重载版缺编号/分类/榜单）
@@ -7902,7 +7914,7 @@ const loadShoppingCenters = async (skipFetch = false) => {
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
-    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', mallSizeScale(store))
+    const icon = createShoppingCenterIcon(store)
 
     const popupContent = buildShoppingCenterPopup(store)
 
@@ -7944,7 +7956,7 @@ const reloadShoppingCenterLayer = () => {
   shoppingCenterMarkerMap = {}
 
   dataToShow.forEach(store => {
-    const icon = createSvgIcon(store.icon_color || '#e6a23c', 'mall', mallSizeScale(store))
+    const icon = createShoppingCenterIcon(store)
     const marker = L.marker([store.latitude, store.longitude], { icon, draggable: !mapLocked.value })
     marker.bindPopup(buildShoppingCenterPopup(store))
     marker.on('mousedown', (e) => { L.DomEvent.stopPropagation(e) })

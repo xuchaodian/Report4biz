@@ -258,10 +258,10 @@ describe('E. 前端守卫', () => {
     expect(body.indexOf('评论数')).toBeLessThan(body.indexOf("growthLine('近6月增量'"))
   })
 
-  it('E7 store 的 light 拉取注释与后端一致（19 列）', () => {
+  it('E7 store 的 light 拉取注释与后端一致（20 列）', () => {
     const store = readSrc('frontend/src/stores/shoppingCenterStore.js')
-    expect(store).toMatch(/19 列/)
-    for (const col of ['area_wan', 'comments_202606', 'comments_202512', 'open_time', 'floor']) {
+    expect(store).toMatch(/20 列/)
+    for (const col of ['area_wan', 'comments_202606', 'comments_202512', 'open_time', 'floor', 'brand']) {
       expect(store).toContain(col)
     }
   })
@@ -295,11 +295,14 @@ describe('E. 前端守卫', () => {
     expect(body).toContain("areaVal !== null && areaVal !== undefined && areaVal !== ''")
   })
 
-  it('E10 图标按面积分档：三处 createSvgIcon 都走 mallSizeScale，函数分档 10/2 与 1.4/0.7', () => {
+  it('E10 图标按面积分档：唯一真源按 mallSizeScale 缩放，分档 10/2 与 1.4/0.7', () => {
     const map = readSrc('frontend/src/views/MapView.vue')
-    // 三处 mall 图标调用全部传 sizeScale（不再写死 1.0）
-    expect(map.match(/createSvgIcon\([^)]*'mall'[^)]*\)/g)).toHaveLength(3)
-    expect(map.match(/createSvgIcon\([^)]*'mall'\s*,\s*mallSizeScale\(/g)).toHaveLength(3)
+    // v1.13.498：三处打点收进 createShoppingCenterIcon，里面只剩一处 createSvgIcon('mall')
+    // 品牌 logo 图标同样吃这个 scale，⛔ 不能让品牌商场丢掉面积分档
+    expect(map.match(/createSvgIcon\([^)]*'mall'[^)]*\)/g)).toHaveLength(1)
+    expect(map).toContain("createSvgIcon(color, 'mall', scale)")
+    expect(map).toContain('const scale = mallSizeScale(store)')
+    expect(map).toContain('createMallBrandIcon(url, color, scale)')
     expect(map).not.toMatch(/createSvgIcon\([^)]*'mall'\s*,\s*1\.0\)/)
     const i = map.indexOf('const mallSizeScale')
     const body = map.slice(i, map.indexOf('// ===== 购物中心 popup', i))

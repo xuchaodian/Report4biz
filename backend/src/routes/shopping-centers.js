@@ -30,6 +30,9 @@ const FIELD_ALIASES = {
   area_wan: ['area_wan', 'area'],
   floor: ['floor', '所在楼层'],
   rank_info: ['rank_info', '榜单'],
+  // v1.13.497：202612 期新增「购物中心品牌」（万达广场 / 吾悦广场 / 华润万象系…）。
+  // ⚠️ 这是**购物中心自身的品牌**，不是mall_tenants里的商户品牌，⛔ 不要混用。
+  brand: ['brand', '品牌'],
   latitude: ['latitude', '纬度'],
   longitude: ['longitude', '经度'],
 }
@@ -162,6 +165,7 @@ function parseCenterRow(row) {
       trade_area: normText(pickField(row, 'trade_area')),
       address: normText(pickField(row, 'address')),
       rank_info: normText(pickField(row, 'rank_info')),
+      brand: normText(pickField(row, 'brand')),
       comments: toIntOrNull(pickField(row, 'comments')) ?? 0,
       comments_202606: toIntOrNull(pickField(row, 'comments_202606')),
       comments_202512: toIntOrNull(pickField(row, 'comments_202512')),
@@ -177,17 +181,17 @@ function parseCenterRow(row) {
 }
 
 const INSERT_COLUMNS = `user_id, store_code, name, store_category,
-  city, district, trade_area, address, rank_info,
+  city, district, trade_area, address, rank_info, brand,
   comments, comments_202606, comments_202512, comments_202506,
   open_time, area_wan, floor, stars, latitude, longitude,
   status, icon_color, created_at, updated_at`
 
-const INSERT_PLACEHOLDERS = `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now')`
+const INSERT_PLACEHOLDERS = `?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now')`
 
 function insertCenter(db, userId, v, status, iconColor) {
   return db.prepare(`INSERT INTO shopping_centers (${INSERT_COLUMNS}) VALUES (${INSERT_PLACEHOLDERS})`).run(
     userId, v.store_code, v.name, v.store_category,
-    v.city, v.district, v.trade_area, v.address, v.rank_info,
+    v.city, v.district, v.trade_area, v.address, v.rank_info, v.brand,
     v.comments, v.comments_202606, v.comments_202512, v.comments_202506,
     v.open_time, v.area_wan, v.floor, v.stars, v.latitude, v.longitude,
     status, iconColor
@@ -256,8 +260,12 @@ router.get('/', authenticate, (req, res) => {
     //   popup 里的「榜单」同理变成空白。这两列是**渲染依赖**，不是可选装饰。
     // ⚠️ v1.13.489 补 open_time / floor：地图 popup 要在「地址」下方按条件显示这两列，
     //   缺了就是「表格有值、popup 永远不显示」的静默回归（同 481 icon_color/rank_info 的坑）。
+    // ⚠️ v1.13.497：brand 曾刻意不进 light（那时列表/地图都不展示它）。
+    // 🔴 v1.13.498：地图要按 brand 选品牌 logo ⇒ 它已是**渲染依赖列**，必须进 light
+    //   （同 481 icon_color/rank_info 的坑：缺列 ⇒ 1,160 家品牌商场静默回落到通用图标）。
+    //   列表「不显示 brand」由表格列白名单保证，⛔ 不要靠砍接口字段实现。
     const selectCols = light
-      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info, area_wan, comments_202606, comments_202512, open_time, floor'
+      ? 'id, name, store_code, store_category, city, district, trade_area, address, latitude, longitude, stars, comments, icon_color, rank_info, area_wan, comments_202606, comments_202512, open_time, floor, brand'
       : '*'
 
     // v1.13.480：排序白名单。⛔ 绝不把 req.query.sortBy 直接拼进 SQL（注入面）。
@@ -377,7 +385,7 @@ router.post('/', authenticate, (req, res) => {
     const {
       store_code, name, store_category,
       city, district, trade_area, address,
-      rank_info, comments, stars,
+      rank_info, brand, comments, stars,
       comments_202606, comments_202512, comments_202506,
       open_time, area_wan, floor,
       latitude, longitude, status, icon_color
@@ -392,16 +400,16 @@ router.post('/', authenticate, (req, res) => {
       INSERT INTO shopping_centers (
         user_id, store_code, name, store_category,
         city, district, trade_area, address,
-        rank_info, comments, comments_202606, comments_202512, comments_202506,
+        rank_info, brand, comments, comments_202606, comments_202512, comments_202506,
         open_time, area_wan, floor, stars,
         latitude, longitude, status, icon_color,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
     `).run(
       req.user.id,
       store_code || '', name, store_category || '',
       city || '', district || '', trade_area || '', address || '',
-      rank_info || '',
+      rank_info || '', normText(brand),
       comments !== undefined ? parseInt(comments) || 0 : 0,
       // 🔴 v1.13.481：前端「留空 = 无数据」传的是 **null**（el-input-number value-on-clear），
       //   只判 `!== ''` 会让 parseFloat(null) 得到 NaN 再绑给 sql.js。
@@ -439,7 +447,7 @@ router.put('/:id', authenticate, (req, res) => {
     const {
       store_code, name, store_category,
       city, district, trade_area, address,
-      rank_info, comments, stars,
+      rank_info, brand, comments, stars,
       comments_202606, comments_202512, comments_202506,
       open_time, area_wan, floor,
       latitude, longitude, status, icon_color
@@ -457,7 +465,7 @@ router.put('/:id', authenticate, (req, res) => {
       UPDATE shopping_centers SET
         store_code = ?, name = ?, store_category = ?,
         city = ?, district = ?, trade_area = ?, address = ?,
-        rank_info = ?, comments = ?,
+        rank_info = ?, brand = ?, comments = ?,
         comments_202606 = ?, comments_202512 = ?, comments_202506 = ?,
         open_time = ?, area_wan = ?, floor = ?, stars = ?,
         latitude = ?, longitude = ?, status = ?, icon_color = ?,
@@ -472,6 +480,7 @@ router.put('/:id', authenticate, (req, res) => {
       trade_area !== undefined ? (trade_area || '') : (existing.trade_area || ''),
       address ?? existing.address,
       rank_info ?? existing.rank_info,
+      brand !== undefined ? normText(brand) : (existing.brand || ''),
       comments !== undefined ? parseInt(comments) || 0 : existing.comments,
       comments_202606 !== undefined ? (comments_202606 === '' || comments_202606 === null ? null : parseInt(comments_202606)) : existing.comments_202606,
       comments_202512 !== undefined ? (comments_202512 === '' || comments_202512 === null ? null : parseInt(comments_202512)) : existing.comments_202512,
@@ -706,6 +715,97 @@ router.post('/normalize-open-time', authenticate, (req, res) => {
     console.error('修复开业时间错误:', error)
     res.status(500).json({ success: false, message: '修复失败' })
   }
+})
+
+/**
+ * v1.13.497：按 store_code 回填「购物中心品牌」（一次性维护接口，幂等）
+ *
+ * 🔴 为什么要单独接口，而不是再跑一次 import-replace：
+ *   202612 期 19,958 行是清洗后导入的（城市归一 / 剔除 1 条南极坐标），
+ *   新 CSV 只是**多了 brand 列**，整体重导会把归一结果冲掉、还会换掉全部主键。
+ *   这里只做「匹配到的行 UPDATE brand」，其余字段一行不动。
+ * 🔴 store_code（点评商场 ID）是唯一可靠键：商场改名不影响，见 12-11 关联核对报告。
+ *   ⛔ 不要按名称匹配（526 家里 42 家名称不一致、20 家连 LIKE 都查不到）。
+ * ⚠️ 写入必须在**进程内**走 sql.js：磁盘库是 sql.js 定时 export 的镜像，直接改盘会被覆盖。
+ */
+router.post('/backfill-brand', authenticate, upload.single('file'), (req, res) => {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ success: false, message: '仅管理员可回填购物中心品牌' })
+  }
+  if (!req.file) {
+    return res.status(400).json({ message: '请上传文件' })
+  }
+
+  const filePath = req.file.path
+  const cleanup = () => { try { fs.unlinkSync(filePath) } catch (e) { /* 已删除或不存在 */ } }
+
+  let fileContent
+  try {
+    fileContent = readCsvText(filePath)
+  } catch (error) {
+    console.error('读取品牌 CSV 失败:', error)
+    cleanup()
+    return res.status(400).json({ message: '文件读取失败，请确认是 CSV 文本文件' })
+  }
+
+  Papa.parse(fileContent, {
+    header: true,
+    skipEmptyLines: true,
+    complete: (results) => {
+      try {
+        // CSV 的 id ⇔ 库内 store_code。空 brand 不进 map：⛔ 不能把已有品牌清成空。
+        const brands = new Map()
+        for (const row of results.data) {
+          const code = pickField(row, 'store_code')
+          const brand = normText(pickField(row, 'brand'))
+          if (code && brand && !brands.has(code)) brands.set(code, brand)
+        }
+        if (brands.size === 0) {
+          cleanup()
+          return res.status(400).json({ success: false, message: 'CSV 中没有可回填的 brand 值（表头需为 id/brand 或 store_code/品牌）' })
+        }
+
+        const db = getDb()
+        const exists = db.prepare('SELECT 1 FROM shopping_centers WHERE store_code = ? LIMIT 1')
+        const matched = []
+        const missing = []
+        for (const [code, brand] of brands) {
+          if (exists.get(code)) matched.push([brand, code])
+          else missing.push(code)
+        }
+
+        db.beginTx()
+        try {
+          const stmt = db.prepare("UPDATE shopping_centers SET brand = ?, updated_at = datetime('now') WHERE store_code = ?")
+          for (const [brand, code] of matched) stmt.run(brand, code)
+          db.commitTx()
+        } catch (txError) {
+          try { db.rollbackTx() } catch (e) { /* 已回滚 */ }
+          throw txError
+        }
+
+        cleanup()
+        res.json({
+          success: true,
+          message: `品牌回填完成：匹配 ${matched.length} 条，未匹配 ${missing.length} 条`,
+          sourceRows: results.data.length,
+          fileBrands: brands.size,
+          matched: matched.length,
+          missing: missing.length,
+          missingSamples: missing.slice(0, 10),
+        })
+      } catch (error) {
+        console.error('回填购物中心品牌错误:', error)
+        cleanup()
+        res.status(500).json({ success: false, message: '品牌回填失败，已回滚' })
+      }
+    },
+    error: (error) => {
+      console.error('品牌 CSV 解析错误:', error)
+      cleanup()
+      res.status(400).json({ message: 'CSV 解析失败' })
+    },
+  })
 })
 
 // 导入（仅管理员）—— 追加，不清空

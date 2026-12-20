@@ -977,6 +977,7 @@ export async function initDatabase() {
       trade_area TEXT,
       address TEXT,
       rank_info TEXT,
+      brand TEXT,
       comments INTEGER DEFAULT 0,
       comments_202606 INTEGER,
       comments_202512 INTEGER,
@@ -1005,6 +1006,7 @@ export async function initDatabase() {
     ['open_time', 'TEXT'],
     ['area_wan', 'REAL'],
     ['floor', 'TEXT'],
+    ['brand', 'TEXT'],   // v1.13.497：202612 期新增「购物中心品牌」（万达/吾悦/华润万象系…），⛔ 不参与列表展示
   ]) {
     try {
       db.run(`ALTER TABLE shopping_centers ADD COLUMN ${col} ${type}`)

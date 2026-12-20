@@ -216,6 +216,31 @@ export function createBrandImageIcon(url, gray = false, borderColor = null, size
   })
 }
 
+// 购物中心品牌 logo 针形图标（v1.13.498）
+// 与 createSvgIcon('mall') 同为针形，区别是头部放品牌 logo：
+//   - 白底圆角头 + 该行 icon_color 描边（沿用库内颜色，⛔ 不要另起一套品牌色）
+//   - scale 与 mallSizeScale 同一口径（面积 ≥10 万㎡ 放大 / <2 万㎡ 缩小）
+//   - 品牌 logo 源图已裁白边、最大边 256px，object-fit:contain 防宽 wordmark 拉伸
+export function createMallBrandIcon(url, color = '#9370db', scale = 1) {
+  const w = 44
+  const h = 38
+  const tail = 10
+  const html = `<div style="transform:scale(${scale});transform-origin:center bottom;position:relative;width:${w}px;height:${h + tail}px;">
+      <div style="position:absolute;left:0;top:0;width:${w}px;height:${h}px;box-sizing:border-box;background:#fff;border:2px solid ${color};border-radius:11px;box-shadow:0 2px 6px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;overflow:hidden;">
+        <img src="${url}" alt="" style="width:88%;height:88%;object-fit:contain;display:block;" />
+      </div>
+      <div style="position:absolute;left:${w / 2 - 7}px;top:${h - 2}px;width:0;height:0;border-left:7px solid transparent;border-right:7px solid transparent;border-top:${tail}px solid ${color};"></div>
+      <div style="position:absolute;left:${w / 2 - 4}px;top:${h - 2}px;width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:${tail - 3}px solid #fff;"></div>
+    </div>`
+  return L.divIcon({
+    className: 'custom-mall-brand-marker',
+    html,
+    iconSize: [w, h + tail],
+    iconAnchor: [w / 2, h + tail],
+    popupAnchor: [0, -(h + tail)]
+  })
+}
+
 // 闭店状态关键词
 const CLOSED_STATUS_KEYWORDS = ['歇业', '停业', '结业', '闭店', '终止营业', '停止经营', '永久闭店', '正式关停', '撤店', '撤柜', '终止入驻']
 
