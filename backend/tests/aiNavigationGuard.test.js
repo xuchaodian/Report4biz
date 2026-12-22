@@ -63,7 +63,7 @@ describe('B. 工具定义 / 执行 / 描述三处齐全', () => {
   it('工具已注册、且仅此一个新增工具', () => {
     expect(navTool).toBeTruthy()
     expect(tools.filter(t => t.function.name === 'navigate_to_feature').length).toBe(1)
-    expect(tools.length).toBe(21) // 原 20 + 1
+    expect(tools.length).toBe(22) // 原 20 + navigate_to_feature + open_store_smartsteps（v1.13.499）
   })
 
   it('参数用 enum 收口，模型不能传任意路径', () => {

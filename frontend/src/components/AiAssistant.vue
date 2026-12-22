@@ -150,6 +150,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { setAppLocale } from '@/i18n'
 import { getActionDescription } from '@/utils/aiExecutor'
+import { parsePurchaseSmartsteps } from '@/utils/aiLocalIntent'
 import { matchFaq, listFaqs } from '@/utils/faqMatch'
 import { currentUidOr } from '@/utils/currentUser.js'
 
@@ -345,6 +346,22 @@ async function sendMessage(text) {
   if (faq) {
     messages.value.push({ role: 'assistant', content: '', faq })
     bumpFaqHits()
+    return
+  }
+
+  // ★ 购买门店联通人口：本机意图直达（零豆包调用、零 AI 额度、零成本）
+  //   直接 emit open_store_smartsteps → MapView 定位该店并打开「联通人口数据」弹窗；
+  //   ⛔ 不让模型自由选工具（实测模型会调 filter_markers 把其他门店筛掉，且仍不弹窗）。
+  const purchaseKeyword = parsePurchaseSmartsteps(text)
+  if (purchaseKeyword) {
+    const toolCall = { name: 'open_store_smartsteps', args: { store_keyword: purchaseKeyword } }
+    const desc = getActionDescription(toolCall.name, toolCall.args)
+    emit('execute', toolCall)
+    messages.value.push({
+      role: 'assistant',
+      content: '好的，我来帮您操作：',
+      actions: [desc]
+    })
     return
   }
 

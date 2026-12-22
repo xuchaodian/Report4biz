@@ -11,7 +11,7 @@ const filterMarkers = {
   type: 'function',
   function: {
     name: 'filter_markers',
-    description: '筛选我的门店，支持按城市、区县、门店类型、门店分类、品牌等条件过滤',
+    description: '筛选我的门店，支持按城市、区县、门店类型、门店分类、品牌等条件过滤。⚠️ 仅在用户明确要求「筛选/只看/显示某类或某城市门店」时调用；用户要购买或打开某店的联通人口时用 open_store_smartsteps，⛔ 不要用本工具（会把地图筛成只剩该店）。',
     parameters: {
       type: 'object',
       properties: {
@@ -429,6 +429,21 @@ const navigateToFeature = {
   }
 }
 
+const openStoreSmartsteps = {
+  type: 'function',
+  function: {
+    name: 'open_store_smartsteps',
+    description: '定位到指定门店并打开该门店的「联通人口数据」购买对话框（只跳转+打开弹窗，不筛选、不隐藏其他门店、不直接下单、不扣费）。用户说「购买XX店的联通人口」「给XX店买联通人口」「打开XX店的联通人口」时调用；⛔ 不要改用 filter_markers 筛选。',
+    parameters: {
+      type: 'object',
+      required: ['store_keyword'],
+      properties: {
+        store_keyword: { type: 'string', description: '门店名称或关键词，匹配我的门店名称或地址，如"吴泾宝龙广场店"、"北京一号店"' }
+      }
+    }
+  }
+}
+
 // ===== 汇总导出 =====
 
 /**
@@ -460,7 +475,8 @@ export const tools = [
   queryMallTenants,
   compareMallTenants,
   calculatePotential,
-  navigateToFeature
+  navigateToFeature,
+  openStoreSmartsteps
 ]
 
 /**

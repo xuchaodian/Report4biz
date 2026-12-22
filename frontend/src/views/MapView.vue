@@ -4388,7 +4388,7 @@ const openStorePopulationDistribution = async (lat, lng, radius = 2, opts = {}) 
 }
 
 // 门店popup"联通人口"按钮 - 打开联通人口对话框
-const openStoreSmartsteps = (storeId) => {
+const openStoreSmartsteps = (storeId, opts = {}) => {
   // 关闭其他面板
   smartstepsVisible.value = false
   businessCircleExpanded.value = false
@@ -4398,6 +4398,11 @@ const openStoreSmartsteps = (storeId) => {
   if (!store) {
     ElMessage.error('未找到门店信息')
     return
+  }
+
+  // v1.13.499：AI 指令入口带 locate=true ⇒ 地图跳到该店（只移动视图，⛔ 不筛选/不改 visibleIds）
+  if (opts.locate && map && store.latitude && store.longitude) {
+    map.flyTo([store.latitude, store.longitude], 16, { animate: true, duration: 0.8 })
   }
 
   // 设置选中的门店并打开对话框
@@ -10864,7 +10869,8 @@ const handleAiExecute = async (toolCall) => {
       markerStore, competitorStore, brandStoreStore, shoppingCenterStore,
       showCompetitorLayer, showBrandStoreLayer, showShoppingCenterLayer, showBusinessLayer,
       showHeatmap, showCluster,
-      toggleHeatmap, toggleCluster, clearDrawings, setTool
+      toggleHeatmap, toggleCluster, clearDrawings, setTool,
+      openStoreSmartsteps
     })
     
     // 需要用户选择位置
@@ -10893,7 +10899,8 @@ const handleAiExecute = async (toolCall) => {
     }
     
     if (result?.message) {
-      ElMessage.success(result.message)
+      if (result.success === false) ElMessage.warning(result.message)
+      else ElMessage.success(result.message)
     }
     
     // 处理POI搜索结果

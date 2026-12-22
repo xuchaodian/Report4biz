@@ -601,6 +601,36 @@ export async function executeTool(name, args, ctx) {
       return { success: true, message: `已打开「${args.feature}」页面` }
     }
 
+    // ===== 门店联通人口购买弹窗（v1.13.499）=====
+    // 只定位该店并打开「联通人口数据」弹窗；⛔ 不筛选（不碰 visibleIds），
+    // 否则其他门店会被隐藏 —— 用户要的是「跳转到该店 + 弹窗」，不是筛选结果。
+    case 'open_store_smartsteps': {
+      const keyword = String(args.store_keyword || args.store_name || args.keyword || '').trim()
+      if (!keyword) return { success: false, message: '请提供要购买联通人口的门店名称' }
+      const allMarkers = markerStore.markers || []
+      if (!allMarkers.length) return { success: false, message: '暂无门店数据，请先加载门店' }
+      const kw = keyword.toLowerCase()
+      const matched = allMarkers.filter(m =>
+        m.name?.toLowerCase().includes(kw) || m.address?.toLowerCase().includes(kw)
+      )
+      if (!matched.length) return { success: false, message: `未找到名称包含"${keyword}"的门店` }
+      const store = matched[0]
+      if (!store.latitude || !store.longitude) {
+        return { success: false, message: `门店"${store.name}"缺少坐标信息` }
+      }
+      const openDialog = typeof ctx.openStoreSmartsteps === 'function'
+        ? ctx.openStoreSmartsteps
+        : (typeof window !== 'undefined' && typeof window.openStoreSmartsteps === 'function' ? window.openStoreSmartsteps : null)
+      if (!openDialog) {
+        return { success: false, message: '联通人口功能未就绪，请确认已打开地图页面' }
+      }
+      openDialog(store.id, { locate: true })
+      const storeName = matched.length === 1
+        ? `"${store.name}"`
+        : `"${store.name}"等 ${matched.length} 家门店中的第一家`
+      return { success: true, message: `已定位到${storeName}，并打开「联通人口数据」弹窗` }
+    }
+
     default:
       return { success: false, message: `未知工具：${name}` }
   }
@@ -726,6 +756,9 @@ export function getActionDescription(name, args) {
     }
     case 'navigate_to_feature': {
       return `打开功能页：${args.feature || '(未指定)'}`
+    }
+    case 'open_store_smartsteps': {
+      return `打开「${args.store_keyword || args.store_name || '门店'}」的联通人口数据弹窗`
     }
     default:
       return name
