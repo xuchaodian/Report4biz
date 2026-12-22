@@ -150,7 +150,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { setAppLocale } from '@/i18n'
 import { getActionDescription } from '@/utils/aiExecutor'
-import { parsePurchaseSmartsteps } from '@/utils/aiLocalIntent'
+import { parsePurchaseSmartsteps, parseMapControlIntent } from '@/utils/aiLocalIntent'
 import { matchFaq, listFaqs } from '@/utils/faqMatch'
 import { currentUidOr } from '@/utils/currentUser.js'
 
@@ -357,6 +357,21 @@ async function sendMessage(text) {
     const toolCall = { name: 'open_store_smartsteps', args: { store_keyword: purchaseKeyword } }
     const desc = getActionDescription(toolCall.name, toolCall.args)
     emit('execute', toolCall)
+    messages.value.push({
+      role: 'assistant',
+      content: '好的，我来帮您操作：',
+      actions: [desc]
+    })
+    return
+  }
+
+  // ★ 地图操作 P0（v1.13.501）：清除筛选 / 图层开关 / 热力图·聚合·测绘工具
+  //   固定枚举、纯前端本地执行 ⇒ 零豆包调用、零 AI 额度、不写 ai_usage；
+  //   带疑问词（怎么/如何/吗/能否…）的问答句 parseMapControlIntent 会返回 null，仍交 FAQ / AI。
+  const mapIntent = parseMapControlIntent(text)
+  if (mapIntent) {
+    const desc = getActionDescription(mapIntent.name, mapIntent.args)
+    emit('execute', mapIntent)
     messages.value.push({
       role: 'assistant',
       content: '好的，我来帮您操作：',

@@ -88,7 +88,7 @@ describe('A. 本机购买意图解析（零豆包调用）', () => {
     const start = src.indexOf('async function sendMessage')
     const end = src.indexOf("fetch('/api/ai/chat'", start)
     const beforeFetch = src.slice(start, end)
-    expect(src).toContain("import { parsePurchaseSmartsteps } from '@/utils/aiLocalIntent'")
+    expect(src).toMatch(/import \{[^}]*parsePurchaseSmartsteps[^}]*\} from '@\/utils\/aiLocalIntent'/)
     expect(beforeFetch).toMatch(/parsePurchaseSmartsteps\(text\)/)
     expect(beforeFetch).toMatch(/name:\s*'open_store_smartsteps'/)
     expect(beforeFetch).toMatch(/emit\('execute', toolCall\)/)

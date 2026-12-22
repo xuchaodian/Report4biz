@@ -220,12 +220,17 @@ export async function executeTool(name, args, ctx) {
     }
 
     // ===== 激活地图工具 =====
+    // v1.13.501：本机直达会带 args.enable（true/false）——
+    //   原来只支持「开」（未开才 toggle），关不掉热力图/聚合；enable:false 时只在已开状态才 toggle。
     case 'activate_tool': {
       const { tool } = args
+      const enable = args.enable !== false
       if (tool === 'heatmap') {
-        if (!showHeatmap.value) toggleHeatmap()
+        if (enable && !showHeatmap.value) toggleHeatmap()
+        else if (!enable && showHeatmap.value) toggleHeatmap()
       } else if (tool === 'cluster') {
-        if (!showCluster.value) toggleCluster()
+        if (enable && !showCluster.value) toggleCluster()
+        else if (!enable && showCluster.value) toggleCluster()
       } else if (tool === 'clear') {
         clearDrawings()
       } else if (tool === 'fit') {
@@ -233,7 +238,14 @@ export async function executeTool(name, args, ctx) {
       } else {
         setTool(tool)
       }
-      return { success: true, message: `已激活工具：${tool}` }
+      const toolLabel = {
+        heatmap: '热力图', cluster: '聚合显示', measure: '测量距离',
+        area: '测量面积', circle: '绘制圆形', clear: '清除绘制', fit: '定位全部数据'
+      }[tool] || tool
+      return {
+        success: true,
+        message: args.enable === false ? `已关闭${toolLabel}` : `已激活工具：${tool}`
+      }
     }
 
     // ===== POI搜索 =====
@@ -697,7 +709,8 @@ export function getActionDescription(name, args) {
         clear: '清除绘制',
         fit: '定位全部数据'
       }
-      return `激活工具：${toolNames[args.tool] || args.tool}`
+      const toolLabel = toolNames[args.tool] || args.tool
+      return args.enable === false ? `关闭${toolLabel}` : `激活工具：${toolLabel}`
     }
     case 'query_stats':
       return `统计查询：按${args.group_by || '城市'}分组`
