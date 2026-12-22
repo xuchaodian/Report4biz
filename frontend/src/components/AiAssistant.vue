@@ -150,7 +150,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { setAppLocale } from '@/i18n'
 import { getActionDescription } from '@/utils/aiExecutor'
-import { parsePurchaseSmartsteps, parseMapControlIntent } from '@/utils/aiLocalIntent'
+import { parsePurchaseSmartsteps, parseMapControlIntent, parseFilterStoresIntent } from '@/utils/aiLocalIntent'
 import { matchFaq, listFaqs } from '@/utils/faqMatch'
 import { currentUidOr } from '@/utils/currentUser.js'
 
@@ -372,6 +372,21 @@ async function sendMessage(text) {
   if (mapIntent) {
     const desc = getActionDescription(mapIntent.name, mapIntent.args)
     emit('execute', mapIntent)
+    messages.value.push({
+      role: 'assistant',
+      content: '好的，我来帮您操作：',
+      actions: [desc]
+    })
+    return
+  }
+
+  // ★ 筛选门店 P1（v1.13.502）：我的门店 / 竞品 / 品牌门店 / 购物中心 条件筛选
+  //   解析 city / district / store_type / store_category / keyword / min_stars ⇒
+  //   纯本地过滤（不查库、不扣配额、不耗高德、不调豆包）；疑问/统计/并列多条件返回 null，仍走 FAQ / AI。
+  const filterIntent = parseFilterStoresIntent(text)
+  if (filterIntent) {
+    const desc = getActionDescription(filterIntent.name, filterIntent.args)
+    emit('execute', filterIntent)
     messages.value.push({
       role: 'assistant',
       content: '好的，我来帮您操作：',

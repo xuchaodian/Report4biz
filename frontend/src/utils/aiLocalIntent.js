@@ -1,5 +1,5 @@
 /**
- * AI 助手本机动作意图解析（v1.13.499 购买；v1.13.500 购买放宽；v1.13.501 地图操作 P0）
+ * AI 助手本机动作意图解析（v1.13.499 购买；v1.13.500 购买放宽；v1.13.501 地图操作 P0；v1.13.502 筛选门店 P1）
  * ----------------------------------------------------------------------------
  * 高频动作在前端直接解析成工具调用（emit('execute', toolCall)）：
  *   · 不发 POST /api/ai/chat ⇒ **零豆包调用、零 AI 额度、零成本**
@@ -11,6 +11,10 @@
  *        - 清除筛选 / 显示全部门店        → clear_filters
  *        - 图层显示/隐藏（我的/竞品/品牌/购物中心）→ toggle_layer
  *        - 热力图 / 聚合 开/关、测距/测面积/画圆/清除绘制 → activate_tool
+ *   ③ parseFilterStoresIntent  v1.13.502 筛选门店 P1：
+ *        - 「帮我显示大米先生的门店」「只看上海的门店」「显示北京的已开业门店」等
+ *          → filter_markers / filter_competitors / filter_brand_stores / filter_shopping_centers
+ *          （只做本地条件筛选，不查库、不扣配额、不耗高德）
  *
  * 🔴 判据原则（与 faqMatch.js 一致）：宁可漏拦，不可误伤
  *   - 地图控制类**带疑问词**（怎么/如何/怎样/在哪/为什么/吗/是否/能不能/可不可以）⇒ 一律返回 null，
@@ -128,4 +132,222 @@ export function parseMapControlIntent(text) {
   }
 
   return null
+}
+
+// ===== v1.13.502 筛选门店本机直达（P1：我的门店 / 竞品 / 品牌门店 / 购物中心） =====
+
+/** 问法 / 统计 / 对比词 ⇒ 不执行筛选，交 FAQ / AI */
+const FILTER_ASK_RE = /怎么|如何|怎样|在哪|哪里|为什么|为啥|吗|好不好|行不行|行吗|是否|多少|几(?:家|个|条|成)|哪些|哪个|什么|有没有|对比|比较|\bvs\b/i
+
+/** 其它动作 / 功能名 ⇒ 不抢（交 AI 或对应批次） */
+const FILTER_OTHER_RE = /购买|买|开通|联通人口|人口|体检|分析|评估|排名|导出|导入|新增|添加|创建|删除|移除|修改|编辑|保存|复制|打开|跳转|定位|导航|前往|进入|热力图|聚合|测距|测量|面积|画圆|绘制|清除|清空|取消筛选|重置|图层|清洗|登录|注册|密码|设置|销售预测|智能选址|城市洞察|商圈洞察|品牌管理|基础数据|数据同步|候选点位|数量|总数|统计|分布|同比|环比|优惠|折扣|促销/
+
+/** 请求前缀（可叠加，如「能不能帮我」/「麻烦你」） */
+const FILTER_PREFIX_RE = /^(?:可不可以帮我|能不能帮我|能否帮我|可以帮我|麻烦你|请帮我|帮我|帮忙|给我|替我|可不可以|能不能|能否|可以|我想|我要|我需要|需要|想要|麻烦|请|我)\s*/
+
+/** 筛选动词 */
+const FILTER_VERB_RE = /^(?:只想看|只想显示|只看|仅看|只显示|仅显示|只筛选|只查|只留下|只保留|只要|筛选出|筛选一下|筛选|过滤出|过滤|显示一下|显示|展示一下|展示|查看一下|查看|看看|看一下|查询一下|查询|找一下|找出|列出|搜索一下|搜索|看)\s*/
+
+/** 门店类型（与 tools.js store_type 枚举措辞一致；真实库值为 已开业 / 重点候选 / 一般候选） */
+const STORE_TYPE_PATTERNS = [
+  ['已开业', /已开业|已营业|开业中|营业中|在营业|正在营业/],
+  ['重点候选', /重点候选/],
+  ['一般候选', /一般候选/]
+]
+
+/** 门店分类（与 tools.js store_category 描述一致） */
+const CATEGORY_WORDS = ['社区店', '临街店', '商场店', '写字楼店', '交通枢纽店', '校园店', '景区店', '专业市场店', '履约店']
+
+/** 常见城市（无「市」后缀；仅用于把「上海」「北京」等从短语里识别出来） */
+const CITY_NAMES = [
+  '北京', '上海', '天津', '重庆', '广州', '深圳', '成都', '杭州', '武汉', '南京', '西安', '苏州', '郑州', '长沙',
+  '青岛', '宁波', '合肥', '佛山', '东莞', '沈阳', '大连', '厦门', '福州', '济南', '昆明', '哈尔滨', '长春',
+  '石家庄', '太原', '南昌', '贵阳', '南宁', '海口', '兰州', '银川', '西宁', '乌鲁木齐', '呼和浩特', '拉萨',
+  '无锡', '常州', '徐州', '南通', '扬州', '镇江', '泰州', '盐城', '淮安', '连云港', '宿迁', '温州', '嘉兴',
+  '绍兴', '金华', '台州', '湖州', '丽水', '衢州', '舟山', '泉州', '漳州', '莆田', '宁德', '龙岩', '三明',
+  '南平', '珠海', '中山', '惠州', '江门', '肇庆', '汕头', '湛江', '茂名', '揭阳', '梅州', '清远', '韶关',
+  '潮州', '阳江', '云浮', '河源', '汕尾', '烟台', '潍坊', '临沂', '济宁', '淄博', '威海', '泰安', '德州',
+  '聊城', '菏泽', '枣庄', '日照', '东营', '滨州', '莱芜', '唐山', '保定', '廊坊', '沧州', '邯郸', '邢台',
+  '秦皇岛', '张家口', '承德', '衡水', '洛阳', '开封', '新乡', '安阳', '南阳', '许昌', '平顶山', '周口',
+  '商丘', '信阳', '焦作', '驻马店', '漯河', '濮阳', '三门峡', '鹤壁', '襄阳', '宜昌', '荆州', '黄冈',
+  '孝感', '十堰', '荆门', '黄石', '咸宁', '随州', '恩施', '株洲', '湘潭', '衡阳', '岳阳', '常德', '郴州',
+  '邵阳', '益阳', '永州', '怀化', '娄底', '张家界', '赣州', '九江', '上饶', '宜春', '吉安', '抚州', '景德镇',
+  '萍乡', '新余', '鹰潭', '芜湖', '蚌埠', '安庆', '阜阳', '滁州', '马鞍山', '淮南', '淮北', '铜陵', '黄山',
+  '六安', '宿州', '亳州', '池州', '宣城', '绵阳', '德阳', '南充', '宜宾', '泸州', '乐山', '达州', '自贡',
+  '内江', '遂宁', '攀枝花', '广元', '眉山', '广安', '资阳', '雅安', '西昌', '遵义', '六盘水', '安顺',
+  '毕节', '铜仁', '凯里', '大理', '丽江', '曲靖', '玉溪', '昭通', '普洱', '保山', '临沧', '文山', '景洪',
+  '桂林', '柳州', '北海', '玉林', '钦州', '梧州', '贵港', '百色', '河池', '来宾', '崇左', '贺州', '防城港',
+  '三亚', '儋州', '琼海', '文昌', '万宁', '东方', '宝鸡', '咸阳', '渭南', '延安', '汉中', '榆林', '安康',
+  '商洛', '铜川', '天水', '酒泉', '嘉峪关', '张掖', '武威', '庆阳', '平凉', '定西', '陇南', '嘉峪关',
+  '包头', '鄂尔多斯', '赤峰', '通辽', '呼伦贝尔', '乌兰察布', '巴彦淖尔', '乌海', '锡林浩特', '吉林',
+  '鞍山', '抚顺', '本溪', '丹东', '锦州', '营口', '阜新', '辽阳', '盘锦', '铁岭', '朝阳', '葫芦岛',
+  '大庆', '齐齐哈尔', '牡丹江', '佳木斯', '鸡西', '双鸭山', '伊春', '七台河', '鹤岗', '黑河', '绥化',
+  '义乌', '昆山', '张家港', '常熟', '太仓', '江阴', '宜兴', '晋江', '石狮', '慈溪', '余姚', '乐清',
+  '瑞安', '诸暨', '东阳', '海宁', '桐乡', '平湖', '温岭', '临海', '龙泉'
+].sort((a, b) => b.length - a.length)
+
+const DISTRICT_RE = /([\u4e00-\u9fa5]{2,4}?(?:区|县|旗))(?!域)/
+const STAR_RE = /(?:至少|最少|不低于|超过|高于)?\s*([1-5一二三四五])\s*星(?:级)?(?:以上|及以上|或以上)?/
+const CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5 }
+const TRAIL_NOISE_RE = /(?:的|里|内|中|所有|全部|都|门店列表|门店|店铺|店|列表|记录|数据|一下|谢谢|多谢|感谢|吧|呀|啊|哦|啦|呗|哈)$/
+const REST_SPLIT_NOISE_RE = /^[的里内中\s]+/
+const KEYWORD_RE = /^[\u4e00-\u9fa5A-Za-z0-9·\-_]+$/
+
+function stripPrefixAndVerb(text) {
+  let s = text.trim()
+  let prev
+  do {
+    prev = s
+    s = s.replace(FILTER_PREFIX_RE, '').trim()
+  } while (s !== prev)
+  do {
+    prev = s
+    s = s.replace(FILTER_VERB_RE, '').trim()
+  } while (s !== prev)
+  return s
+}
+
+/** 城市词后面紧跟的边界是否合理（避免「成都你六姐」里的「成都」、「中山路店」里的「中山」被当城市） */
+function cityBoundaryOk(after) {
+  if (!after) return true
+  if (/^[\s的,，、]/.test(after)) return true
+  if (/^市/.test(after)) return true
+  if (/^(?:已开业|已营业|营业中|在营业|正在营业|重点候选|一般候选)/.test(after)) return true
+  if (CATEGORY_WORDS.some(c => after.startsWith(c))) return true
+  if (/^[\u4e00-\u9fa5]{2,4}?(?:区|县|旗)/.test(after)) return true
+  if (/^(?:门店|店铺|店|列表|记录)/.test(after)) return true
+  if (/^[1-5一二三四五]星/.test(after)) return true
+  return false
+}
+
+function extractCity(s) {
+  // ① 带「市」的城市
+  const m = s.match(/([\u4e00-\u9fa5]{2,4}?)市/)
+  if (m) {
+    const name = m[1]
+    if (!/(?:超市|市场|都市|城市|门市|上市)$/.test(name) && !/[超都门城上]/.test(name.slice(-1))) {
+      return { city: name, rest: s.replace(m[0], ' ') }
+    }
+  }
+  // ② 内置常见城市名
+  for (const c of CITY_NAMES) {
+    let idx = s.indexOf(c)
+    if (idx < 0) continue
+    // 前缀必须位于开头或分隔之后（避免「新上海」等）
+    if (idx > 0 && /[\u4e00-\u9fa5]/.test(s[idx - 1])) continue
+    const after = s.slice(idx + c.length)
+    if (!cityBoundaryOk(after)) continue
+    // 后面紧跟「市」一并吃掉
+    const tail = after.startsWith('市') ? c + '市' : c
+    return { city: c, rest: s.replace(tail, ' ') }
+  }
+  return null
+}
+
+/**
+ * 解析「筛选门店」类本机指令（我的门店 / 竞品 / 品牌门店 / 购物中心）。
+ * 只解析固定维度：城市、区县、门店类型、门店分类、品牌/名称关键词、购物中心星级、图层对象。
+ * @param {string} text 用户原始输入
+ * @returns {{name: string, args: object}|null}
+ */
+export function parseFilterStoresIntent(text) {
+  const raw = String(text || '').trim()
+  if (!raw || raw.length > 60) return null
+  if (FILTER_ASK_RE.test(raw)) return null
+  if (FILTER_OTHER_RE.test(raw)) return null
+
+  let s0 = raw.replace(/[。.!！?？]+$/g, '').trim()
+  let s = stripPrefixAndVerb(s0)
+  if (!s) return null
+
+  // 目标图层（识别后从串中移除关键词）
+  let target = 'filter_markers'
+  let layerHit = false
+  if (/竞品|竞争对手|对手/.test(s)) {
+    target = 'filter_competitors'; layerHit = true
+    s = s.replace(/竞品门店|竞争对手门店|竞品|竞争对手|对手/g, ' ')
+  } else if (/品牌门店|品牌店/.test(s)) {
+    target = 'filter_brand_stores'; layerHit = true
+    s = s.replace(/品牌门店|品牌店/g, ' ')
+  } else if (/购物中心|商场(?!店)|mall/i.test(s)) {
+    target = 'filter_shopping_centers'; layerHit = true
+    s = s.replace(/购物中心|商场|mall/gi, ' ')
+  }
+  s = s.trim()
+  if (!s) {
+    // 只剩图层词（如「只看竞品」「筛选品牌门店」）→ 显示该图层全部
+    return layerHit ? { name: target, args: {} } : null
+  }
+
+  const args = {}
+
+  // ① 购物中心星级
+  if (target === 'filter_shopping_centers') {
+    const m = s.match(STAR_RE)
+    if (m) {
+      const n = CN_NUM[m[1]] || Number(m[1])
+      if (n >= 1 && n <= 5) args.min_stars = n
+      s = s.replace(m[0], ' ')
+    }
+  }
+
+  // ② 门店类型（仅我的门店）
+  if (target === 'filter_markers') {
+    for (const [val, re] of STORE_TYPE_PATTERNS) {
+      if (re.test(s)) {
+        args.store_type = val
+        s = s.replace(re, ' ')
+        break
+      }
+    }
+    // 只说了「候选」没说重点/一般 ⇒ 含糊，交 AI
+    if (!args.store_type && /候选/.test(s)) return null
+  }
+
+  // ③ 门店分类（仅我的门店；「商场店」是分类不是购物中心图层）
+  if (target === 'filter_markers') {
+    for (const c of CATEGORY_WORDS) {
+      if (s.includes(c)) {
+        args.store_category = c
+        s = s.replace(c, ' ')
+        break
+      }
+    }
+  }
+
+  // ④ 城市
+  const cityHit = extractCity(s)
+  if (cityHit) {
+    args.city = cityHit.city
+    s = cityHit.rest
+  }
+
+  // ⑤ 区县
+  const dm = s.match(DISTRICT_RE)
+  if (dm) {
+    args.district = dm[1]
+    s = s.replace(dm[1], ' ')
+  }
+
+  // ⑥ 剩余部分 = 品牌/名称关键词（并列多条件、脏字符一律放弃交 AI）
+  let rest = s.replace(/[\s,，、。.!！?？]+/g, '')
+  let prev
+  do {
+    prev = rest
+    rest = rest.replace(TRAIL_NOISE_RE, '')
+  } while (rest !== prev)
+  rest = rest.replace(REST_SPLIT_NOISE_RE, '').trim()
+  if (rest === '我' || rest === '我们') rest = ''
+  if (rest) {
+    // 「上海和北京」「大米先生和星巴克」这类并列条件无法用单值参数表达 ⇒ 交 AI；
+    // 「浦江绿地乐和城」这种含「和」的单个店名（拆分后有一侧不足 2 字）照常当关键词
+    const parts = rest.split(/[和与及、]/).filter(Boolean)
+    if (parts.length >= 2 && parts.every(p => p.length >= 2)) return null
+    if (rest.length < 2 || rest.length > 20 || !KEYWORD_RE.test(rest)) return null
+    args.keyword = rest
+  }
+
+  // 只有图层无可执行条件（我的门店无任何条件）⇒ 交 AI
+  if (target === 'filter_markers' && !Object.keys(args).length) return null
+  return { name: target, args }
 }

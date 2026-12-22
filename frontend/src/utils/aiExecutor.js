@@ -113,6 +113,7 @@ export async function executeTool(name, args, ctx) {
   switch (name) {
 
     // ===== 我的门店 =====
+    // v1.13.502：keyword 同时匹配品牌（本机「帮我显示大米先生的门店」按品牌/名称都能命中）
     case 'filter_markers': {
       const filtered = markerStore.markers.filter(m => {
         if (args.city && !m.city?.includes(args.city)) return false
@@ -122,7 +123,11 @@ export async function executeTool(name, args, ctx) {
         if (args.brand && !m.brand?.includes(args.brand)) return false
         if (args.keyword) {
           const kw = args.keyword.toLowerCase()
-          if (!m.name?.toLowerCase().includes(kw) && !m.address?.toLowerCase().includes(kw)) return false
+          if (
+            !m.name?.toLowerCase().includes(kw) &&
+            !m.address?.toLowerCase().includes(kw) &&
+            !m.brand?.toLowerCase().includes(kw)
+          ) return false
         }
         return true
       })
@@ -139,7 +144,11 @@ export async function executeTool(name, args, ctx) {
         if (args.brand && !m.brand?.includes(args.brand)) return false
         if (args.keyword) {
           const kw = args.keyword.toLowerCase()
-          if (!m.name?.toLowerCase().includes(kw) && !m.address?.toLowerCase().includes(kw)) return false
+          if (
+            !m.name?.toLowerCase().includes(kw) &&
+            !m.address?.toLowerCase().includes(kw) &&
+            !m.brand?.toLowerCase().includes(kw)
+          ) return false
         }
         return true
       })
@@ -155,7 +164,11 @@ export async function executeTool(name, args, ctx) {
         if (args.brand && !m.brand?.includes(args.brand)) return false
         if (args.keyword) {
           const kw = args.keyword.toLowerCase()
-          if (!m.name?.toLowerCase().includes(kw) && !m.address?.toLowerCase().includes(kw)) return false
+          if (
+            !m.name?.toLowerCase().includes(kw) &&
+            !m.address?.toLowerCase().includes(kw) &&
+            !m.brand?.toLowerCase().includes(kw)
+          ) return false
         }
         return true
       })

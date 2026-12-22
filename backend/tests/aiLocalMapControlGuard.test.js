@@ -97,7 +97,7 @@ describe('D. 纯函数：负例不误伤（仍走 FAQ / AI）', () => {
 describe('E. AiAssistant：在 /api/ai/chat 之前本机拦截并 emit 执行', () => {
   it('parseMapControlIntent 位于 fetch 之前，命中后 emit + return', () => {
     const src = read('frontend/src/components/AiAssistant.vue')
-    expect(src).toContain("import { parsePurchaseSmartsteps, parseMapControlIntent } from '@/utils/aiLocalIntent'")
+    expect(src).toMatch(/import \{[^}]*parseMapControlIntent[^}]*\} from '@\/utils\/aiLocalIntent'/)
     const start = src.indexOf('async function sendMessage')
     const end = src.indexOf("fetch('/api/ai/chat'", start)
     const beforeFetch = src.slice(start, end)
