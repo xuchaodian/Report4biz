@@ -150,7 +150,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { setAppLocale } from '@/i18n'
 import { getActionDescription } from '@/utils/aiExecutor'
-import { parsePurchaseSmartsteps, parseMapControlIntent, parseFilterStoresIntent } from '@/utils/aiLocalIntent'
+import { parsePurchaseSmartsteps, parseMapControlIntent, parseFilterStoresIntent, parseLocateCityIntent } from '@/utils/aiLocalIntent'
 import { matchFaq, listFaqs } from '@/utils/faqMatch'
 import { currentUidOr } from '@/utils/currentUser.js'
 
@@ -372,6 +372,21 @@ async function sendMessage(text) {
   if (mapIntent) {
     const desc = getActionDescription(mapIntent.name, mapIntent.args)
     emit('execute', mapIntent)
+    messages.value.push({
+      role: 'assistant',
+      content: '好的，我来帮您操作：',
+      actions: [desc]
+    })
+    return
+  }
+
+  // ★ 定位城市 P1（v1.13.503）：「定位到上海 / 跳转到北京 / 上海地图」等
+  //   内置主要城市中心坐标 ⇒ 纯本机 map.setView（零豆包、零 AI 额度、不调 OSM）；
+  //   放在「筛选门店」之前：否则「去上海」「上海地图」会被筛选解析器当成关键词误筛。
+  const locateIntent = parseLocateCityIntent(text)
+  if (locateIntent) {
+    const desc = getActionDescription(locateIntent.name, locateIntent.args)
+    emit('execute', locateIntent)
     messages.value.push({
       role: 'assistant',
       content: '好的，我来帮您操作：',

@@ -1,4 +1,5 @@
 import { authHeaders } from './authHeaders.js'
+import { lookupCityCenter } from './cityCenters.js'
 
 /**
  * v1.13.443：AI「打开功能页」白名单。
@@ -191,12 +192,24 @@ export async function executeTool(name, args, ctx) {
     }
 
     // ===== 定位城市 =====
+    // v1.13.503：主要城市走内置中心坐标（纯本机 setView，不发任何网络请求）；
+    //            表外地点（区县/地址）仍回退 nominatim 地理编码。
     case 'locate_city': {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(args.location)}&format=json&limit=1`,
-        { headers: { 'Accept-Language': 'zh-CN' } }
-      )
-      const data = await res.json()
+      const center = lookupCityCenter(args.location)
+      if (center) {
+        map.setView(center, 11)
+        return { success: true, message: `已定位到 ${args.location}` }
+      }
+      let data
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(args.location)}&format=json&limit=1`,
+          { headers: { 'Accept-Language': 'zh-CN' } }
+        )
+        data = await res.json()
+      } catch (e) {
+        return { success: false, message: `定位失败：无法解析"${args.location}"` }
+      }
       if (data && data[0]) {
         const { lat, lon, boundingbox } = data[0]
         if (boundingbox) {

@@ -1,5 +1,5 @@
 /**
- * AI 助手本机动作意图解析（v1.13.499 购买；v1.13.500 购买放宽；v1.13.501 地图操作 P0；v1.13.502 筛选门店 P1）
+ * AI 助手本机动作意图解析（v1.13.499 购买；v1.13.500 购买放宽；v1.13.501 地图操作 P0；v1.13.502 筛选门店 P1；v1.13.503 定位城市 P1）
  * ----------------------------------------------------------------------------
  * 高频动作在前端直接解析成工具调用（emit('execute', toolCall)）：
  *   · 不发 POST /api/ai/chat ⇒ **零豆包调用、零 AI 额度、零成本**
@@ -15,6 +15,9 @@
  *        - 「帮我显示大米先生的门店」「只看上海的门店」「显示北京的已开业门店」等
  *          → filter_markers / filter_competitors / filter_brand_stores / filter_shopping_centers
  *          （只做本地条件筛选，不查库、不扣配额、不耗高德）
+ *   ④ parseLocateCityIntent    v1.13.503 定位城市 P1：
+ *        - 「定位到上海」「跳转到北京」「去上海」「上海地图」→ locate_city
+ *          （主要城市走内置中心坐标，纯本机 map.setView，不发任何网络请求）
  *
  * 🔴 判据原则（与 faqMatch.js 一致）：宁可漏拦，不可误伤
  *   - 地图控制类**带疑问词**（怎么/如何/怎样/在哪/为什么/吗/是否/能不能/可不可以）⇒ 一律返回 null，
@@ -350,4 +353,93 @@ export function parseFilterStoresIntent(text) {
   // 只有图层无可执行条件（我的门店无任何条件）⇒ 交 AI
   if (target === 'filter_markers' && !Object.keys(args).length) return null
   return { name: target, args }
+}
+
+// ===== v1.13.503 定位城市本机直达（P1：定位到上海 / 跳转到北京 / 上海地图） =====
+
+/** 定位类带疑问 / 条件 / 失败词 ⇒ 不执行（交 FAQ / AI） */
+const LOCATE_ASK_RE = /怎么|如何|怎样|在哪|哪里|哪儿|为什么|为啥|吗|是否|能不能|能否|可不可以|可以吗|多少|几(?:家|个|条)|哪些|哪个|什么|对比|比较|失败|报错|错误|不了|不到|无法|不能|有没有|我的位置|当前位置|我所在|所在位置/
+
+/** 提到这些词 ⇒ 不是「定位城市」指令（交给各工具批次 / AI，宁可漏拦不误伤） */
+const LOCATE_OTHER_RE = /门店|店铺|店|竞品|对手|购物中心|商场|品牌|图层|筛选|过滤|购买|买|开通|联通|人口|体检|预测|选址|洞察|候选|基础数据|数据同步|报表|导出|导入|新增|添加|删除|修改|编辑|保存|热力图|聚合|绘制|测量|面积|距离|画圆|清除|清空|取消|重置|登录|注册|密码|设置|统计|分布|排名|评估|分析|优惠|折扣|天气|出差|旅游|美食|餐厅|酒店|咖啡/
+
+/** 请求前缀（可叠加，如「请帮我」「麻烦你」） */
+const LOCATE_PREFIX_RE = /^(?:可不可以帮我|能不能帮我|能否帮我|可以帮我|请帮我|麻烦你|帮我|给我|替我|为我|帮忙|可不可以|能不能|能否|可以|我想|我要|我需要|想要|麻烦|请|想|要|我)\s*/
+
+/** 「把地图 / 将视图」等主语前缀 */
+const LOCATE_MAP_PREFIX_RE = /^(?:把|将|让)?(?:地图视图|地图|视图|画面)\s*/
+
+/** 定位动词（到/至 可跟在动词后，也可省略） */
+const LOCATE_VERB_RE = /^(?:定位|跳转|跳到|跳至|跳去|移动|移到|移至|切换|切到|切至|转到|转至|转向|前往|去往|去|到|聚焦|对准|居中|导航)\s*/
+
+/** 显示类动词：必须带「地图/视图」兜底词，避免和「显示上海的门店」抢 */
+const LOCATE_DISPLAY_VERB_RE = /^(?:显示|展示|查看|看看|看一下|看|打开)\s*/
+
+/** 地点尾部可省略的「的地图 / 视图 / 区域」等 */
+const LOCATE_TAIL_NOISE_RE = /(?:的)?(?:地图|视图|画面|区域|城市|市区|范围)$/
+
+/** 地点是否为城市（可带区县/地址），且不越界（「上海出差」「上海天气」不算） */
+function isLocatePlace(place) {
+  const t = place.replace(/\s+/g, '')
+  if (!t || t.length < 2 || t.length > 20) return false
+  if (!/^[\u4e00-\u9fa5A-Za-z0-9·\-_]+$/.test(t)) return false
+  const hit = extractCity(t)
+  if (!hit) return false
+  const rest = hit.rest.replace(/\s+/g, '')
+  if (!rest) return true
+  // 剩余部分只允许以区县/旗开头（城市+区县/街道）
+  return /^(?:的)?[\u4e00-\u9fa5]{2,4}?(?:区|县|旗)/.test(rest)
+}
+
+/**
+ * 解析「定位城市」类本机指令（跳转地图视野，不调豆包）。
+ * 只接受城市（可带区县）与「地图/视图」兜底词的显示类说法；疑问/统计/其它动作一律 null。
+ * @param {string} text 用户原始输入
+ * @returns {{name: string, args: object}|null}
+ */
+export function parseLocateCityIntent(text) {
+  const raw = String(text || '').trim()
+  if (!raw || raw.length > 40) return null
+  if (LOCATE_ASK_RE.test(raw)) return null
+  if (LOCATE_OTHER_RE.test(raw)) return null
+
+  let s = raw.replace(/[。.!！?？]+$/g, '').trim()
+  if (!s) return null
+
+  let prev
+  do {
+    prev = s
+    s = s.replace(LOCATE_PREFIX_RE, '').trim()
+  } while (s !== prev)
+  s = s.replace(LOCATE_MAP_PREFIX_RE, '').trim()
+  if (!s) return null
+
+  // ① 定位/跳转/移动/切换/前往/去/到 + (到|至|去|往)? + 地点
+  let m = s.match(LOCATE_VERB_RE)
+  if (m) {
+    let rest = s.slice(m[0].length).trim()
+    rest = rest.replace(/^(?:到|至|去|往)\s*/, '').replace(/^一下\s*/, '').trim()
+    let place = rest.replace(LOCATE_TAIL_NOISE_RE, '').trim().replace(/[啊呀吧呢嘛呗]+$/g, '').trim()
+    if (isLocatePlace(place)) return { name: 'locate_city', args: { location: place } }
+    return null
+  }
+
+  // ② 显示/查看/打开 + 地点 + 地图/视图（必须有兜底词）
+  m = s.match(LOCATE_DISPLAY_VERB_RE)
+  if (m) {
+    const rest = s.slice(m[0].length).replace(/^一下\s*/, '').trim()
+    const place = rest.replace(/(?:的)?(?:地图|视图|画面)$/, '').trim()
+    if (place && place !== rest && isLocatePlace(place)) {
+      return { name: 'locate_city', args: { location: place } }
+    }
+    return null
+  }
+
+  // ③ 无动词，仅「地点 + 地图/视图」（如「上海地图」）
+  if (/(?:的)?(?:地图|视图)$/.test(s)) {
+    const place = s.replace(/(?:的)?(?:地图|视图)$/, '').trim()
+    if (isLocatePlace(place)) return { name: 'locate_city', args: { location: place } }
+  }
+
+  return null
 }
