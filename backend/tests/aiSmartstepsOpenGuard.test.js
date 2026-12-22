@@ -12,6 +12,11 @@
  *      ⛔ 不调用 setVisibleIds / 筛选（其他门店不能被隐藏）。
  *   C. MapView.openStoreSmartsteps 支持 opts.locate ⇒ map.flyTo；handleAiExecute 把函数传进 ctx。
  *   D. 工具定义 + systemPrompt 明确购买走 open_store_smartsteps、filter_markers 仅用于筛选。
+ *
+ * v1.13.500（2026-12-22）放宽问法：
+ *   「我怎么购买XX店的联通人口」「如何购买XX店的联通人口」「帮我购买…」「给我买…」「购买一下…」
+ *   等请求/方式问法也走本机直达（零豆包）；但问价/问次数/条件询问/故障类
+ *   （多少钱/几次/吗/可以吗/是否/失败/报错…）仍返回 null 交给 FAQ / AI；「一下」不得混入门店关键词。
  */
 import { describe, it, expect, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -40,11 +45,37 @@ describe('A. 本机购买意图解析（零豆包调用）', () => {
     expect(parsePurchaseSmartsteps('我想买吴泾宝龙广场店的联通人口！')).toBe('吴泾宝龙广场店')
   })
 
-  it('负例：疑问/指路/其它动作绝不被误拦（交给 FAQ / AI）', () => {
-    expect(parsePurchaseSmartsteps('怎么购买吴泾宝龙广场店的联通人口')).toBeNull()
-    expect(parsePurchaseSmartsteps('如何购买XX店的联通人口？')).toBeNull()
-    expect(parsePurchaseSmartsteps('吴泾宝龙广场店的联通人口在哪买')).toBeNull()
+  it('正例(v1.13.500)：怎么/如何/帮我/给我/替我/能不能帮我/购买一下 也本机直达，且关键词不带「一下」', () => {
+    expect(parsePurchaseSmartsteps('我怎么购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('我怎么购买吴泾宝龙广场店的联通人口？')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('我该怎么购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('怎么购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('如何购买吴泾宝龙广场店的联通人口？')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('怎样购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('在哪购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('给我买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('替我购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('请帮我购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('能不能帮我购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('可以帮我购买吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('购买一下吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('帮我买一下吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('帮我开通吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+    expect(parsePurchaseSmartsteps('如何开通吴泾宝龙广场店的联通人口')).toBe('吴泾宝龙广场店')
+  })
+
+  it('负例：问价/问次数/条件询问/故障类/其它动作绝不被误拦（交给 FAQ / AI）', () => {
     expect(parsePurchaseSmartsteps('我想购买吴泾宝龙广场店的联通人口多少钱')).toBeNull()
+    expect(parsePurchaseSmartsteps('我想购买吴泾宝龙广场店的联通人口多少钱？')).toBeNull()
+    expect(parsePurchaseSmartsteps('可以帮我购买吴泾宝龙广场店的联通人口吗')).toBeNull()
+    expect(parsePurchaseSmartsteps('能不能帮我购买吴泾宝龙广场店的联通人口吗')).toBeNull()
+    expect(parsePurchaseSmartsteps('可不可以帮我购买吴泾宝龙广场店的联通人口')).toBeNull()
+    expect(parsePurchaseSmartsteps('是否帮我购买吴泾宝龙广场店的联通人口')).toBeNull()
+    expect(parsePurchaseSmartsteps('购买吴泾宝龙广场店的联通人口失败')).toBeNull()
+    expect(parsePurchaseSmartsteps('为什么买不了吴泾宝龙广场店的联通人口')).toBeNull()
+    expect(parsePurchaseSmartsteps('吴泾宝龙广场店的联通人口在哪买')).toBeNull()
+    expect(parsePurchaseSmartsteps('吴泾宝龙广场店的联通人口怎么买')).toBeNull()
+    expect(parsePurchaseSmartsteps('怎么购买联通人口')).toBeNull()
     expect(parsePurchaseSmartsteps('我想购买联通人口')).toBeNull()
     expect(parsePurchaseSmartsteps('对比门店A和门店B的联通人口')).toBeNull()
     expect(parsePurchaseSmartsteps('显示北京的已开业门店')).toBeNull()
