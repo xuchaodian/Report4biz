@@ -22,7 +22,7 @@
  *   · 不碰数据库、不碰配额、不读 req。
  */
 import { SMARTSTEPS_API_KEY } from '../config.js'
-import { fetchWithTimeout, DEFAULT_HTTP_TIMEOUT_MS } from './httpTimeout.js'
+import { fetchWithTimeout } from './httpTimeout.js'
 
 const BASE_URL = 'https://jm-odp.smartsteps.com/febs'
 
@@ -30,6 +30,19 @@ const BASE_URL = 'https://jm-odp.smartsteps.com/febs'
 const MONTH_TTL_MS = 6 * 60 * 60 * 1000
 /** token 缓存 9 分钟（联通 token 约 10 分钟有效期；smartsteps.js 那份是 540s，同口径） */
 const TOKEN_TTL_MS = 9 * 60 * 1000
+
+/**
+ * 🔴 v1.13.509：免费探测（getToken / getCityMonth）单独用短超时。
+ *   原先复用的是 httpTimeout.js 的默认 15s 超时，而 Node 内置 undici 对 TCP 建连自带 10s 硬超时
+ *   ⇒ 上游一抖动，每个请求先干等 10s（508 实测探针 10.6s = 10s 建连超时 + 0.6s 业务）。
+ *   正常实测该接口 ~0.4s，3s 足够；单跳 3s（两跳最坏 6s，常见第一跳就断）。
+ */
+const MONTH_PROBE_TIMEOUT_MS = 3000
+/**
+ * 🔴 v1.13.509：探测失败负缓存 30s —— 抖动期间只让第一个请求等，后面 30s 内直接 fail-open
+ *   （⛔ 不再每个请求各等一次）。force=true 可绕过（排查用）。
+ */
+const MONTH_FAIL_BACKOFF_MS = 30 * 1000
 
 /** `YYYY-MM` / `YYYYMM` → `YYYYMM`；非法返回 null */
 export function normalizeCityMonth(value) {
@@ -62,6 +75,9 @@ export function calendarFallbackMonth(now = new Date()) {
 
 let tokenCache = { value: '', at: 0 }
 let monthCache = { months: [], raw: [], at: 0 }
+/** v1.13.509：最近一次探测失败的时刻与原因（负缓存用；成功即清零） */
+let monthFailAt = 0
+let monthFailError = ''
 
 async function getToken() {
   const now = Date.now()
@@ -69,7 +85,7 @@ async function getToken() {
   const res = await fetchWithTimeout(
     `${BASE_URL}/server/openApi/getAuthorization?key=${encodeURIComponent(SMARTSTEPS_API_KEY)}`,
     { method: 'GET', headers: { 'Content-Type': 'application/json' } },
-    DEFAULT_HTTP_TIMEOUT_MS
+    MONTH_PROBE_TIMEOUT_MS
   )
   if (!res.ok) throw new Error(`获取Token失败: ${res.status}`)
   const json = await res.json()
@@ -92,13 +108,20 @@ export async function fetchCityMonths({ force = false } = {}) {
   if (!force && monthCache.months.length && now - monthCache.at < MONTH_TTL_MS) {
     return { ok: true, months: monthCache.months, raw: monthCache.raw, cached: true }
   }
+  // v1.13.509：负缓存 —— 刚失败过（30s 内）⛔ 不再重试；手里有旧列表就先用旧值（stale）
+  if (!force && monthFailAt && now - monthFailAt < MONTH_FAIL_BACKOFF_MS) {
+    if (monthCache.months.length) {
+      return { ok: true, months: monthCache.months, raw: monthCache.raw, cached: true, stale: true }
+    }
+    return { ok: false, error: monthFailError || '数据月份探测刚失败' }
+  }
 
   try {
     const token = await getToken()
     const res = await fetchWithTimeout(
       `${BASE_URL}/server/openApi/getCityMonth`,
       { method: 'GET', headers: { 'Content-Type': 'application/json', authorization: token } },
-      DEFAULT_HTTP_TIMEOUT_MS
+      MONTH_PROBE_TIMEOUT_MS
     )
     if (!res.ok) throw new Error(`查询数据月份失败: ${res.status}`)
     const json = await res.json()
@@ -113,9 +136,18 @@ export async function fetchCityMonths({ force = false } = {}) {
       .filter((m, i, arr) => i === 0 || m.value !== arr[i - 1].value)
 
     monthCache = { months, raw, at: now }
+    monthFailAt = 0
+    monthFailError = ''
     return { ok: true, months, raw, cached: false }
   } catch (e) {
-    return { ok: false, error: e?.message || String(e) }
+    monthFailAt = Date.now()
+    monthFailError = e?.message || String(e)
+    console.warn(`[unicomMonth] 月份探测失败（超时 ${MONTH_PROBE_TIMEOUT_MS}ms），${MONTH_FAIL_BACKOFF_MS / 1000}s 内不重试: ${monthFailError}`)
+    // v1.13.509：stale-on-error —— 还有过期的旧月份列表就先用旧值校验（好过没有）
+    if (monthCache.months.length) {
+      return { ok: true, months: monthCache.months, raw: monthCache.raw, cached: true, stale: true }
+    }
+    return { ok: false, error: monthFailError }
   }
 }
 
@@ -168,11 +200,13 @@ export async function checkCityMonth(input) {
   }
 
   const allowed = months.map((m) => m.value)
+  // v1.13.509：stale（探测失败、用旧列表校验）如实标 failed —— 语义上仍是「没探到」
+  const probeState = probe.stale ? 'failed' : 'ok'
   if (!wanted) {
-    return { ok: true, month: allowed[0], probe: 'ok', months }
+    return { ok: true, month: allowed[0], probe: probeState, months }
   }
   if (allowed.includes(wanted)) {
-    return { ok: true, month: wanted, probe: 'ok', months }
+    return { ok: true, month: wanted, probe: probeState, months }
   }
   return {
     ok: false,
@@ -185,4 +219,6 @@ export async function checkCityMonth(input) {
 export function __resetUnicomMonthCache() {
   tokenCache = { value: '', at: 0 }
   monthCache = { months: [], raw: [], at: 0 }
+  monthFailAt = 0
+  monthFailError = ''
 }

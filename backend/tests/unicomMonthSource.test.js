@@ -58,6 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 // ── A. util 行为 ──────────────────────────────────────────────────────────
@@ -238,5 +239,118 @@ describe('D. 三处调用点必须走唯一口径（⛔ 日历推算做主路径
     expect(MONTH_UTIL).not.toContain('checkQuota')
     expect(MONTH_UTIL).not.toContain('admin_quota')
     expect(MONTH_UTIL).not.toContain('getData')
+  })
+})
+
+// ── E. 探测健壮性（v1.13.509）─────────────────────────────────────────────
+// 背景：508 生产探针 10.6s = 联通 getToken/getCityMonth 建连 10s 硬超时（undici connect timeout）
+//   + 失败不缓存 ⇒ 每个请求各等 10s。修法：单跳 3s 短超时 + 失败负缓存 30s + 过期旧列表兜底。
+describe('E. 探测健壮性（v1.13.509）：3s 短超时 + 30s 负缓存 + 过期旧值兜底', () => {
+  const failFetch = () => vi.fn(async () => { throw new TypeError('fetch failed') })
+
+  it('E1 探测走 3s 短超时（⛔ 不再是 15s / undici 10s 建连）', async () => {
+    const spyT = vi.spyOn(AbortSignal, 'timeout')
+    mockOkFetch()
+    await monthUtil.fetchCityMonths()
+    expect(spyT).toHaveBeenCalled()
+    expect(spyT.mock.calls.length).toBeGreaterThanOrEqual(1)
+    expect(spyT.mock.calls.every(([ms]) => ms === 3000)).toBe(true)
+    spyT.mockRestore()
+  })
+
+  it('E2 探测失败后 30s 内负缓存：后续请求⛔不再打外网（也不让每个请求各等一次）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = failFetch()
+    vi.stubGlobal('fetch', spy)
+    const r1 = await monthUtil.fetchCityMonths()
+    expect(r1.ok).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(1)
+    const r2 = await monthUtil.fetchCityMonths()
+    expect(r2.ok).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(1) // 负缓存命中，没再试
+    const c = await monthUtil.checkCityMonth('202610')
+    expect(c.ok).toBe(true) // fail-open 保持不变
+    expect(c.probe).toBe('failed')
+    expect(c.month).toBe('202610')
+    expect(spy).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('E3 负缓存 30s 到期后自动重试；成功即清除失败标记', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let t = 1_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => t)
+    let calls = 0
+    const spy = vi.fn(async (url) => {
+      calls += 1
+      if (calls === 1) throw new TypeError('fetch failed')
+      if (String(url).includes('getAuthorization')) return jsonResponse({ code: 200, data: 'tok' })
+      return jsonResponse({ code: 200, data: MONTHS_RAW })
+    })
+    vi.stubGlobal('fetch', spy)
+    expect((await monthUtil.fetchCityMonths()).ok).toBe(false)
+    t += 29_000
+    expect((await monthUtil.fetchCityMonths()).ok).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(1) // 29s 还在负缓存里
+    t += 2_000 // 31s
+    const r = await monthUtil.fetchCityMonths()
+    expect(r.ok).toBe(true)
+    expect(r.cached).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(3) // 重试：getAuthorization + getCityMonth
+    const r2 = await monthUtil.fetchCityMonths()
+    expect(r2.cached).toBe(true) // 已回正常 6h 缓存
+    nowSpy.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('E4 stale-on-error：缓存过期后探测失败 ⇒ 用旧月份列表继续校验；⛔ 不放行上游没有的月', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let t = 1_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => t)
+    mockOkFetch()
+    await monthUtil.fetchCityMonths() // 填缓存 202610/202609
+    t += 7 * 60 * 60 * 1000 // 超过 6h ⇒ 缓存过期
+    const spy = failFetch()
+    vi.stubGlobal('fetch', spy)
+    const r = await monthUtil.fetchCityMonths()
+    expect(r.ok).toBe(true)
+    expect(r.stale).toBe(true)
+    expect(r.months.map((m) => m.value)).toEqual(['202610', '202609'])
+    expect(spy).toHaveBeenCalledTimes(1)
+    // 旧列表继续当校验器：有 ⇒ 放行（probe:failed 如实标）
+    const c1 = await monthUtil.checkCityMonth('202609')
+    expect(c1.ok).toBe(true)
+    expect(c1.probe).toBe('failed')
+    // ⛔ 不许因为兜底就放行旧列表里没有的月
+    const c2 = await monthUtil.checkCityMonth('202611')
+    expect(c2.ok).toBe(false)
+    expect(c2.message).toContain('2026年10月')
+    expect(spy).toHaveBeenCalledTimes(1) // 30s 负缓存内不重试
+    nowSpy.mockRestore()
+    warn.mockRestore()
+  })
+
+  it('E5 force=true 可绕过负缓存（排查用）；成功后恢复探活', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = vi.fn(async (url) => {
+      if (spy.mock.calls.length === 1) throw new TypeError('fetch failed')
+      if (String(url).includes('getAuthorization')) return jsonResponse({ code: 200, data: 'tok' })
+      return jsonResponse({ code: 200, data: MONTHS_RAW })
+    })
+    vi.stubGlobal('fetch', spy)
+    expect((await monthUtil.fetchCityMonths()).ok).toBe(false)
+    const r = await monthUtil.fetchCityMonths({ force: true })
+    expect(r.ok).toBe(true)
+    expect(r.cached).toBe(false)
+    warn.mockRestore()
+  })
+
+  it('E6 源码守卫：3s 短超时替代 15s、30s 负缓存、stale 兜底都在', () => {
+    expect(MONTH_UTIL).not.toContain('DEFAULT_HTTP_TIMEOUT_MS')
+    expect(MONTH_UTIL).toMatch(/MONTH_PROBE_TIMEOUT_MS\s*=\s*3000/)
+    expect(MONTH_UTIL).toMatch(/MONTH_FAIL_BACKOFF_MS\s*=\s*30\s*\*\s*1000/)
+    expect((MONTH_UTIL.match(/MONTH_PROBE_TIMEOUT_MS/g) || []).length).toBeGreaterThanOrEqual(4)
+    expect(MONTH_UTIL).toContain('stale: true')
+    expect(MONTH_UTIL).toContain('now - monthFailAt < MONTH_FAIL_BACKOFF_MS')
   })
 })
