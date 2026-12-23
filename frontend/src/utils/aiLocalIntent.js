@@ -1,5 +1,5 @@
 /**
- * AI 助手本机动作意图解析（v1.13.499 购买；v1.13.500 购买放宽；v1.13.501 地图操作 P0；v1.13.502 筛选门店 P1；v1.13.503 定位城市 P1）
+ * AI 助手本机动作意图解析（v1.13.499 购买；v1.13.500 购买放宽；v1.13.501 地图操作 P0；v1.13.502 筛选门店 P1；v1.13.503 定位城市 P1；v1.13.504 打开功能页 P1）
  * ----------------------------------------------------------------------------
  * 高频动作在前端直接解析成工具调用（emit('execute', toolCall)）：
  *   · 不发 POST /api/ai/chat ⇒ **零豆包调用、零 AI 额度、零成本**
@@ -18,6 +18,9 @@
  *   ④ parseLocateCityIntent    v1.13.503 定位城市 P1：
  *        - 「定位到上海」「跳转到北京」「去上海」「上海地图」→ locate_city
  *          （主要城市走内置中心坐标，纯本机 map.setView，不发任何网络请求）
+ *   ⑤ parseNavigateFeatureIntent v1.13.504 打开功能页 P1：
+ *        - 「打开门店体检」「进入销售预测」「去品牌管理页面」等（9 个固定页面）
+ *          → navigate_to_feature（只走前端真实 router.push，权限仍归路由守卫；不查库、不扣配额）
  *
  * 🔴 判据原则（与 faqMatch.js 一致）：宁可漏拦，不可误伤
  *   - 地图控制类**带疑问词**（怎么/如何/怎样/在哪/为什么/吗/是否/能不能/可不可以）⇒ 一律返回 null，
@@ -442,4 +445,98 @@ export function parseLocateCityIntent(text) {
   }
 
   return null
+}
+
+// ===== v1.13.504 打开功能页本机直达（P1：门店体检 / 候选点位 / 智能选址 / … 9 个固定页面） =====
+
+/** 疑问 / 失败 / 说明词 ⇒ 不执行（交 FAQ / AI；「门店体检在哪」「怎么打开销售预测」仍走 FAQ） */
+const NAV_ASK_RE = /怎么|如何|怎样|在哪|哪里|哪儿|为什么|为啥|吗|是否|能不能|能否|可不可以|可以吗|多少|几(?:个|家)|哪些|哪个|什么|有没有|对比|比较|失败|报错|错误|打不开|进不去|无法|不了|不能|权限|教程|步骤|说明/
+
+/** 请求前缀（可叠加，如「请帮我」）；循环剥离 */
+const NAV_PREFIX_RE = /^(?:可不可以帮我|能不能帮我|能否帮我|可以帮我|请帮我|麻烦你|帮我|帮忙|给我|替我|为我|可不可以|能不能|能否|可以|我想|我要|我需要|想要|麻烦|请|想|要|我)\s*/
+
+/**
+ * 导航动词（**必须出现**：只说「门店体检」这种名词短语不算指令，交 FAQ / AI）。
+ * 长词在前（跳转到 / 切换到 / 导航到），避免短词先匹配后剩出「到…」。
+ */
+const NAV_VERB_RE = /^(?:带我去|带我到|领我去|领我到|导航到|导航去|跳转到|跳转至|跳到|跳转|切换到|切到|切至|切换|转到|转至|前往|进入|打开|开启|访问|导航|显示|展示|查看|看一下|看看|去|到|进)\s*/
+
+/** 动词后的「一下」 */
+const NAV_LEAD_NOISE_RE = /^(?:一下|下)\s*/
+
+/** 页面名后可省略的「页面 / 入口 / 功能页 / 看板」等 */
+const NAV_TAIL_NOISE_RE = /(?:的)?(?:页面|功能页|界面|功能|入口|模块|看板|页)$/
+
+/** 句尾语气词 / 致谢 */
+const NAV_TAIL_PARTICLE_RE = /(?:[啊呀吧呢嘛呗哦啦哈]+|谢谢|多谢|感谢)$/
+
+/**
+ * 页面别名表 —— key 必须与 `NAVIGATE_FEATURE_PATHS` 的 key 完全一致（9 项）。
+ * 小写归一后精确整句匹配：剩余部分不在此表 ⇒ null（宁可漏拦，不让「打开XX」误跳页面）。
+ */
+const NAV_FEATURE_ALIASES = {
+  '门店体检': ['门店体检', '体检', '位置体检'],
+  '候选点位': ['候选点位', '候选点', '候选门店'],
+  '智能选址': ['智能选址', 'AI选址', '自动选址'],
+  '城市洞察': ['城市洞察'],
+  '商圈洞察': ['商圈洞察'],
+  '销售预测': ['销售预测', '开店测算'],
+  '品牌管理': ['品牌管理', '品牌图标', '设置图标'],
+  '基础数据': ['基础数据'],
+  '数据同步': ['数据同步', '集团同步']
+}
+
+const NAV_ALIAS_MAP = (() => {
+  const map = new Map()
+  for (const [feature, aliases] of Object.entries(NAV_FEATURE_ALIASES)) {
+    for (const a of aliases) map.set(String(a).toLowerCase(), feature)
+  }
+  return map
+})()
+
+/**
+ * 解析「打开功能页」类本机指令（只走前端真实 router.push，不查库、不扣配额、不调豆包）。
+ * 结构：请求前缀? + 导航动词 + 一下? + 页面名(含别名) + 页面/入口? + 语气词?
+ * 疑问 / 失败 / 名词短语 / 表外页面 ⇒ null（交 FAQ / AI）。
+ * @param {string} text 用户原始输入
+ * @returns {{name: string, args: {feature: string}}|null}
+ */
+export function parseNavigateFeatureIntent(text) {
+  const raw = String(text || '').trim()
+  if (!raw || raw.length > 40) return null
+  if (NAV_ASK_RE.test(raw)) return null
+
+  let s = raw.replace(/[。.!！?？]+$/g, '').trim()
+  if (!s) return null
+
+  // 冒号写法：「功能页：门店体检」/「打开功能页：门店体检」⇒ 去掉「功能页：」保留「打开」
+  s = s.replace(/(?:功能页|页面)\s*[:：]\s*/g, '').trim()
+  if (!s) return null
+
+  // ① 剥请求前缀（循环，如「请帮我」）
+  let prev
+  do {
+    prev = s
+    s = s.replace(NAV_PREFIX_RE, '').trim()
+  } while (s !== prev)
+
+  // ② 必须有明确导航动词（名词短语如「门店体检」不跳页）
+  const m = s.match(NAV_VERB_RE)
+  if (!m) return null
+  s = s.slice(m[0].length).trim()
+  s = s.replace(NAV_LEAD_NOISE_RE, '').trim()
+
+  // ③ 尾部语气词 + 页面后缀（可叠加，如「门店体检的页面吧」）
+  let guard = 0
+  do {
+    prev = s
+    s = s.replace(NAV_TAIL_PARTICLE_RE, '').trim()
+    s = s.replace(NAV_TAIL_NOISE_RE, '').trim()
+    guard++
+  } while (s !== prev && guard < 4)
+
+  if (!s) return null
+  const feature = NAV_ALIAS_MAP.get(s.toLowerCase())
+  if (!feature) return null
+  return { name: 'navigate_to_feature', args: { feature } }
 }

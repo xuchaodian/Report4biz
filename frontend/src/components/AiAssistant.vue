@@ -150,7 +150,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { setAppLocale } from '@/i18n'
 import { getActionDescription } from '@/utils/aiExecutor'
-import { parsePurchaseSmartsteps, parseMapControlIntent, parseFilterStoresIntent, parseLocateCityIntent } from '@/utils/aiLocalIntent'
+import { parsePurchaseSmartsteps, parseMapControlIntent, parseFilterStoresIntent, parseLocateCityIntent, parseNavigateFeatureIntent } from '@/utils/aiLocalIntent'
 import { matchFaq, listFaqs } from '@/utils/faqMatch'
 import { currentUidOr } from '@/utils/currentUser.js'
 
@@ -346,6 +346,22 @@ async function sendMessage(text) {
   if (faq) {
     messages.value.push({ role: 'assistant', content: '', faq })
     bumpFaqHits()
+    return
+  }
+
+  // ★ 打开功能页 P1（v1.13.504）：门店体检 / 候选点位 / 智能选址 / 城市洞察 / 商圈洞察 /
+  //   销售预测 / 品牌管理 / 基础数据 / 数据同步 9 个固定页面
+  //   纯前端 router.push（权限仍归路由守卫，⛔ 不绕过门禁）；零豆包、零 AI 额度、不查库、不扣配额；
+  //   疑问/失败/名词短语/表外页面返回 null，仍交 FAQ / AI（「门店体检在哪」由 FAQ 作答）。
+  const navIntent = parseNavigateFeatureIntent(text)
+  if (navIntent) {
+    const desc = getActionDescription(navIntent.name, navIntent.args)
+    emit('execute', navIntent)
+    messages.value.push({
+      role: 'assistant',
+      content: '好的，我来帮您操作：',
+      actions: [desc]
+    })
     return
   }
 
