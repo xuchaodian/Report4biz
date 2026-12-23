@@ -495,12 +495,17 @@ describe('H. 打通「我的门店」已购数据（后端取数优先级）', (
     expect(outer).not.toContain('checkQuota')
   })
 
-  it('🔴 复用不要求同月份（过期就重新收费＝坑用户），但必须回传期次', () => {
+  it('🔴 同账号复用不要求同月份（过期就重新收费＝坑用户），但必须回传期次；跨账号邻近复用（506）按同月', () => {
     const body = fetchBody
     expect(body).toContain('dataMonth: row.city_month')
-    // 缓存分支的期次变量（缓存表里那份 city_month），⛔ 不许用「当前月」冒充
-    expect(body).toMatch(/dataMonth:\s*cacheMonth/)
-    // 查已购时不许出现 city_month = ? 这种同月限制
+    // v1.13.506：② 缓存段的「精确同坐标任意归属（anyRow）」改成「跨账号邻近复用 findNearbyReuse」——
+    //   只匹配同月（cityMonth: targetMonth），回传的期次 = 这次命中的月份 targetMonth（来自 opts.cityMonth /
+    //   路由 checkCityMonth 解析后的 month），⛔ 不许拿 new Date() 之类的「当前月」冒充缓存期次。
+    expect(body).toContain('cityMonth: targetMonth')
+    expect(body).toMatch(/dataMonth:\s*targetMonth/)
+    expect(body).not.toContain('cacheMonth')
+    expect(body).not.toMatch(/new Date\(\)[\s\S]{0,120}dataMonth/)
+    // 查已购时（① 同账号路径）不许出现 city_month = ? 这种同月限制
     const purchaseQuery = body.slice(body.indexOf('FROM purchases') - 400, body.indexOf('FROM purchases'))
     expect(purchaseQuery).not.toMatch(/city_month\s*=\s*\?/)
   })

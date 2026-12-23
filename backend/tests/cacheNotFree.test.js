@@ -148,10 +148,10 @@ describe('C1. 同 owner：自己付过钱 ⇒ 0 扣费', () => {
   })
 })
 
-describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次', () => {
+describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次（v1.13.506：不扣平台池）', () => {
   it('🔴 B 探测 A 的点 ⇒ source=cache，population 必须为 null（不许白看数字）', async () => {
     await boughtByA()
-    const r = await fetchPointPopulation(db, B, { ...PT, probeOnly: true })
+    const r = await fetchPointPopulation(db, B, { ...PT, probeOnly: true, cityMonth: '202609' })
     expect(r.ok).toBe(true)
     expect(r.body.source).toBe('cache')
     expect(r.body.population).toBeNull()
@@ -162,18 +162,18 @@ describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次', () => {
   it('🔴 B 真取数 ⇒ 扣 1 次 + 写 B 自己的履历 + 不再调上游 + 给 B 写一份缓存', async () => {
     await boughtByA()
     const before = upstreamCalls
-    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
+    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
 
     expect(r.ok).toBe(true)
     expect(r.body.source).toBe('cache')
     expect(r.body.quotaUsed).toBe(1)
-    expect(r.body.remainingQuota).toBe(8)
+    expect(r.body.remainingQuota, 'v1.13.506：复用不打上游 ⇒ 池不扣，保持 A 买完后的 9').toBe(9)
     expect(upstreamCalls, '上游一次都不该多调').toBe(before)
 
     const rows = purchasesOf(B.id)
     expect(rows, 'B 必须有一条自己的购买履历').toHaveLength(1)
     expect(rows[0].status).toBe('active')
-    expect(poolLeft()).toBe(8)
+    expect(poolLeft(), 'v1.13.506：复用不扣平台 admin_quota 池').toBe(9)
 
     const owners = cacheRows().map(x => x.user_id).sort((a, b) => a - b)
     expect(owners, 'A 的行要留着，同时给 B 写一份').toEqual([A.id, B.id].sort((a, b) => a - b))
@@ -181,18 +181,18 @@ describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次', () => {
 
   it('🔴 B 付过钱之后再取 ⇒ 命中自己的行，0 扣费（C 口径的闭环）', async () => {
     await boughtByA()
-    await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
+    await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
     dropPurchases(B.id)          // 逼到缓存层，验「B 也被写了缓存行」
-    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
+    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
     expect(r.body.source).toBe('own-cache')
     expect(r.body.quotaUsed).toBe(0)
     expect(purchasesOf(B.id), '第二次不该再写履历').toHaveLength(0)
-    expect(poolLeft()).toBe(8)
+    expect(poolLeft()).toBe(9)
   })
 
   it('A 自己的行不被 B 顶掉：两行并存、各自归属、purchase_id 各指各的', async () => {
     await boughtByA()
-    await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
+    await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
     const rows = cacheRows()
     expect(rows).toHaveLength(2)
     const byA = rows.find(x => x.user_id === A.id)
@@ -201,12 +201,20 @@ describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次', () => {
     expect(Number(byB.purchase_id)).toBe(purchasesOf(B.id)[0].id)
   })
 
-  it('池已耗尽 ⇒ B 拿不到别人的缓存数据（闸门在返回数据之前）', async () => {
+  it('🔴 v1.13.506：池已耗尽时邻近复用仍可成交（不占上游池），只扣 B 自己的用户配额', async () => {
     await boughtByA()
     db.prepare(`UPDATE admin_quota SET remaining_quota = 0 WHERE id = 1`).run()
-    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点' })
-    expect(r.ok).toBe(false)
-    expect(purchasesOf(B.id), '被闸门拦下就不能留履历').toHaveLength(0)
+    const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
+    expect(r.ok, '复用不打上游 ⇒ 池=0 也能卖').toBe(true)
+    expect(r.body.source).toBe('cache')
+    expect(r.body.quotaUsed).toBe(1)
+    expect(r.body.remainingQuota).toBe(0)
+    expect(poolLeft(), '平台池保持 0（不扣也不补）').toBe(0)
+    expect(purchasesOf(B.id), 'B 照扣 1 次并留下自己的履历').toHaveLength(1)
+    // 对照：非复用的真实上游取数在池=0 时仍必须被拦
+    const far = await fetchPointPopulation(db, B, { ...PT, lng: 121.6, lat: 31.4, storeName: 'B 远处', cityMonth: '202609' })
+    expect(far.ok).toBe(false)
+    expect(purchasesOf(B.id)).toHaveLength(1)
   })
 })
 
@@ -216,7 +224,7 @@ describe('C3. 遗留 / 对外 API 行（user_id=0）', () => {
     // 把 A 的行降级成"遗留"（模拟 463 之前产生的行），并清掉履历以逼到缓存层
     db.prepare('UPDATE smartsteps_cache SET user_id = 0, purchase_id = NULL').run()
     dropPurchases(A.id)
-    const r = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点' })
+    const r = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点', cityMonth: '202609' })
     expect(r.body.source).toBe('cache')
     expect(r.body.quotaUsed).toBe(1)
   })
@@ -317,25 +325,34 @@ describe('C5. 源码守卫（防口径回退）', () => {
 
   it('锚点没有漂移（切片非空）', () => {
     expect(sliceRaw(SS_RAW, '── ② 缓存：按归属分两种', '── ③ 都没有')).not.toBe('')
-    expect(sliceRaw(SS_RAW, '── 缓存（v1.13.463', 'const anyCache')).not.toBe('')
+    expect(sliceRaw(SS_RAW, '── 缓存（v1.13.463', 'const gate = checkQuota')).not.toBe('')
   })
 
   it('🔴 /query 必须先查本人再查他人（顺序反了 = 跨 owner 免单）', () => {
-    const q = sliceRaw(SS_RAW, '── 缓存（v1.13.463', 'const gate = checkQuota')
+    const q = sliceRaw(SS_RAW, '── 缓存（v1.13.463', 'if (!gate.ok)')
     expect(q.indexOf('findCacheRow')).toBeGreaterThan(-1)
-    expect(q.indexOf('findAnyCache')).toBeGreaterThan(q.indexOf('findCacheRow'))
+    // v1.13.506：跨账号复用改走 findNearbyReuse（同月+同半径+容差+服务码覆盖），必须在本人命中之后
+    expect(q.indexOf('findNearbyReuse')).toBeGreaterThan(q.indexOf('findCacheRow'))
     expect(q).toContain("cacheOwner: 'self'")
     expect(q).toContain('quotaUsed: 0')
+    expect(q, '邻近复用必须传 skipPool: !!nearReuse（不占上游池，池=0 也能卖）').toContain('skipPool: !!nearReuse')
   })
 
-  it('🔴 /population 的缓存分支：自己的行 0 扣费、别人的行照扣 1 次', () => {
+  it('🔴 /population 的缓存分支：自己的行 0 扣费、别人的行（邻近复用）照扣 1 次且不扣池', () => {
     const block = strip(sliceRaw(SS_RAW, '── ② 缓存：按归属分两种', '── ③ 都没有'))
     expect(block).toContain("source: 'own-cache'")
     expect(block).toContain('quotaUsed: 0')
+    expect(block).toContain('findNearbyReuse(')
+    expect(block).toContain('skipPool: true')
     expect(block).toContain('chargeAndRecord(')
     expect(block).toContain('quotaUsed: 1')
-    // 探针分支不许直出人口数字
-    const probePart = block.slice(0, block.indexOf('let apiResult'))
+    // 探针分支不许直出人口数字：probeOnly 返回块必须在取数/扣费之前，且只能 population: null
+    const probeAt = block.indexOf('if (probeOnly)')
+    const chargeAt = block.indexOf('const gate = checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })')
+    expect(probeAt).toBeGreaterThan(-1)
+    expect(chargeAt).toBeGreaterThan(probeAt)
+    const probePart = block.slice(probeAt, chargeAt)
+    expect(probePart).toContain('population: null')
     expect(probePart).not.toContain('population: pop')
   })
 

@@ -185,9 +185,12 @@ describe('D. 三处调用点必须走唯一口径（⛔ 日历推算做主路径
     expect(refresh).not.toMatch(/month\s*-=\s*1/)
   })
 
-  it('D2 smartsteps.js：latestMonthLocal 已删除，两处兜底改 await resolveLatestCityMonth()', () => {
+  it('D2 smartsteps.js：latestMonthLocal 已删除，兜底只留一处 await resolveLatestCityMonth()（v1.13.506 起）', () => {
     expect(SMARTSTEPS).not.toContain('latestMonthLocal')
-    expect(SMARTSTEPS.match(/await resolveLatestCityMonth\(\)/g)?.length).toBe(2)
+    // v1.13.506：fetchPointPopulation ② 缓存段改为「跨账号邻近复用 findNearbyReuse」（只认同月，
+    //   账期由调用方/路由 checkCityMonth 传入）；原先缓存分支里的 `cacheMonth || await resolveLatestCityMonth()`
+    //   随 anyRow 一起删除 ⇒ 全文件只剩 ③ 直取上游前的一处兜底。⛔ 不许再长出第二套「最新月」推算。
+    expect(SMARTSTEPS.match(/await resolveLatestCityMonth\(\)/g)?.length).toBe(1)
   })
 
   it('D3 smartsteps /query：账期闸在 findCache 之前（且早于配额）', () => {

@@ -1102,6 +1102,17 @@ export async function initDatabase() {
     // 索引可能已存在
   }
 
+  // v1.13.506：跨账号「邻近复用」（utils/nearbyReuse.js）要按 状态+账期+纬度矩形 查 purchases。
+  //   此前 purchases 只有 idx_purchases_user(user_id)，带 `user_id != ?` 的跨账号查询用不上 ⇒
+  //   每次取数都全表扫一遍（sql.js 在内存里同步扫 1500+ 行 / 265MB 库，撞上 site-select 逐点循环会被放大几十倍）。
+  //   本索引只做 (status, city_month, center_lat) 等值+范围定位，命中行本来就只剩同一小块矩形里的少数几条。
+  //   ⚠️ 首次启动会建一次索引（此后 IF NOT EXISTS 秒过），索引体积仅几十 KB。
+  try {
+    db.run(`CREATE INDEX IF NOT EXISTS idx_purchases_geo ON purchases(status, city_month, center_lat)`)
+  } catch (e) {
+    // 索引可能已存在
+  }
+
   // 为已有数据库添加门店相关字段
   try {
     db.run(`ALTER TABLE purchases ADD COLUMN store_name TEXT`)

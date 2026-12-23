@@ -67,3 +67,32 @@ export function radiusIncludes(raw, want) {
   if (!Number.isFinite(w)) return false
   return parseRadii(raw).includes(w)
 }
+
+/**
+ * ── 跨账号「邻近复用」容差（v1.13.506）──────────────────────────────
+ *
+ * 业主 2026-12-23 拍板：A 买过的位置/月份，B 在附近取数时不再调联通、把 A 的数据
+ * 重复销售给 B（B 照扣 1 次用户配额，平台零上游成本）。判据：
+ *   · 同 city_month + 同半径（半径是圆的大小，不同半径是另一个数据）
+ *   · 跨账号（A ≠ B；同账号仍走既有 10m 免费复用，不在此列）
+ *   · 距离 ≤ 容差 —— **按半径缩放**：
+ *       半径 ≥ 2500m ⇒ 250m
+ *       否则         ⇒ 半径 × 10%（320m→32m、500m→50m、1000m→100m、2000m→200m）
+ *     为什么不能统一 250m：联通返回的是**整圆汇总**（没有子网格可重算）。
+ *     320m 的小圆圆心偏 250m，与原圆重叠只剩一小半，把那份数当 B 的结果误差不可接受。
+ *     · 容差上限 = 250m（业主原话）
+ *     · 本判据只是「能不能复用」的几何门槛，服务码覆盖/同月同半径在 nearbyReuse.js 里判。
+ *
+ * ⚠️ 与 REUSE_TOL_M(10m) 的关系：10m 是**同账号已购点**（`smartsteps.js` ①、
+ *    `site-select.js` 已购点入候选）沿用的旧门槛，本次**不改**；两个常量各管各的，
+ *    别互相替换。
+ */
+export const NEAR_REUSE_MAX_TOL_M = 250
+export const NEAR_REUSE_TOL_RATIO = 0.10
+
+/** 邻近复用容差（米）；非法半径 ⇒ 0（不可复用） */
+export function nearReuseToleranceMeters(radius) {
+  const r = Number(radius)
+  if (!Number.isFinite(r) || r <= 0) return 0
+  return Math.min(NEAR_REUSE_MAX_TOL_M, r * NEAR_REUSE_TOL_RATIO)
+}

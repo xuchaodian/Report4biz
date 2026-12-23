@@ -12,6 +12,8 @@ import { UNICOM_REPORT_RADII } from '../utils/siteSelectConfig.js'
 import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth } from '../utils/unicomMonth.js'
 // 🔴 v1.13.464：同账号付费取数串行队列（业主 12-07 拍板 A 口径）
 import { runExclusive, userQueueKey } from '../utils/userQueue.js'
+// v1.13.506：跨账号邻近复用（同月+同半径+按半径缩放容差+服务码覆盖；静默复用）
+import { findNearbyReuse } from '../utils/nearbyReuse.js'
 
 const router = express.Router()
 
@@ -473,10 +475,25 @@ router.post('/query', authenticate, async (req, res) => {
         })
       }
       // 别人（或遗留/对外 API）的行：只用来省上游调用，计费照旧
-      const anyCache = findAnyCache(db, centerLng, centerLat, radius, effectiveMonth, services)
-    
+      // v1.13.506：跨账号「邻近复用」—— 同月 + 同半径 + 距离 ≤ 按半径缩放容差 + 服务码被覆盖。
+      //   A 买过的位置/月份，B 在容差内取数时不再调联通；B 照扣 1 次用户配额、写自己的履历与缓存。
+      //   静默复用：不向 B 暴露来源账号/点位。同账号仍在上面 ownCache 分支 0 扣费、不在此列。
+      const serviceList = Array.isArray(services)
+        ? services.map(String)
+        : String(services).split(',').map((s) => s.trim()).filter(Boolean)
+      const nearReuse = findNearbyReuse(db, {
+        viewerId: me,
+        lng: centerLng,
+        lat: centerLat,
+        radius,
+        cityMonth: effectiveMonth,
+        wantCodes: serviceList
+      })
+
       // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
-      const gate = checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role })
+      // 🔴 v1.13.506：命中邻近复用时本次不打上游 ⇒ 不占物理池（池=0 仍可成交，业主拍板）；
+      //    但 B 自己的授权余额照查、照扣（446 不许透支口径不变）。
+      const gate = checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role, skipPool: !!nearReuse })
       available = gate.pool
 
       if (!gate.ok) {
@@ -507,12 +524,12 @@ router.post('/query', authenticate, async (req, res) => {
       let result = null
       let querySuccess = false
 
-      if (anyCache) {
-        // v1.13.463：他人缓存命中 —— 不再打上游（省一次上游计费），
-        // 但下面的事务照样扣 1 次、写我自己的履历与缓存行。
-        result = anyCache.data
+      if (nearReuse) {
+        // v1.13.506：邻近复用（A 买过的位置/月份，B 命中容差内）—— 不打上游、省平台成本；
+        // 下面事务照扣 B 1 次用户配额、写 B 自己的履历与缓存行；不扣 admin_quota 池。
+        result = nearReuse.data
         querySuccess = true
-        console.log(`[cache] 复用他人 #${anyCache.ownerId} 的缓存，仍按 1 次计费`)
+        console.log(`[near-reuse] #${me} 复用附近已购 table=${nearReuse.table}#${nearReuse.id} dist=${nearReuse.distanceMeters.toFixed(1)}m`)
       } else {
         // 构建请求 - 根据联通API格式
         const requestBody = {
@@ -605,13 +622,17 @@ router.post('/query', authenticate, async (req, res) => {
             //   带上 `remaining_quota >= ?`：没扣到行（changes=0）就整笔回滚。
             //   ⚠️ 走到这里上游已经花掉一次（钱收不回），所以只可能发生在**跨账号**并发；
             //      同账号已被 v1.13.464 的串行队列挡住。
-            const decremented = db.prepare(
-              `UPDATE admin_quota SET remaining_quota = remaining_quota - ? WHERE id = 1 AND remaining_quota >= ?`
-            ).run(QUOTA_UNIT, QUOTA_UNIT)
-            if (!decremented.changes) {
-              const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
-              raceErr.code = 'POOL_RACE'
-              throw raceErr
+            // 🔴 v1.13.506：邻近复用命中（nearReuse）本次**没调上游 ⇒ 不扣池**（业主拍板），
+            //   只扣 B 的用户配额（purchases.quota_used=1，闸门按 Σquota_used 计）；池=0 也可成交。
+            if (!nearReuse) {
+              const decremented = db.prepare(
+                `UPDATE admin_quota SET remaining_quota = remaining_quota - ? WHERE id = 1 AND remaining_quota >= ?`
+              ).run(QUOTA_UNIT, QUOTA_UNIT)
+              if (!decremented.changes) {
+                const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
+                raceErr.code = 'POOL_RACE'
+                throw raceErr
+              }
             }
 
             // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）。
@@ -651,14 +672,16 @@ router.post('/query', authenticate, async (req, res) => {
         success: querySuccess,
         refunded: isEmptyData,
         fromCache: false,                       // v1.13.463：只表示「未扣费」，跨 owner 复用不算
-        cacheOwner: anyCache ? 'other' : 'fresh',
+        // v1.13.506：邻近复用（未打上游但照扣 B 1 次）沿用既有 'other' 语义：前端按「已付费」统计
+        cacheOwner: nearReuse ? 'other' : 'fresh',
         wkt: wkt,
         centerWgs: gcj02ToWgs84(centerLng, centerLat),
         data: result,
         quotaUsed: actualQuotaUsed,
         // 🔴 v1.13.463：原先无条件返 `available`（= 扣费**前**的池值），成功时前端照抄会多显示 1 次。
         //   口径：没扣费（空数据/失败）才用扣前值，成功必须是扣后值。
-        remainingQuota: isEmptyData
+        //   v1.13.506：邻近复用不扣池 ⇒ 池值保持 available。
+        remainingQuota: isEmptyData || nearReuse
           ? available
           : Math.max(0, Number(available) - Number(actualQuotaUsed)),
         purchaseId: purchaseId || null  // 本次查询产生的记录ID（供导出报表使用）
@@ -760,23 +783,27 @@ function distMeters(lng1, lat1, lng2, lat2) {
  *      **本次真正用到的那条记录**（缓存/自购/复用三种来源各不相同，⛔ 不能按门店名猜）。
  */
 function chargeAndRecord(db, user, opts = {}) {
-  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData } = opts
+  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData, skipPool = false } = opts
   // ⚠️ opts.cacheHit 保留在调用方签名里（历史语义），v1.13.463 起不再用它决定写不写缓存：
   //    无论数据来自别人的缓存还是上游，只要扣了我的钱，就必须给我自己留一份。
-  const remaining = Number(gate?.pool) - 1
+  // v1.13.506：skipPool=true ⇒ 邻近复用命中（本次没调上游）⇒ 不扣 admin_quota 池，只扣用户配额。
+  const remaining = Number(gate?.pool) - (skipPool ? 0 : 1)
   let purchaseId = null
   db.beginTx()
   try {
     // 🔴 v1.13.464（B 口径）：条件扣减，与 /query 同一条铁律 —— 池是与联通结算的硬边界，
     //   `UPDATE` 必须自带 `remaining_quota >= 1`，否则跨账号并发会把池扣成负数。
     //   没扣到行 ⇒ 抛 POOL_RACE，由下面的 catch 转成 409（不交付数据、不写履历）。
-    const decremented = db.prepare(
-      `UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1 AND remaining_quota >= 1`
-    ).run()
-    if (!decremented.changes) {
-      const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
-      raceErr.code = 'POOL_RACE'
-      throw raceErr
+    // 🔴 v1.13.506：skipPool（邻近复用）跳过池扣减，池=0 也能按 B 自己的额度成交。
+    if (!skipPool) {
+      const decremented = db.prepare(
+        `UPDATE admin_quota SET remaining_quota = remaining_quota - 1 WHERE id = 1 AND remaining_quota >= 1`
+      ).run()
+      if (!decremented.changes) {
+        const raceErr = new Error('配额刚被其他操作用尽（并发），本次未扣费、未生成履历')
+        raceErr.code = 'POOL_RACE'
+        throw raceErr
+      }
     }
     const ins = db.prepare(`
       INSERT INTO purchases (user_id, store_name, store_type, center_lng, center_lat, radius,
@@ -821,12 +848,15 @@ function chargeAndRecord(db, user, opts = {}) {
  *
  * 取数优先级：
  *   ① purchases        —— 同账号 + 同半径 + 坐标 10m 内 + status=active + 含 1001 ⇒ **0 费用**
- *   ② smartsteps_cache —— 同坐标（5 位小数）+ 同半径 + services 含 1001
- *                         ⇒ **照常扣 1 次并写本人的 purchases**（缓存只省上游调用费，不是免单凭据）
+ *   ②a smartsteps_cache（**本人的行**，同坐标 5 位小数 + services 含 1001）⇒ **0 费用**（own-cache）
+ *   ②b 跨账号邻近复用（v1.13.506，findNearbyReuse）：同月 + 同半径 + 距离 ≤ 按半径缩放容差
+ *                         + 服务码含 1001 ⇒ 不打上游，**照扣 1 次并写本人的 purchases/缓存**（fetchPointPopulation 口径下仅 ① 免费）
  *   ③ 都没有 → 配额闸门 → 调联通（扣 1 次）→ 同事务写 purchases + cache
  *
- * 🔴 复用**不要求同月份**：已购数据就是那个月的事实，把 dataMonth 如实回传让调用方判断
+ * 🔴 同账号复用（①）**不要求同月份**：已购数据就是那个月的事实，把 dataMonth 如实回传让调用方判断
  *    要不要刷新。强行要求同月等于「过期就重新收费」，那是坑用户。
+ * 🔴 跨账号邻近复用（②b，v1.13.506）**必须同月**（cityMonth 与候选行一致）：不同月的数据口径不同，
+ *    拿 A 在别的月份买的结果顶 B 这个月的账期属于造数。targetMonth 为空（未指定账期）⇒ 不走 ②b。
  *
  * @returns {Promise<{ok:boolean, status?:number, body:object}>} 不直接写 res，便于批量串行调用
  */
@@ -924,10 +954,8 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
                         AND services LIKE '%1001%'`
     const ownRow = db.prepare(`${baseSel} AND user_id = ? ORDER BY city_month DESC LIMIT 1`)
       .get(lngKey, latKey, radius, me)
-    const anyRow = ownRow
-      ? null
-      : db.prepare(`${baseSel} ORDER BY user_id DESC, city_month DESC LIMIT 1`)
-        .get(lngKey, latKey, radius)
+    // v1.13.506：不再按「精确同坐标」查他人缓存（anyRow），改用 nearbyReuse 统一匹配
+    //   （同月 + 同半径 + 按半径缩放容差 + 含 1001；来源覆盖 cache 与 purchases）
 
     if (ownRow) {
       const ownPop = parsePopulation1001(ownRow.result_data)
@@ -969,43 +997,50 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
       }
     }
 
-    if (anyRow) {
-      const pop = parsePopulation1001(anyRow.result_data)
-      if (pop) {
-        const cacheMonth = anyRow.city_month || ''
-        // 探测：只告知「有数据可查」，⛔ 绝不把 population 回给前端 —— 回了就等于白拿
-        if (probeOnly) {
-          return {
-            ok: true,
-            body: {
-              success: true,
-              source: 'cache',
-              radius,
-              population: null,
-              dataMonth: cacheMonth,
-              reused: null,
-              quotaUsed: 0,
-              message: '该位置已有可查数据，取数消耗 1 次配额（无需重复调用联通）'
+    // ── ②b 跨账号邻近复用（v1.13.506）────────────────────────────────
+    //   A 买过的位置/月份，B 在「同半径 + 同月 + 距离 ≤ 按半径缩放容差」内取数 ⇒ 不打上游；
+    //   B 照扣 1 次用户配额、写自己的履历/缓存；不扣平台 admin_quota 池（池=0 也可成交）。
+    //   来源同时覆盖 smartsteps_cache 与 purchases（他人 active 历史购买）。
+    //   静默复用：响应不暴露 A 的账号/点位（reused 仍为 null、purchaseId 是 B 本次自己的行）。
+    const targetMonth = String(opts.cityMonth || '').trim()
+    if (targetMonth) {
+      const near = findNearbyReuse(db, {
+        viewerId: me, lng: gLng, lat: gLat, radius,
+        cityMonth: targetMonth, wantCodes: ['1001']
+      })
+      if (near) {
+        const pop = parsePopulation1001(near.data)
+        if (pop) {
+          // 探测：只告知「有数据可查」，⛔ 绝不把 population 回给前端 —— 回了就等于白拿
+          if (probeOnly) {
+            return {
+              ok: true,
+              body: {
+                success: true,
+                source: 'cache',
+                radius,
+                population: null,
+                dataMonth: targetMonth,
+                reused: null,
+                quotaUsed: 0,
+                message: '该位置已有可查数据，取数消耗 1 次配额（无需重复调用联通）'
+              }
             }
           }
-        }
-        let apiResult = null
-        try { apiResult = JSON.parse(anyRow.result_data) } catch { /* 坏缓存 ⇒ 落到 ③ 重新取 */ }
-        if (apiResult) {
-          // 真取数：与调上游走**同一道闸门 + 同一段落库**（chargeAndRecord）
-          const gate = checkQuota(db, user?.id, 1, { role: user?.role })
+          // 真取数：不占物理池（skipPool），只扣 B 自己的用户配额；与上游共用 chargeAndRecord 落库
+          const gate = checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })
           if (!gate.ok) {
             const err = buildGateError(gate)
             return { ok: false, status: err.status, body: err.body }
           }
-          const month = cacheMonth || await resolveLatestCityMonth()
           const rec = chargeAndRecord(db, user, {
-            gate, lng: gLng, lat: gLat, radius, cityMonth: month,
-            storeName, storeType, resultData: apiResult, cacheHit: false  // v1.13.463：别人的行 ⇒ 给我自己写一份
+            gate, lng: gLng, lat: gLat, radius, cityMonth: targetMonth,
+            storeName, storeType, resultData: near.data, cacheHit: false, skipPool: true
           })
           // 🔴 v1.13.464：把 chargeAndRecord 的 status/code 透出去（POOL_RACE ⇒ 409），
           //   否则并发把池用尽时前端只看到 500「落库失败」，会误导成重试就好。
           if (!rec.ok) return { ok: false, status: rec.status || 500, body: { message: rec.message, ...(rec.code ? { code: rec.code } : {}) } }
+          console.log(`[near-reuse] #${me} 复用附近已购 table=${near.table}#${near.id} dist=${near.distanceMeters.toFixed(1)}m（报告/选址口径 1001）`)
           return {
             ok: true,
             body: {
@@ -1013,7 +1048,7 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
               source: 'cache',
               radius,
               population: pop,
-              dataMonth: month,
+              dataMonth: targetMonth,
               purchaseId: rec.purchaseId || null,
               reused: null,
               quotaUsed: 1,

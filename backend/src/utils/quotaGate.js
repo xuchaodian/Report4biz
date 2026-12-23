@@ -34,8 +34,11 @@ import { getPoolRemaining, getOwnQuota, isOrgMember, isQuotaGateDisabled } from 
  * @param {number|null} userId  调用者账号 id（第三方 API Key 场景传 null）
  * @param {number}  [need=1]    本次需要消耗的次数
  * @param {Object}  [opts]
- * @param {string}  [opts.role]      账号角色（'admin' 直接放行）
+ * @param {string}  [opts.role]      账号角色（兼容保留；admin 不再例外，见 446）
  * @param {boolean} [opts.isApiKey]  第三方 API Key 调用（无用户身份，仅校验物理池）
+ * @param {boolean} [opts.skipPool=false] v1.13.506：本次命中跨账号「邻近复用」，
+ *                                    不调上游 ⇒ 不占物理池（池=0 仍可按自己额度成交）。
+ *                                    只跳过①池校验，④账号授权余额照查、照扣。
  * @returns {{
  *   ok: boolean,
  *   reason?: 'pool_exhausted'|'own_exhausted',
@@ -45,12 +48,13 @@ import { getPoolRemaining, getOwnQuota, isOrgMember, isQuotaGateDisabled } from 
  *   isOrgMember?: boolean
  * }}
  */
-export function checkQuota(db, userId, need = 1, { role, isApiKey = false } = {}) {
+export function checkQuota(db, userId, need = 1, { role, isApiKey = false, skipPool = false } = {}) {
   const pool = getPoolRemaining(db)
 
   // ① 物理池永远先校验（所有账号，含 admin）
   //    上游真的调不动时，谁都不能放行 —— 这是与联通结算的硬边界
-  if (pool < need) {
+  //    v1.13.506：命中邻近复用（skipPool）时本次不调上游，不占池，池=0 也能卖
+  if (!skipPool && pool < need) {
     return { ok: false, reason: 'pool_exhausted', pool, need }
   }
 
