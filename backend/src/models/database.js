@@ -1090,6 +1090,7 @@ export async function initDatabase() {
       quota_used INTEGER DEFAULT 0,
       status TEXT DEFAULT 'active',
       result_data TEXT,
+      reuse_source TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id)
     )
@@ -1121,6 +1122,15 @@ export async function initDatabase() {
   }
   try {
     db.run(`ALTER TABLE purchases ADD COLUMN store_type TEXT`)
+  } catch (e) {
+    // 字段已存在，忽略
+  }
+  // v1.13.507：履历行标记「这单数据是不是跨账号邻近复用来的」（v1.13.506 起才有这个概念）。
+  //   NULL  = 真调联通上游取的（含 506 之前的所有历史行）；
+  //   'near'= 跨账号邻近复用成交（A 买过、B 在容差内复用；照扣 B 1 次、不扣池、不调上游）。
+  //   用途：管理端「用户管理」按账号统计复用次数 + 全库合计；⛔ 不用于对外响应（静默复用不变）。
+  try {
+    db.run(`ALTER TABLE purchases ADD COLUMN reuse_source TEXT`)
   } catch (e) {
     // 字段已存在，忽略
   }

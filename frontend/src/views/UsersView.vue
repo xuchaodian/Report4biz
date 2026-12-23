@@ -136,6 +136,17 @@
               共 <b>{{ roleSummary.total }}</b> 人：VIP <b>{{ roleSummary.vip }}</b> / 普通 <b>{{ roleSummary.normal }}</b> / 管理员 <b>{{ roleSummary.admin }}</b>
             </span>
           </el-tooltip>
+          <!-- v1.13.507：平台复用合计（跨账号邻近复用成交单数）。同样是全库口径、不受公司筛选影响。
+               WCAG 2.5.3：aria-label 以可见文案开头，再补口径说明。 -->
+          <el-tooltip
+            content="全库累计：跨账号邻近复用成交单数（同位置同月、同半径、距离 ≤ 半径×10% 且 ≤250m 的他人已购数据）。每 1 单＝不调联通、不扣平台池，仍照扣该用户 1 次配额；不受「按公司筛选」影响。仅统计 v1.13.506 起留痕的复用单"
+            placement="top"
+            :show-after="0"
+          >
+            <span class="reuse-total" :aria-label="reuseTotalLabel">
+              平台复用 <b>{{ reuseTotal }}</b> 次
+            </span>
+          </el-tooltip>
         </div>
       </div>
       <el-table
@@ -211,6 +222,17 @@
           </template>
           <template #default="{ row }">
             <el-tag type="warning" effect="plain">{{ row.cumulativeUsed ?? 0 }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="reuseCount" label="复用次数" width="100" align="center">
+          <template #header>
+            <el-tooltip content="该账号通过「跨账号邻近复用」成交的单数（同位置同月、同半径、距离 ≤ 半径×10% 且 ≤250m 的他人已购数据）：复用单照扣本账号 1 次配额，但不调联通、不扣平台池。仅统计 v1.13.506 起" placement="top">
+              <span class="th-help">复用次数</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <el-tag v-if="row.reuseCount > 0" type="success" effect="plain">{{ row.reuseCount }}</el-tag>
+            <span v-else style="color: var(--text-secondary);">0</span>
           </template>
         </el-table-column>
         <el-table-column prop="created_at" label="注册时间" width="110">
@@ -937,6 +959,11 @@ const roleSummaryText = computed(
 const roleSummaryLabel = computed(
   () => `${roleSummaryText.value}。全库注册账号，不受「按公司筛选」影响；已停用账号仍计入`
 )
+// v1.13.507：全库「跨账号邻近复用」成交合计（来自 GET /users 的 reuseTotal，**全表口径**、不受公司筛选影响）
+const reuseTotal = ref(0)
+const reuseTotalLabel = computed(
+  () => `平台复用 ${reuseTotal.value} 次。全库累计跨账号邻近复用成交单数（同位置同月、同半径、距离 ≤ 半径×10% 且 ≤250m 的他人已购数据）：每 1 单不调联通、不扣平台池，仍照扣该用户 1 次配额；不受「按公司筛选」影响；仅统计 v1.13.506 起留痕的复用单`
+)
 // v1.13.202：「最后一个管理员」保护所需 —— 库内管理员总数（来自 GET /users，**不受公司筛选影响**）。
 // ⚠️ 权威校验在后端 PUT /users/:id，这里只用于禁用非 admin 选项 + 说明原因。
 // 默认 0（＝不拦截）⇒ 请求异常/字段缺失时退回改动前行为，绝不误禁用。
@@ -1493,6 +1520,8 @@ const fetchUsers = async () => {
     if (typeof data.adminCount === 'number') {
       adminCount.value = data.adminCount
     }
+    // v1.13.507：平台复用合计（全库口径，不随公司筛选变化；字段缺失/旧后端 ⇒ 归 0）
+    reuseTotal.value = typeof data.reuseTotal === 'number' ? data.reuseTotal : 0
     // 更新配额信息
     if (data.quotaInfo) {
       quotaInfo.value = data.quotaInfo
@@ -1987,6 +2016,13 @@ onUnmounted(() => {
     b {
       color: #333;
       font-weight: 600;
+    }
+
+    /* v1.13.507：平台复用合计与左侧「共 N 人」之间用一条细竖线分隔 */
+    .reuse-total {
+      margin-left: 12px;
+      padding-left: 12px;
+      border-left: 1px solid #e4e7ed;
     }
   }
 }

@@ -55,19 +55,24 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
         SELECT
           COALESCE((SELECT SUM(quota_used) FROM purchases WHERE user_id = ? AND status = 'active'), 0) AS usedActive,
           COALESCE((SELECT SUM(quota_used) FROM purchases WHERE user_id = ?), 0) AS usedAll,
-          COALESCE((SELECT SUM(change_amount) FROM quota_history WHERE user_id = ?), 0) AS cumAllocated
-      `).get(user.id, user.id, user.id)
+          COALESCE((SELECT SUM(change_amount) FROM quota_history WHERE user_id = ?), 0) AS cumAllocated,
+          COALESCE((SELECT COUNT(*) FROM purchases WHERE user_id = ? AND status = 'active' AND reuse_source = 'near'), 0) AS reuseCount
+      `).get(user.id, user.id, user.id, user.id)
       const usedQuota = agg?.usedActive || 0
       const cumulativeUsed = agg?.usedAll || 0
+      // v1.13.507：该账号「跨账号邻近复用」成交次数（只认 506 起留痕的 reuse_source='near'）。
+      //   口径与「消费次数」一致（仅 active）：复用单照扣该账号 1 次配额，所以它是消费次数的子集；
+      //   对平台而言每 1 单省 1 次联通上游调用、不扣 admin_quota 池。⛔ 不等于「剩余次数/累计配额」。
+      const reuseCount = agg?.reuseCount || 0
       // 与 purchase.js:88 同口径：Σ 为 0 时回落到 users.quota（老账号无 quota_history 基线记录）
       const cumulativeTotal = agg?.cumAllocated || (user.quota || 0)
 
       if (user.role === 'admin') {
         // admin 用户不显示剩余配额（由 quotaInfo 统一提供）
-        return { ...user, remainingQuota: null, usedQuota, cumulativeTotal, cumulativeUsed }
+        return { ...user, remainingQuota: null, usedQuota, cumulativeTotal, cumulativeUsed, reuseCount }
       }
       const remainingQuota = Math.max(0, (user.quota || 0) - usedQuota)
-      return { ...user, remainingQuota, usedQuota, cumulativeTotal, cumulativeUsed }
+      return { ...user, remainingQuota, usedQuota, cumulativeTotal, cumulativeUsed, reuseCount }
     })
 
     // v1.13.202：库内管理员总数（**全表计数，不受 company 筛选影响**）——供前端「最后一个管理员」
@@ -91,6 +96,13 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
       }
     }
     roleCounts.total = db.prepare(`SELECT COUNT(*) AS c FROM users`).get()?.c || 0
+
+    // v1.13.507：全库「跨账号邻近复用」成交单数（每 1 单 = 省 1 次联通上游调用 + 不扣平台池）。
+    //   与 roleCounts 同一惯例：**全表口径，不受 company 筛选影响**（平台业绩总量，不随列表跳动）。
+    //   ⚠️ 只认 v1.13.506 起留痕的 reuse_source='near'（仅 active）；506 之前无留痕，历史为 0、⛔ 不可回填。
+    const reuseTotal = db.prepare(
+      `SELECT COUNT(*) AS c FROM purchases WHERE status = 'active' AND reuse_source = 'near'`
+    ).get()?.c || 0
 
     // 计算已分配的配额总和（v1.13.446 起**含 admin**）
     // **admin 也计入已分配** —— 闸门不再对 admin 例外，它手里的额度是真实占用的池。
@@ -119,6 +131,7 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
       users: usersWithQuota,
       adminCount,
       roleCounts,   // v1.13.465：全库角色分布（标题行「共 N 人：VIP/普通/管理员」）
+      reuseTotal,   // v1.13.507：全库跨账号邻近复用成交单数（标题行「平台复用 N 次」）
       quotaInfo: {
         initialQuota,     // 初始总配额（我手动输入的值）
         remainingQuota,   // 当前剩余配额（实际可查询的次数）

@@ -589,8 +589,8 @@ router.post('/query', authenticate, async (req, res) => {
           const insertResult = db.prepare(`
             INSERT INTO purchases (
               user_id, store_name, store_type, center_lng, center_lat, radius,
-              city_month, quota_used, status, result_data
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              city_month, quota_used, status, result_data, reuse_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             req.user.id,
             storeName || '',
@@ -610,7 +610,10 @@ router.post('/query', authenticate, async (req, res) => {
             effectiveMonth,
             actualQuotaUsed,
             recordStatus,
-            JSON.stringify({ querySuccess, apiResult: result, refunded: isEmptyData })
+            JSON.stringify({ querySuccess, apiResult: result, refunded: isEmptyData }),
+            // v1.13.507：留痕「这单是不是跨账号邻近复用」（管理端用户管理统计「复用次数」用）。
+            //   NULL = 真调上游 / 失败单；'near' = 邻近复用成交（506）。静默复用的对外响应口径不变。
+            nearReuse ? 'near' : null
           )
           purchaseId = insertResult.lastInsertRowid
 
@@ -807,13 +810,16 @@ function chargeAndRecord(db, user, opts = {}) {
     }
     const ins = db.prepare(`
       INSERT INTO purchases (user_id, store_name, store_type, center_lng, center_lat, radius,
-                             city_month, quota_used, status, result_data)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'active', ?)
+                             city_month, quota_used, status, result_data, reuse_source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)
     `).run(
       user.id, String(storeName || '').slice(0, 100), storeType || 'report',
       lng, lat, JSON.stringify([radius]),
       cityMonth,
-      JSON.stringify({ querySuccess: true, apiResult: resultData, refunded: false })
+      JSON.stringify({ querySuccess: true, apiResult: resultData, refunded: false }),
+      // v1.13.507：skipPool = 邻近复用命中（v1.13.506）⇒ 留痕 'near'（管理端统计「复用次数」）；
+      //   真调上游/其他复用路径 ⇒ NULL
+      skipPool ? 'near' : null
     )
     purchaseId = Number(ins.lastInsertRowid) || null
     // v1.13.463：**我付了钱 ⇒ 必须给我自己留一份**（user_id=我 + 本次 purchaseId）。
