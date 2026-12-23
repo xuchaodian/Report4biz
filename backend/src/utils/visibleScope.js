@@ -151,6 +151,58 @@ export function placeholders(n) {
 }
 
 /**
+ * 购买履历「admin 全量只读」可见域（v1.13.505）
+ *
+ * 用户拍板（2026-12-23）：id=1 的平台 admin 在自己账号的「购买履历」里查看全系统用户的购买记录
+ * （列表 / 详情 / 来源筛选 / 详情内导出），**只读、不复制数据行、不动任何写路径**。
+ *
+ * 为什么单独开一个入口，而不是放宽 visibleScope / readableUserIds：
+ *   · 原铁律「admin 刻意不放大」仍适用于 markers / competitors / 销售额 / 配额等其它读端点；
+ *   · 只有购买履历这一条读链路生效，且**仅当 id === 1 且库内 role === 'admin'**
+ *     （以库内角色为准，不信 JWT 快照；id=1 被降权或别的 admin 账号都不算）。
+ *   · 配额口径端点（/quota、/quota-history）仍按 req.user.id 自己，不在本入口范围。
+ *
+ * @returns {{ ids:number[], self:number, allAccess:boolean }}
+ *   allAccess=true ⇒ 调用方（仅 /history）放宽 LIMIT；false ⇒ 与原 visibleScope 完全一致
+ */
+export const ROOT_ADMIN_USER_ID = 1
+
+export function historyScope(db, viewerUserId) {
+  const self = Number(viewerUserId)
+  const base = visibleScope(db, self)
+  if (self !== ROOT_ADMIN_USER_ID) return { ...base, allAccess: false }
+  const me = db.prepare('SELECT role FROM users WHERE id = ?').get(self)
+  if (!me || me.role !== 'admin') return { ...base, allAccess: false }
+  const rows = db.prepare(
+    `SELECT DISTINCT user_id FROM purchases WHERE user_id > 0 ORDER BY user_id ASC`
+  ).all() || []
+  const ids = [self]
+  for (const r of rows) {
+    const id = Number(r.user_id)
+    if (id && id !== self) ids.push(id)
+  }
+  return { ...base, ids, allAccess: true }
+}
+
+/**
+ * 购买履历接口回传的可见域摘要（含 admin 全量只读分支）。
+ * 非 admin 全量时与原 scopeSummary 完全同形，仅多一个 `allAccess:false` 字段。
+ */
+export function historyScopeSummary(db, viewerUserId) {
+  const s = historyScope(db, viewerUserId)
+  if (!s.allAccess) return { ...scopeSummary(db, viewerUserId), allAccess: false }
+  const labels = sourceLabels(db, viewerUserId, s.ids)
+  return {
+    isOrgOwner: s.isOrgOwner,
+    orgName: s.org?.name || null,
+    visibleCount: s.ids.length,
+    sources: s.ids.map(id => labels.get(id)).filter(Boolean),
+    blockedByPullOff: [],
+    allAccess: true
+  }
+}
+
+/**
  * 回传给前端的可见域摘要（供 UI 渲染「来源」下拉与标注）。
  * ⚠️ 只回展示名与开关，**不回配额、不回任何业务数据**。
  */

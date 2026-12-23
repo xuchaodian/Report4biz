@@ -214,8 +214,11 @@ describe('D. /history 回布尔 is_import（v1.13.444）', () => {
     const route = src.slice(start, next > start ? next : src.length)
     // 切片自检：既要真截到路由体，又不能把整份文件吃掉
     expect(route.length).toBeLessThan(src.length)
-    expect(route).toContain('AS is_import')
+    // v1.13.505：is_import 从主查询拆成独立 importedIds 查询（主查询里 LIKE×窗口会倍增耗时），
+    //   判据仍是同一个 IMPORT_FLAG_SQL；映射处直接消费 importedIds。
     expect(route).toContain('IMPORT_FLAG_SQL')
+    expect(route).toContain('importedIds')
+    expect(route).toMatch(/is_import:\s*importedIds\.has\(Number\(p\.id\)\)/)
     expect(route).not.toContain('"importMeta"')
   })
 })

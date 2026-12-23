@@ -280,6 +280,10 @@
             :value="s.userId"
           />
         </el-select>
+        <!-- v1.13.505：id=1 的 admin 购买履历为全量只读视图（不复制数据行） -->
+        <el-tag v-if="historyAllAccess" type="info" size="small" effect="plain" title="管理员账号可查看并导出全系统用户的购买履历；只读，不影响各账号配额">
+          管理员全量视图（只读）
+        </el-tag>
         <el-tag v-if="historyPullOffNames.length" type="warning" size="small" effect="plain">
           已关闭共享：{{ historyPullOffNames.join('、') }}
         </el-tag>
@@ -1102,6 +1106,8 @@ const filterCityMonth = ref('')
 const filterSource = ref('all')
 const historySourceOptions = ref([])
 const historyPullOffNames = ref([])
+// v1.13.505：仅 id=1 的 admin 为 true（后端 historyScope 全量只读分支）
+const historyAllAccess = ref(false)
 
 // 筛选选项（从历史数据中提取）
 const storeTypeOptions = ['已开业', '重点候选', '一般候选']
@@ -1799,6 +1805,7 @@ const loadPurchaseHistory = async () => {
     historyList.value = data.purchases || []
     // v1.13.157 集团可见域：来源清单（>1 才显示「来源」筛选与列）+ 已关闭共享的成员提示
     historySourceOptions.value = data.sources || []
+    historyAllAccess.value = !!data.allAccess
     historyPullOffNames.value = (data.blockedByPullOff || []).map(b => b.name).filter(Boolean)
     // 防御：切账号后旧选中的来源可能已不在可见域内 ⇒ 回落「全部来源」，避免筛出空列表
     if (historySourceOptions.value.length <= 1 ||
@@ -1811,6 +1818,7 @@ const loadPurchaseHistory = async () => {
     historyList.value = []
     historySourceOptions.value = []
     historyPullOffNames.value = []
+    historyAllAccess.value = false
   } finally {
     historyLoading.value = false
   }

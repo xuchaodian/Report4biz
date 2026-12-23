@@ -11,7 +11,7 @@ import { buildSummaryValues, summaryValue } from '../utils/unicomSummaryValues.j
 import { UNICOM_SUMMARY_COLS } from '../utils/unicomSummaryCols.js'
 import { mapWithConcurrency } from '../utils/concurrency.js'
 import { PURCHASE_SHARE_SECRET } from '../config.js'
-import { visibleScope, readableUserIds, sourceLabels, placeholders, scopeSummary } from '../utils/visibleScope.js'
+import { visibleScope, readableUserIds, sourceLabels, placeholders, scopeSummary, historyScope, historyScopeSummary } from '../utils/visibleScope.js'
 import { STORE_ONLY_SQL, storeOnlySql, IMPORT_FLAG_SQL, isReportPurchase, isDistrictPurchase, storeTypeLabel, REPORT_SOURCE_NOTE, DISTRICT_SOURCE_NOTE, storedServiceCodes } from '../utils/purchaseScope.js'
 import { resolveCompBrands, resolveCompBrandsByStore, competitorWhere } from '../utils/competitorScope.js'
 import NodeCache from 'node-cache'
@@ -95,7 +95,9 @@ const runExec = (cmd, timeout = 30000) => new Promise((resolve, reject) => {
  * @returns {{userId:number, storeName:string}|null} null = 不在可见域（调用方回 404）
  */
 function visiblePurchaseRow(db, viewerId, purchaseId) {
-  const ids = readableUserIds(db, viewerId)
+  // v1.13.505：详情内导出（Excel/PDF/地图）与详情读取共用同一可见域；
+  //   id=1 的 admin（库内 role='admin'）可导出任意账号的记录（只读）。
+  const ids = historyScope(db, viewerId).ids
   const row = db.prepare(
     `SELECT user_id, store_name FROM purchases WHERE id = ? AND user_id IN (${placeholders(ids.length)})`
   ).get(purchaseId, ...ids)
@@ -269,7 +271,9 @@ router.post('/buy', authenticate, (req, res) => {
 router.get('/history', authenticate, (req, res) => {
   try {
     const db = getDb()
-    const vis = visibleScope(db, req.user.id)
+    // v1.13.505：id=1 的 admin（库内 role='admin'）走 historyScope 全量只读
+    //   （列表/筛选/来源标注）；其它账号行为与原 visibleScope 完全一致。
+    const vis = historyScope(db, req.user.id)
     const ids = vis.ids
     const labels = sourceLabels(db, req.user.id, ids)
 
@@ -290,39 +294,59 @@ router.get('/history', authenticate, (req, res) => {
     for (const id of ids) quotaByUser.set(Number(id), Number(qStmt.get(id)?.quota || 0))
 
     // 查询购买记录，关联门店表获取城市/区县/门店编号，并计算当日流水号
+    // 🔴 v1.13.505 性能修复（放 admin 全量 1501 条时暴露，实测会卡死后端 60s+）：
+    //   ① 原 `day_seq` 用相关标量子查询（对每行再扫本账号历史行）⇒ O(n²)：
+    //      native sqlite3 下 uid=4（846 行）单次 52s、6 账号全量 70s；
+    //      换成窗口累计（按 user_id + 日期分组、id 升序累加 active 计数）语义等价，6 账号约 0.2s。
+    //   ② 原 `${IMPORT_FLAG_SQL}` 放在主查询里，与窗口同算时会被反复求值（+2s）；
+    //      拆成独立轻量查询只取命中的 id，再在 JS 里打 `is_import`（判据仍唯一来自 IMPORT_FLAG_SQL）。
     const purchases = db.prepare(`
+      WITH base AS (
+        SELECT
+          p.id,
+          p.user_id,
+          p.store_name,
+          p.store_type,
+          p.center_lng,
+          p.center_lat,
+          p.radius,
+          p.city_month,
+          p.quota_used,
+          p.status,
+          p.created_at,
+          substr(p.created_at, 1, 10) as order_date,
+          SUM(CASE WHEN p.status = 'active' THEN 1 ELSE 0 END) OVER (
+            PARTITION BY p.user_id, substr(p.created_at, 1, 10)
+            ORDER BY p.id
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+          ) as day_seq
+        FROM purchases p
+        WHERE p.user_id IN (${placeholders(ids.length)}) AND ${statusWhere}
+      )
       SELECT
-        p.id,
-        p.user_id,
-        p.store_name,
-        p.store_type,
-        p.center_lng,
-        p.center_lat,
-        p.radius,
-        p.city_month,
-        p.quota_used,
-        p.status,
-        p.created_at,
-        ${IMPORT_FLAG_SQL} AS is_import,
+        b.*,
         COALESCE(m.city, sc.city) as city,
         COALESCE(m.district, sc.district) as district,
-        m.store_code,
-        substr(p.created_at, 1, 10) as order_date,
-        (SELECT COUNT(*) FROM purchases p2
-          WHERE p2.user_id = p.user_id AND p2.status = 'active'
-            AND substr(p2.created_at, 1, 10) = substr(p.created_at, 1, 10)
-            AND p2.id <= p.id) as day_seq
-      FROM purchases p
-      LEFT JOIN markers m ON m.name = p.store_name AND m.user_id = p.user_id
+        m.store_code
+      FROM base b
+      LEFT JOIN markers m ON m.name = b.store_name AND m.user_id = b.user_id
       LEFT JOIN store_candidates sc ON sc.id = (
         SELECT c2.id FROM store_candidates c2
-         WHERE c2.user_id = p.user_id AND c2.name = p.store_name
+         WHERE c2.user_id = b.user_id AND c2.name = b.store_name
          ORDER BY c2.updated_at DESC LIMIT 1
       )
-      WHERE p.user_id IN (${placeholders(ids.length)}) AND ${statusWhere}
-      ORDER BY p.created_at DESC
-      LIMIT 500
+      ORDER BY b.created_at DESC
+      ${vis.allAccess ? '' : 'LIMIT 500'}
     `).all(...ids)
+
+    // Excel 导入行 id 集合（判据仍是 IMPORT_FLAG_SQL，只查 id 不查宽列）
+    const importedIds = new Set(
+      db.prepare(`
+        SELECT id FROM purchases p
+         WHERE p.user_id IN (${placeholders(ids.length)}) AND ${statusWhere}
+           AND ${IMPORT_FLAG_SQL}
+      `).all(...ids).map(r => Number(r.id))
+    )
 
     // 计算每笔订单购买后的剩余配额（按所属账号分组；SQL 倒序 → 先翻正序算完再翻回）
     // ⚠️ 失败行 quota_used 恒为 0，不参与累计（留 `status === 'active'` 判断是防历史脏数据）
@@ -374,9 +398,9 @@ router.get('/history', authenticate, (req, res) => {
         remaining: remainingByRowId.get(p.id),  // 该订单购买后的剩余配额（所属账号口径）
         created_at: p.created_at,
         // v1.13.444：这一行是「Excel 导入」还是「真调联通购买」。
-        //   SQL 表达式回 0/1，这里统一成布尔 —— 前端 ⛔ 不要自己再按 result_data 猜。
+        //   v1.13.505：主查询不再带 LIKE（宽度+窗口叠加会倍增耗时），改用 importedIds（同源 IMPORT_FLAG_SQL）。
         //   与 /by-store 同一判据（IMPORT_FLAG_SQL），两处口径必须一致。
-        is_import: !!p.is_import,
+        is_import: importedIds.has(Number(p.id)),
         // 来源（集团视角「这是谁买的」）
         owner_user_id: Number(p.user_id),
         owner_name: label.name,
@@ -394,7 +418,7 @@ router.get('/history', authenticate, (req, res) => {
       radius_display: formatRadiusDisplay(p.radius)
     }))
 
-    res.json({ purchases: enriched, ...scopeSummary(db, req.user.id) })
+    res.json({ purchases: enriched, ...historyScopeSummary(db, req.user.id) })
   } catch (error) {
     console.error('获取历史失败:', error)
     res.status(500).json({ message: '获取历史失败' })
@@ -408,7 +432,8 @@ router.get('/history', authenticate, (req, res) => {
  */
 router.get('/visible-scope', authenticate, (req, res) => {
   try {
-    res.json(scopeSummary(getDb(), req.user.id))
+    // v1.13.505：与 /history 同源（admin 全量只读分支由 historyScopeSummary 统一给出）
+    res.json(historyScopeSummary(getDb(), req.user.id))
   } catch (error) {
     console.error('获取可见域失败:', error)
     res.status(500).json({ message: '获取可见域失败' })
@@ -574,7 +599,8 @@ router.get('/export-batch', authenticate, async (req, res) => {
   //   因此必须把**行所属账号**的 user_id 传给脚本，不能传 req.user.id
   //   （否则集团 owner 导出子公司的记录时脚本查不到行 → 静默失败）。
   //   授权判断在 Node 侧先用「可见域」完成，脚本只负责渲染。
-  const vis = visibleScope(db, req.user.id)
+  //   v1.13.505：与 /history 同源（id=1 的 admin 在「导出报表」批量导出时也能导出全量账号记录）。
+  const vis = historyScope(db, req.user.id)
   const visLabels = sourceLabels(db, req.user.id, vis.ids)
   const visRowStmt = db.prepare(
     // 🔴 v1.13.439：排除 report / district 行 —— 这两类没有门店半径，
@@ -696,7 +722,8 @@ router.get('/:id', authenticate, (req, res) => {
     // ★ v1.13.156 集团可见域：集团 owner 可打开子公司的购买记录详情。
     //   🔴 越权防线就在这里 —— 把 id 的筛选范围锁进「可见域」，
     //      绝不能只按 id 取行（否则 = 任意购买记录读取漏洞，与 145 提权同类）。
-    const vis = visibleScope(db, req.user.id)
+    //   v1.13.505：id=1 的 admin（库内 role='admin'）可见全量账户的购买记录（只读）。
+    const vis = historyScope(db, req.user.id)
 
     const purchase = db.prepare(`
       SELECT
@@ -890,7 +917,8 @@ router.get('/:id/competitors-for-map', authenticate, (req, res) => {
     const db = getDb()
     // ★ v1.13.156 可见域：集团 owner 导出子公司记录时，周边竞品取**该行所属账号**的竞品，
     //   与子公司本人看到的底图一致（而不是拿集团自己的竞品去套）。
-    const vis = visibleScope(db, req.user.id)
+    //   v1.13.505：id=1 的 admin 导出任意账号记录时，竞品取该行所属账号自己的口径。
+    const vis = historyScope(db, req.user.id)
     const purchase = db.prepare(
       `SELECT user_id, store_name, center_lng, center_lat FROM purchases
         WHERE id = ? AND user_id IN (${placeholders(vis.ids.length)})`
@@ -931,7 +959,7 @@ router.get('/:id/shopping-centers-for-map', authenticate, (req, res) => {
   try {
     const { id } = req.params
     const db = getDb()
-    const vis = visibleScope(db, req.user.id)
+    const vis = historyScope(db, req.user.id)
     const purchase = db.prepare(
       `SELECT center_lng, center_lat FROM purchases
         WHERE id = ? AND user_id IN (${placeholders(vis.ids.length)})`
