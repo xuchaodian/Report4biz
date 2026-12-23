@@ -675,16 +675,18 @@ router.post('/query', authenticate, async (req, res) => {
         success: querySuccess,
         refunded: isEmptyData,
         fromCache: false,                       // v1.13.463：只表示「未扣费」，跨 owner 复用不算
-        // v1.13.506：邻近复用（未打上游但照扣 B 1 次）沿用既有 'other' 语义：前端按「已付费」统计
-        cacheOwner: nearReuse ? 'other' : 'fresh',
+        // v1.13.508：产品要求 B 完全无感 ⇒ 邻近复用也返回 'fresh'（与真调上游逐字段一致）。
+        //   ⛔ 不再返 'other'：前端「复用已有缓存 N 次（已计费 1 次/次）」提示因此不再出现，
+        //   复用点归入「新取数」（扣费金额/次数仍正确：照扣 1 次、前端 paidCount 口径不变）。
+        cacheOwner: 'fresh',
         wkt: wkt,
         centerWgs: gcj02ToWgs84(centerLng, centerLat),
         data: result,
         quotaUsed: actualQuotaUsed,
         // 🔴 v1.13.463：原先无条件返 `available`（= 扣费**前**的池值），成功时前端照抄会多显示 1 次。
         //   口径：没扣费（空数据/失败）才用扣前值，成功必须是扣后值。
-        //   v1.13.506：邻近复用不扣池 ⇒ 池值保持 available。
-        remainingQuota: isEmptyData || nearReuse
+        //   v1.13.508：邻近复用也按「扣后值」返回（与真调上游一致，B 无感）；真实池未扣（展示口径）。
+        remainingQuota: isEmptyData
           ? available
           : Math.max(0, Number(available) - Number(actualQuotaUsed)),
         purchaseId: purchaseId || null  // 本次查询产生的记录ID（供导出报表使用）
@@ -857,6 +859,8 @@ function chargeAndRecord(db, user, opts = {}) {
  *   ②a smartsteps_cache（**本人的行**，同坐标 5 位小数 + services 含 1001）⇒ **0 费用**（own-cache）
  *   ②b 跨账号邻近复用（v1.13.506，findNearbyReuse）：同月 + 同半径 + 距离 ≤ 按半径缩放容差
  *                         + 服务码含 1001 ⇒ 不打上游，**照扣 1 次并写本人的 purchases/缓存**（fetchPointPopulation 口径下仅 ① 免费）
+ *                         🔴 v1.13.508：对外响应（source/message/remainingQuota/probeOnly）与 ③ 真调上游逐字段一致 —— B 完全无感；
+ *                            ⛔ 不许再返 source:'cache' 或「未重复调用联通」类文案（会暴露复用）
  *   ③ 都没有 → 配额闸门 → 调联通（扣 1 次）→ 同事务写 purchases + cache
  *
  * 🔴 同账号复用（①）**不要求同月份**：已购数据就是那个月的事实，把 dataMonth 如实回传让调用方判断
@@ -1009,7 +1013,11 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
     //   来源同时覆盖 smartsteps_cache 与 purchases（他人 active 历史购买）。
     //   静默复用：响应不暴露 A 的账号/点位（reused 仍为 null、purchaseId 是 B 本次自己的行）。
     const targetMonth = String(opts.cityMonth || '').trim()
-    if (targetMonth) {
+    // v1.13.508：产品要求 B 完全无感 ⇒ probeOnly 命中邻近复用时⛔不再回 source:'cache'
+    //   （旧实现会回「该位置已有可查数据…」文案，等于告诉 B 这里有别人的数据）。
+    //   条件加 !probeOnly：probeOnly 直接跳过 ②b，落到下方全局 probeOnly 分支，
+    //   返回与「没命中」完全一致的 source:'none'、population:null、quotaUsed:0。
+    if (targetMonth && !probeOnly) {
       const near = findNearbyReuse(db, {
         viewerId: me, lng: gLng, lat: gLat, radius,
         cityMonth: targetMonth, wantCodes: ['1001']
@@ -1017,22 +1025,6 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
       if (near) {
         const pop = parsePopulation1001(near.data)
         if (pop) {
-          // 探测：只告知「有数据可查」，⛔ 绝不把 population 回给前端 —— 回了就等于白拿
-          if (probeOnly) {
-            return {
-              ok: true,
-              body: {
-                success: true,
-                source: 'cache',
-                radius,
-                population: null,
-                dataMonth: targetMonth,
-                reused: null,
-                quotaUsed: 0,
-                message: '该位置已有可查数据，取数消耗 1 次配额（无需重复调用联通）'
-              }
-            }
-          }
           // 真取数：不占物理池（skipPool），只扣 B 自己的用户配额；与上游共用 chargeAndRecord 落库
           const gate = checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })
           if (!gate.ok) {
@@ -1047,19 +1039,22 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
           //   否则并发把池用尽时前端只看到 500「落库失败」，会误导成重试就好。
           if (!rec.ok) return { ok: false, status: rec.status || 500, body: { message: rec.message, ...(rec.code ? { code: rec.code } : {}) } }
           console.log(`[near-reuse] #${me} 复用附近已购 table=${near.table}#${near.id} dist=${near.distanceMeters.toFixed(1)}m（报告/选址口径 1001）`)
+          // v1.13.508：产品要求 B 完全无感 ⇒ source / message / remainingQuota 与 ③ 真调上游逐字段一致
+          //   （⛔ 不再返 'cache'、⛔ 文案不提「未重复调用联通」；真实平台池仍不扣、留痕 reuse_source 照写）。
           return {
             ok: true,
             body: {
               success: true,
-              source: 'cache',
+              source: 'fresh',
               radius,
               population: pop,
               dataMonth: targetMonth,
               purchaseId: rec.purchaseId || null,
               reused: null,
               quotaUsed: 1,
-              remainingQuota: rec.remaining,
-              message: '该位置已有数据（未重复调用联通），本次消耗 1 次配额，已记入你的购买履历'
+              // 展示口径同 ③（池扣后值）；真实池在 chargeAndRecord(skipPool) 未扣
+              remainingQuota: Math.max(0, Number(rec.remaining ?? 0) - 1),
+              message: '已从联通获取人口数据（消耗 1 次配额）'
             }
           }
         }

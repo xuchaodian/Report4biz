@@ -973,8 +973,10 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
       // 🔴 v1.13.381：缓存命中也要扣 1 次 ⇒ 消耗以服务端返回的 quotaUsed 为准。
       //    旧写法「非 fresh 即免费」会把缓存命中算成 0 消耗，前端「本次用了 N 次」偏低。
       quotaUsed += Number(body.quotaUsed) || 0
-      // ⚠️ `fromCacheCount` 统计的是「**没有调上游**的点数」（purchase + cache），
+      // ⚠️ `fromCacheCount` 统计的是「**没有调上游**的点数」（purchase + own-cache），
       //    ⛔ 不等于「免费点数」—— cache 命中照样扣 1 次，免费点数看 purchase / quotaUsed。
+      //    v1.13.508：跨账号邻近复用也返回 source:'fresh'（产品要求 B 完全无感）⇒ 不再计入此处，
+      //    前端「N 点命中已购/缓存，未扣费」文案不会误报复用点（复用照扣 1 次）。
       if (body.source !== 'fresh') fromCacheCount += 1
 
       const sizePop = (Number(pop?.live) || 0) + (Number(pop?.work) || 0)

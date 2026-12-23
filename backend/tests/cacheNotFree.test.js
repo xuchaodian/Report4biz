@@ -153,7 +153,8 @@ describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次（v1.13.506：不扣�
     await boughtByA()
     const r = await fetchPointPopulation(db, B, { ...PT, probeOnly: true, cityMonth: '202609' })
     expect(r.ok).toBe(true)
-    expect(r.body.source).toBe('cache')
+    // v1.13.508：B 完全无感 ⇒ 探针命中邻近复用也返 source:'none'（与没命中一致，⛔ 不暴露有他人数据）
+    expect(r.body.source).toBe('none')
     expect(r.body.population).toBeNull()
     const dump = JSON.stringify(r.body)
     for (const v of ['120000', '30000', '8000', '158000']) expect(dump).not.toContain(v)
@@ -165,9 +166,10 @@ describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次（v1.13.506：不扣�
     const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
 
     expect(r.ok).toBe(true)
-    expect(r.body.source).toBe('cache')
+    // v1.13.508：B 完全无感 ⇒ source 与真调上游一样是 'fresh'
+    expect(r.body.source).toBe('fresh')
     expect(r.body.quotaUsed).toBe(1)
-    expect(r.body.remainingQuota, 'v1.13.506：复用不打上游 ⇒ 池不扣，保持 A 买完后的 9').toBe(9)
+    expect(r.body.remainingQuota, '展示口径同 fresh（扣后值 8）；真实池仍不扣，保持 9').toBe(8)
     expect(upstreamCalls, '上游一次都不该多调').toBe(before)
 
     const rows = purchasesOf(B.id)
@@ -206,7 +208,8 @@ describe('C2. 跨 owner：别人的数据 ⇒ 照扣 1 次（v1.13.506：不扣�
     db.prepare(`UPDATE admin_quota SET remaining_quota = 0 WHERE id = 1`).run()
     const r = await fetchPointPopulation(db, B, { ...PT, storeName: 'B 的点', cityMonth: '202609' })
     expect(r.ok, '复用不打上游 ⇒ 池=0 也能卖').toBe(true)
-    expect(r.body.source).toBe('cache')
+    expect(r.body.source).toBe('fresh') // v1.13.508：B 完全无感
+    expect(r.body.remainingQuota).toBe(0)
     expect(r.body.quotaUsed).toBe(1)
     expect(r.body.remainingQuota).toBe(0)
     expect(poolLeft(), '平台池保持 0（不扣也不补）').toBe(0)
@@ -225,7 +228,7 @@ describe('C3. 遗留 / 对外 API 行（user_id=0）', () => {
     db.prepare('UPDATE smartsteps_cache SET user_id = 0, purchase_id = NULL').run()
     dropPurchases(A.id)
     const r = await fetchPointPopulation(db, A, { ...PT, storeName: 'A 的点', cityMonth: '202609' })
-    expect(r.body.source).toBe('cache')
+    expect(r.body.source).toBe('fresh') // v1.13.508：user_id=0 行同样走邻近复用，对外无感
     expect(r.body.quotaUsed).toBe(1)
   })
 

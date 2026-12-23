@@ -151,7 +151,7 @@ describe('A. 留痕：只有「跨账号邻近复用」成交单写 reuse_source
 
     const b = await post('/api/smartsteps/query', q(PT.lng, PT.lat + 0.0015, 2000, { storeName: 'B 店' }), tokenB)
     expect(b.status).toBe(200)
-    expect(b.body.cacheOwner).toBe('other')
+    expect(b.body.cacheOwner).toBe('fresh') // v1.13.508：B 完全无感
     expect(upstreamCalls, '复用不调上游').toBe(1)
     expect(poolLeft(), '复用不扣池').toBe(9)
     const bRows = rowsOf(B)
@@ -197,7 +197,7 @@ describe('A. 留痕：只有「跨账号邻近复用」成交单写 reuse_source
 
     const bR = await fetchPointPopulation(db, uB, { ...opt, lat: 31.3008, storeName: 'B 点' }) // ~89m ≤ 100m
     expect(bR.ok).toBe(true)
-    expect(bR.body.source).toBe('cache')
+    expect(bR.body.source).toBe('fresh') // v1.13.508：B 完全无感
     expect(bR.body.quotaUsed).toBe(1)
     expect(rowsOf(B)).toHaveLength(1)
     expect(rowsOf(B)[0].reuse_source).toBe('near')

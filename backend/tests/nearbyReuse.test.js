@@ -174,11 +174,12 @@ describe('B. /query 跨账号邻近复用（核心链路）', () => {
     expect(b.body.success).toBe(true)
     expect(b.body.quotaUsed).toBe(1)
     expect(b.body.fromCache, 'v1.13.463/506：跨账号复用照样计费，fromCache 只表示 0 扣费').toBe(false)
-    expect(b.body.cacheOwner).toBe('other')
+    // v1.13.508：产品要求 B 完全无感 ⇒ 复用响应与「真调上游」逐字段一致（cacheOwner 也是 'fresh'）
+    expect(b.body.cacheOwner).toBe('fresh')
     expect(b.body.data && b.body.data['1001']).toBeTruthy()
     expect(upstreamCalls, '🔴 一次上游都不许再调').toBe(1)
     expect(poolLeft(), '🔴 复用不打上游 ⇒ 平台池不扣（保持 9）').toBe(9)
-    expect(b.body.remainingQuota, '池值不被复用扣减').toBe(9)
+    expect(b.body.remainingQuota, '展示口径同 fresh（扣后值 8）；真实池仍是 9（不扣）').toBe(8)
 
     const bRows = purchasesOf(B)
     expect(bRows, 'B 必须有自己的履历（扣自己的 1 次）').toHaveLength(1)
@@ -218,7 +219,7 @@ describe('B. /query 跨账号邻近复用（核心链路）', () => {
     const near = await post('/api/smartsteps/query', q(PT.lng, PT.lat + 0.0003, 500), tokenC)
     expect(near.status).toBe(200)
     expect(near.body.quotaUsed).toBe(1)
-    expect(near.body.cacheOwner).toBe('other')
+    expect(near.body.cacheOwner).toBe('fresh') // v1.13.508：复用也返 fresh（B 无感）
     expect(upstreamCalls).toBe(2)
     expect(poolLeft()).toBe(8)
   })
@@ -249,7 +250,7 @@ describe('B. /query 跨账号邻近复用（核心链路）', () => {
     const b = await post('/api/smartsteps/query', q(PT.lng, PT.lat + 0.001, 2000, { services: ['1001'] }), tokenB)
     expect(b.status).toBe(200)
     expect(b.body.quotaUsed).toBe(1)
-    expect(b.body.cacheOwner).toBe('other')
+    expect(b.body.cacheOwner).toBe('fresh') // v1.13.508：复用也返 fresh（B 无感）
     expect(Object.keys(b.body.data)).toEqual(['1001'])
     expect(upstreamCalls).toBe(1)
     const bStored = JSON.parse(purchasesOf(B)[0].result_data).apiResult
@@ -267,7 +268,7 @@ describe('B. /query 跨账号邻近复用（核心链路）', () => {
     const b = await post('/api/smartsteps/query', q(PT.lng, PT.lat + 0.0015, 2000), tokenB)
     expect(b.status).toBe(200)
     expect(b.body.quotaUsed).toBe(1)
-    expect(b.body.cacheOwner).toBe('other')
+    expect(b.body.cacheOwner).toBe('fresh') // v1.13.508：复用也返 fresh（B 无感）
     expect(upstreamCalls).toBe(1)
     expect(poolLeft()).toBe(9)
     expect(purchasesOf(B)).toHaveLength(1)
@@ -335,11 +336,12 @@ describe('D. fetchPointPopulation（报告 / 智能选址 1001 链路）', () =>
 
     const b = await fetchPointPopulation(db, uB, { ...optA, lat: UP.lat + 0.0015, storeName: 'B 点' })
     expect(b.ok).toBe(true)
-    expect(b.body.source).toBe('cache')
+    // v1.13.508：B 完全无感 ⇒ source 与真调上游一样是 'fresh'（⛔ 不再返 'cache'）
+    expect(b.body.source).toBe('fresh')
     expect(b.body.quotaUsed).toBe(1)
     expect(b.body.population).toBeTruthy()
     expect(b.body.dataMonth).toBe('202609')
-    expect(b.body.remainingQuota, '复用不扣池 ⇒ 保持 9').toBe(9)
+    expect(b.body.remainingQuota, '展示口径同 fresh（扣后值 8）；真实池仍是 9（不扣）').toBe(8)
     expect(upstreamCalls, '不许再调上游').toBe(1)
     expect(poolLeft()).toBe(9)
     const bRow = purchasesOf(B)
@@ -361,7 +363,8 @@ describe('D. fetchPointPopulation（报告 / 智能选址 1001 链路）', () =>
     // 探针：不直出人口数字
     const probe = await fetchPointPopulation(db, uC, { ...optA, lat: UP.lat + 0.0018, probeOnly: true })
     expect(probe.ok).toBe(true)
-    expect(probe.body.source).toBe('cache')
+    // v1.13.508：B 完全无感 ⇒ 探针命中邻近复用也返 source:'none'（⛔ 不告诉 B「这里有可复用数据」）
+    expect(probe.body.source).toBe('none')
     expect(probe.body.population).toBeNull()
     expect(probe.body.quotaUsed).toBe(0)
     const probeDump = JSON.stringify(probe.body)
@@ -401,5 +404,78 @@ describe('E. 源码守卫（口径防回退）', () => {
   it('purchases 必备跨账号地理索引 idx_purchases_geo（⛔ 退化成全表扫描 / 漏建）', () => {
     const DB = fs.readFileSync(path.join(REPO, 'backend/src/models/database.js'), 'utf8')
     expect(DB).toContain('CREATE INDEX IF NOT EXISTS idx_purchases_geo ON purchases(status, city_month, center_lat)')
+  })
+})
+
+describe('F. B 完全无感（v1.13.508）：复用响应与真调上游逐字段一致', () => {
+  it('🔴 /query：B（复用）与 C（真调上游）响应同构；cacheOwner 都是 fresh；无复用/他人痕迹', async () => {
+    const a = await post('/api/smartsteps/query', q(PT.lng, PT.lat, 2000), tokenA)
+    const b = await post('/api/smartsteps/query', q(PT.lng, PT.lat + 0.0015, 2000), tokenB) // 复用
+    const c = await post('/api/smartsteps/query', q(PT.lng + 0.2, PT.lat, 2000), tokenC)    // 真调
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+    expect(c.status).toBe(200)
+    expect(upstreamCalls, '只有 A、C 调了上游；B 复用').toBe(2)
+
+    expect(Object.keys(b.body).sort(), '字段集合必须与真调一致').toEqual(Object.keys(c.body).sort())
+    expect(b.body.cacheOwner).toBe('fresh')
+    expect(c.body.cacheOwner).toBe('fresh')
+    expect(b.body.fromCache).toBe(false)
+    expect(b.body.quotaUsed).toBe(1)
+    expect(b.body.refunded).toBe(false)
+    // remainingQuota 都是「扣后值」展示口径：B 复用不扣池（池仍 9）但展示 8；C 真调 9−1=8
+    expect(b.body.remainingQuota).toBe(8)
+    expect(b.body.remainingQuota).toBe(c.body.remainingQuota)
+    expect(poolLeft(), '真实池：A 10→9、B 不扣、C 9→8').toBe(8)
+
+    // 响应不许出现任何「复用 / 他人 / 缓存」字样
+    const dump = JSON.stringify(b.body)
+    for (const w of ['other', 'near', 'reuse_source', '复用', '缓存', '未重复']) {
+      expect(dump, `响应里露出了「${w}」`).not.toContain(w)
+    }
+  })
+
+  it('🔴 /population：B（复用）与 C（真调）响应同构、source 与 message 相同；probeOnly 命中复用也返 none', async () => {
+    const uA = { id: A, role: 'user' }
+    const uB = { id: B, role: 'user' }
+    const uC = { id: C, role: 'user' }
+    const opt = { lng: 121.51, lat: 31.30, radius: 1000, cityMonth: '202609', storeName: '点' }
+    const a = await fetchPointPopulation(db, uA, opt)
+    const b = await fetchPointPopulation(db, uB, { ...opt, lat: 31.3008 }) // ~89m ≤ 100m ⇒ 复用
+    const c = await fetchPointPopulation(db, uC, { ...opt, lng: 121.7 })    // 远处 ⇒ 真调
+    expect(a.ok).toBe(true)
+    expect(b.ok).toBe(true)
+    expect(c.ok).toBe(true)
+    expect(upstreamCalls).toBe(2)
+
+    expect(Object.keys(b.body).sort(), '字段集合必须与真调一致').toEqual(Object.keys(c.body).sort())
+    expect(b.body.source).toBe('fresh')
+    expect(c.body.source).toBe('fresh')
+    expect(b.body.message).toBe(c.body.message)
+    expect(b.body.message).toBe('已从联通获取人口数据（消耗 1 次配额）')
+    expect(b.body.reused).toBeNull()
+    expect(b.body.quotaUsed).toBe(1)
+    expect(b.body.remainingQuota, '展示口径同 fresh（扣后值）').toBe(c.body.remainingQuota)
+    expect(poolLeft(), '真实池：A 10→9、B 不扣、C 9→8').toBe(8)
+
+    const dump = JSON.stringify(b.body)
+    for (const w of ['未重复', '无需重复', '已有数据', '缓存', 'cache', 'reuse_source', 'other']) {
+      expect(dump, `响应里露出了「${w}」`).not.toContain(w)
+    }
+
+    // 探针：命中邻近复用 与 无任何数据 响应必须完全一致（source:'none'，不暴露「这里有可复用数据」）
+    const pNear = await fetchPointPopulation(db, uC, { ...opt, lat: 31.3008, probeOnly: true })
+    const pNone = await fetchPointPopulation(db, uC, { ...opt, lng: 122.3, probeOnly: true })
+    expect(pNear.body.source).toBe('none')
+    expect(pNone.body.source).toBe('none')
+    expect(Object.keys(pNear.body).sort()).toEqual(Object.keys(pNone.body).sort())
+    expect(JSON.stringify(pNear.body)).not.toContain('120000')
+  })
+
+  it('源码守卫：/query 不再返 other；/population 不再返 source cache；两分支用同一句文案', () => {
+    const SS = fs.readFileSync(path.join(REPO, 'backend/src/routes/smartsteps.js'), 'utf8')
+    expect(SS).not.toContain("cacheOwner: nearReuse ? 'other'")
+    expect(SS).not.toContain("source: 'cache'")
+    expect((SS.match(/已从联通获取人口数据（消耗 1 次配额）/g) || []).length).toBeGreaterThanOrEqual(2)
   })
 })
