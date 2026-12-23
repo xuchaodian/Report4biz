@@ -146,7 +146,8 @@ describe('③ 长文本列单行省略（邮箱 / 公司用 EP 原生 show-overf
   })
 
   it('两列仍用 min-width（⛔ 改成固定 width：窄屏不参与分配，还会挤别的列）', () => {
-    for (const [prop, w] of [['email', '200'], ['company', '150']]) {
+    // v1.13.510：公司列 150→230（长公司名可直读），邮箱 200→170（仍单行省略 + 悬停看全）
+    for (const [prop, w] of [['email', '170'], ['company', '230']]) {
       const t = col(prop)
       expect(t).toContain(`min-width="${w}"`)
       // 注意 min-width 含 "width=" 子串 ⇒ 必须带前置空白才算固定宽
