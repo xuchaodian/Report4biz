@@ -1,8 +1,16 @@
 {
   "account": "选址赢家Online",
   "cadence": "每周三更新",
-  "updated": "2026-12-17",
+  "updated": "2026-12-24",
   "posts": [
+    {
+      "id": "pE74e22e3FXe8lgI",
+      "title": "从 y=ax+b 到开店决策：回归分析到底怎么算准一家店？",
+      "date": "2026-12-23",
+      "summary": "前言从\"资深直觉\"到\"科学依据\"回归分析是最基础的那座桥在新店开店决策中，销售额预测的精度，是关乎经营成败的生",
+      "cover": "/assets/posts/pE74e22e3FXe8lgI.jpg",
+      "url": "https://mp.weixin.qq.com/s/pE74e22e3FXe8lgIpptvrw"
+    },
     {
       "id": "As8EoFqfGIncGrVl",
       "title": "销售额预测不准？先看看你的数据清单缺了什么",
