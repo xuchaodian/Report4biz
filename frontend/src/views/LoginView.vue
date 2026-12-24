@@ -3,21 +3,6 @@
     <!-- 背景轮播：合作公司 GIS 人流分析可视化截图（四页共用组件） -->
     <AuthBackground />
 
-    <!-- 左上角工具栏：官方主页（v1.13.514）——与右上角「使用手册」同规格胶囊，左右对称。
-         直达官网首页 https://www.mka-online.cn/；用 <a> 保证原生链接语义与键盘可达，
-         同窗跳转（不用 target=_blank）。aria-label 以可见文案开头（WCAG 2.5.3）。 -->
-    <div class="login-topbar-left">
-      <a
-        class="login-top-link"
-        href="https://www.mka-online.cn/"
-        :title="$t('login.officialHomeTitle')"
-        :aria-label="$t('login.officialHomeAria')"
-      >
-        <el-icon><House /></el-icon>
-        <span>{{ $t('login.officialHome') }}</span>
-      </a>
-    </div>
-
     <!-- 右上角工具栏：使用手册 + 语言切换（v1.13.512） -->
     <div class="login-topbar">
       <!-- 使用手册原在卡片底部，v1.13.512 移到语言切换左侧；新开标签，保留登录页 -->
@@ -180,7 +165,7 @@
 import { ref, reactive, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { User, Lock, ChatLineRound, Key, House } from '@element-plus/icons-vue'
+import { User, Lock, ChatLineRound, Key } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { setAppLocale } from '@/i18n'
 import AuthBackground from '@/components/AuthBackground.vue'
@@ -302,20 +287,11 @@ const backToPassword = () => {
   align-items: center;
   gap: 10px;
 }
-/* 左上角「官方主页」与右上角「使用手册 + 语言切换」同高同行、左右对称；
-   position:fixed + z-index:20 高于 AuthBackground 蒙层（z-index:1）。 */
-.login-topbar-left {
-  position: fixed;
-  top: 20px;
-  left: 24px;
-  z-index: 20;
-}
-/* 左上 / 右上两枚胶囊同规格（半透明深底 + 白字 + 细白边），
+/* 右上角「使用手册」：与 .login-lang-trigger 同规格（半透明深底 + 白字 + 细白边），
    背景 0.32 保证照片背景下文字对比度；键盘焦点给醒目的白色轮廓。 */
 .login-top-link {
   display: flex;
   align-items: center;
-  gap: 5px;
   color: rgba(255, 255, 255, 0.95);
   background: rgba(0, 0, 0, 0.32);
   border: 1px solid rgba(255, 255, 255, 0.28);
