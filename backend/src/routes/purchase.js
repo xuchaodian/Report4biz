@@ -335,7 +335,7 @@ router.get('/history', authenticate, (req, res) => {
          WHERE c2.user_id = b.user_id AND c2.name = b.store_name
          ORDER BY c2.updated_at DESC LIMIT 1
       )
-      ORDER BY b.created_at DESC
+      ORDER BY b.created_at DESC, b.id DESC
       ${vis.allAccess ? '' : 'LIMIT 500'}
     `).all(...ids)
 
@@ -348,11 +348,21 @@ router.get('/history', authenticate, (req, res) => {
       `).all(...ids).map(r => Number(r.id))
     )
 
-    // 计算每笔订单购买后的剩余配额（按所属账号分组；SQL 倒序 → 先翻正序算完再翻回）
+    // 计算每笔订单购买后的剩余配额（按所属账号分组；时间正序累计）
     // ⚠️ 失败行 quota_used 恒为 0，不参与累计（留 `status === 'active'` 判断是防历史脏数据）
+    // 🔴 v1.13.516：必须基于**该账号全部历史行**累计，不能只在返回列表上算 ——
+    //   非 root-admin 展示列表截断 `LIMIT 500`，若在截断行上正序累计会漏掉更早记录的扣费，
+    //   `remaining` 虚高（zensho_sh_01：871 条 active，截断 500 条 ⇒ 首行显示 149 而实际 60）。
+    //   全量累计只取 4 列轻量查询（无 JOIN/窗口函数），与展示列表解耦；展示仍截断 500。
+    const historyForRunning = db.prepare(`
+      SELECT p.id, p.user_id, p.quota_used, p.status
+        FROM purchases p
+       WHERE p.user_id IN (${placeholders(ids.length)}) AND ${statusWhere}
+       ORDER BY p.created_at ASC, p.id ASC
+    `).all(...ids)
     const running = new Map()
     const remainingByRowId = new Map()
-    for (const p of [...purchases].reverse()) {
+    for (const p of historyForRunning) {
       const uid = Number(p.user_id)
       const used = (running.get(uid) || 0) + (p.status === 'active' ? (p.quota_used || 0) : 0)
       running.set(uid, used)
