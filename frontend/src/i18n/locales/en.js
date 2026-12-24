@@ -63,6 +63,9 @@ export default {
     usernameLabel: 'Username',
     passwordLabel: 'Password',
     lang: 'Language',
+    officialHome: 'Official Site',
+    officialHomeTitle: 'Visit the official MKA Online homepage (www.mka-online.cn)',
+    officialHomeAria: 'Official Site (visit the MKA Online homepage at www.mka-online.cn)',
     // Two-factor authentication (v1.13.321)
     totpHint: 'Two-factor authentication is enabled for this account. Enter the 6-digit code from your authenticator app.',
     totpPlaceholder: '6-digit code or recovery code',

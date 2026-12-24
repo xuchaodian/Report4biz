@@ -70,6 +70,9 @@ export default {
     usernameLabel: '用户名',
     passwordLabel: '密码',
     lang: '语言',
+    officialHome: '官方主页',
+    officialHomeTitle: '前往选址赢家官网首页（www.mka-online.cn）',
+    officialHomeAria: '官方主页（前往选址赢家官网首页 www.mka-online.cn）',
     // 两步验证（v1.13.321）
     totpHint: '该账号已开启两步验证，请输入身份验证器中的 6 位验证码',
     totpPlaceholder: '6 位验证码或恢复码',

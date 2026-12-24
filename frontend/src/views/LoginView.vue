@@ -3,21 +3,37 @@
     <!-- 背景轮播：合作公司 GIS 人流分析可视化截图（四页共用组件） -->
     <AuthBackground />
 
-    <!-- 语言切换（右上角） -->
-    <div class="login-lang">
-      <el-dropdown trigger="click" @command="(lang) => setAppLocale(lang)">
-        <span class="login-lang-trigger" :aria-label="$t('common.switchLanguage')">
-          <el-icon><ChatLineRound /></el-icon>
-          <span>{{ langShort }}</span>
-        </span>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="zh">中文</el-dropdown-item>
-            <el-dropdown-item command="ja">日本語</el-dropdown-item>
-            <el-dropdown-item command="en">English</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+    <!-- 右上角工具栏：官方主页入口 + 语言切换（v1.13.511） -->
+    <div class="login-topbar">
+      <!-- 直达官网首页 https://www.mka-online.cn/（与 FreeCheckupView 的「返回选址赢家官网」同址）。
+           用 <a> 而非 el-button：原生链接语义、键盘可达、可右键复制地址；同窗跳转，不用 target=_blank
+           以免用户「回到登录页」时误以为没跳走。aria-label 以可见文案开头（WCAG 2.5.3）。 -->
+      <a
+        class="login-home-trigger"
+        href="https://www.mka-online.cn/"
+        :title="$t('login.officialHomeTitle')"
+        :aria-label="$t('login.officialHomeAria')"
+      >
+        <el-icon><House /></el-icon>
+        <span>{{ $t('login.officialHome') }}</span>
+      </a>
+
+      <!-- 语言切换（右上角） -->
+      <div class="login-lang">
+        <el-dropdown trigger="click" @command="(lang) => setAppLocale(lang)">
+          <span class="login-lang-trigger" :aria-label="$t('common.switchLanguage')">
+            <el-icon><ChatLineRound /></el-icon>
+            <span>{{ langShort }}</span>
+          </span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="zh">中文</el-dropdown-item>
+              <el-dropdown-item command="ja">日本語</el-dropdown-item>
+              <el-dropdown-item command="en">English</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
     </div>
 
     <!-- :show-icp="false"：登录页不显示备案号（v1.13.359）。合规展示位由官网首页页脚承担，
@@ -158,7 +174,7 @@
 import { ref, reactive, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { User, Lock, ChatLineRound, Key } from '@element-plus/icons-vue'
+import { User, Lock, ChatLineRound, Key, House } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { setAppLocale } from '@/i18n'
 import AuthBackground from '@/components/AuthBackground.vue'
@@ -271,11 +287,45 @@ const backToPassword = () => {
 /* E1（v1.13.358）：活区的视觉隐藏类已提升为全局 `.sr-only`（v1.13.361），
    与注册/找回/重置三页共用同一份实现；语义与原先的 .login-sr-only 完全等价。 */
 
-.login-lang {
+.login-topbar {
   position: fixed;
   top: 20px;
   right: 24px;
   z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* 官方主页按钮：与 .login-lang-trigger 同规格（半透明深底 + 白字 + 细白边），
+   仅把背景从 0.25 略提到 0.32 保证照片背景下文字对比度；键盘焦点给醒目的白色轮廓。 */
+.login-home-trigger {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 18px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 0.2s;
+
+  &:hover {
+    color: #fff;
+    background: rgba(0, 0, 0, 0.48);
+    border-color: rgba(255, 255, 255, 0.55);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+}
+.login-lang {
+  /* 定位交给 .login-topbar，保持与官方主页按钮同行右对齐 */
 }
 .login-lang-trigger {
   display: flex;
@@ -285,8 +335,9 @@ const backToPassword = () => {
   background: rgba(0, 0, 0, 0.25);
   border: 1px solid rgba(255, 255, 255, 0.25);
   border-radius: 6px;
-  padding: 5px 12px;
+  padding: 6px 12px;
   font-size: 13px;
+  line-height: 18px;
   cursor: pointer;
   transition: all 0.2s;
 }

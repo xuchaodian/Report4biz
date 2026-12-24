@@ -63,6 +63,9 @@ export default {
     usernameLabel: 'ユーザー名',
     passwordLabel: 'パスワード',
     lang: '言語',
+    officialHome: '公式サイト',
+    officialHomeTitle: '選址赢家公式ホームページへ（www.mka-online.cn）',
+    officialHomeAria: '公式サイト（選址赢家公式ホームページ www.mka-online.cn へ）',
     // 2段階認証（v1.13.321）
     totpHint: 'このアカウントは2段階認証が有効です。認証アプリの6桁コードを入力してください',
     totpPlaceholder: '6桁コードまたはリカバリーコード',
