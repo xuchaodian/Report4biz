@@ -1,12 +1,12 @@
 /**
- * 登录页「官方主页」按钮守卫（v1.13.511）。
+ * 登录页「官方主页」按钮 + 右上角「使用手册」守卫（v1.13.511 / 512）。
  *
- * 钉住的不是一句文案，而是这条跳出链路的四个不变量：
- *   ① 目标是**官网首页** https://www.mka-online.cn/（不是应用根路径 / 或会 301 的 /home/）
+ * 钉住的不是一句文案，而是这条跳出链路的不变量：
+ *   ① 官方主页目标是**官网首页** https://www.mka-online.cn/（不是应用根路径 / 或会 301 的 /home/）
  *   ② 用原生 <a> 同窗跳转（键盘可达 / 可右键复制，且不新开标签造成"没跳走"错觉）
  *   ③ 可见文案走 i18n login.officialHome，aria-label 以可见文案开头（WCAG 2.5.3）
- *   ④ 与语言切换并排在同一右上角工具栏，且有 hover / focus-visible 反馈；
- *      不能误删登录页 :show-icp="false"
+ *   ④ 官方主页按钮在登录卡片底部（AuthCard #footer）；「使用手册」在右上角语言切换左侧
+ *   ⑤ 两处入口都有 hover / focus-visible 反馈；不能误删登录页 :show-icp="false"
  */
 import { describe, it, expect } from 'vitest'
 import fs from 'fs'
@@ -24,14 +24,16 @@ const stripHtml = (src) => src.replace(/<!--[\s\S]*?-->/g, '')
 const login = stripHtml(read(LOGIN))
 const tpl = login.split('<script setup>')[0]
 const style = login.split('<style')[1] || ''
-const homeTag = tpl.match(/<a\b[^>]*class="login-home-trigger"[\s\S]*?<\/a>/)?.[0]
+const homeTag = tpl.match(/<a\b[^>]*class="login-home-btn"[\s\S]*?<\/a>/)?.[0]
+const footer = tpl.match(/<template #footer>([\s\S]*?)<\/template>/)?.[1] || ''
+const topbar = tpl.match(/<div class="login-topbar">([\s\S]*?)\n    <\/div>/)?.[1] || ''
 
 /** 从 locale 文件中取 login 段下的单引号字符串值 */
 const val = (src, key) => src.match(new RegExp(`^\\s*${key}:\\s*'([^']*)'`, 'm'))?.[1]
 
-describe('登录页「官方主页」按钮', () => {
+describe('登录页「官方主页」按钮 + 右上角「使用手册」', () => {
   it('① 原生 <a> 指向官网首页且同窗跳转（⛔ 不许指向应用内路径或新开标签）', () => {
-    expect(homeTag, '登录页找不到 .login-home-trigger 链接节点').toBeTruthy()
+    expect(homeTag, '登录页找不到 .login-home-btn 链接节点').toBeTruthy()
     expect(homeTag).toContain('href="https://www.mka-online.cn/"')
     expect(homeTag).not.toMatch(/target="_blank"/)
     expect(homeTag).not.toMatch(/href="\/home\/?"/)
@@ -54,17 +56,25 @@ describe('登录页「官方主页」按钮', () => {
     expect(val(read(LOCALES[0]), 'officialHome')).toContain('官方主页')
   })
 
-  it('③ 与语言切换同处右上角 .login-topbar（位置固定、右对齐）', () => {
-    expect(tpl).toMatch(/<div class="login-topbar">[\s\S]*login-home-trigger[\s\S]*class="login-lang"/)
+  it('③ 官方主页在登录卡片底部 #footer，「使用手册」在右上角语言切换左侧', () => {
+    expect(footer).toContain('login-home-btn')
+    expect(footer).not.toContain('/help/')
+    expect(footer).toContain('to="/register"')
+    expect(topbar).toMatch(/<a\b[^>]*class="login-top-link"[^>]*href="\/help\/"[\s\S]*?使用手册<\/a>[\s\S]*class="login-lang"/)
+    expect(topbar).toContain('target="_blank"')
+    expect(topbar).not.toContain('login-home-btn')
     expect(style).toMatch(/\.login-topbar\s*\{[\s\S]*?position:\s*fixed;/)
     expect(style).toMatch(/\.login-topbar\s*\{[\s\S]*?display:\s*flex;/)
-    expect(style).toMatch(/\.login-home-trigger\s*\{/)
+    expect(style).toMatch(/a\.login-home-btn\s*\{/)
+    expect(style).toMatch(/\.login-top-link\s*\{/)
   })
 
-  it('④ 按钮有可见 hover 与键盘 focus-visible 反馈', () => {
-    const block = style.match(/\.login-home-trigger\s*\{[\s\S]*?\n\}/)?.[0] || ''
-    expect(block).toMatch(/&:hover\s*\{/)
-    expect(block).toMatch(/&:focus-visible\s*\{[\s\S]*?outline:/)
+  it('④ 两处入口都有 hover 与键盘 focus-visible 反馈', () => {
+    for (const sel of ['a\\.login-home-btn', '\\.login-top-link']) {
+      const block = style.match(new RegExp(`${sel}\\s*\\{[\\s\\S]*?\\n\\}`))?.[0] || ''
+      expect(block, `找不到 ${sel} 样式块`).toMatch(/&:hover\s*\{/)
+      expect(block, `${sel} 缺少 focus-visible 轮廓`).toMatch(/&:focus-visible\s*\{[\s\S]*?outline:/)
+    }
   })
 
   it('⑤ 不破坏登录页 :show-icp="false" 合规开关', () => {

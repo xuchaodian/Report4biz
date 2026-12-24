@@ -3,20 +3,10 @@
     <!-- 背景轮播：合作公司 GIS 人流分析可视化截图（四页共用组件） -->
     <AuthBackground />
 
-    <!-- 右上角工具栏：官方主页入口 + 语言切换（v1.13.511） -->
+    <!-- 右上角工具栏：使用手册 + 语言切换（v1.13.512） -->
     <div class="login-topbar">
-      <!-- 直达官网首页 https://www.mka-online.cn/（与 FreeCheckupView 的「返回选址赢家官网」同址）。
-           用 <a> 而非 el-button：原生链接语义、键盘可达、可右键复制地址；同窗跳转，不用 target=_blank
-           以免用户「回到登录页」时误以为没跳走。aria-label 以可见文案开头（WCAG 2.5.3）。 -->
-      <a
-        class="login-home-trigger"
-        href="https://www.mka-online.cn/"
-        :title="$t('login.officialHomeTitle')"
-        :aria-label="$t('login.officialHomeAria')"
-      >
-        <el-icon><House /></el-icon>
-        <span>{{ $t('login.officialHome') }}</span>
-      </a>
+      <!-- 使用手册原在卡片底部，v1.13.512 移到语言切换左侧；新开标签，保留登录页 -->
+      <a class="login-top-link" href="/help/" target="_blank" rel="noopener">使用手册</a>
 
       <!-- 语言切换（右上角） -->
       <div class="login-lang">
@@ -162,9 +152,24 @@
       </el-form>
 
       <template #footer>
-        <span>{{ $t('login.noAccount') }}</span>
-        <router-link to="/register">{{ $t('login.register') }}</router-link>
-        <a href="/help/" target="_blank" rel="noopener" style="margin-left:14px;color:#0d579c;text-decoration:none;">使用手册</a>
+        <div class="login-footer-links">
+          <span>{{ $t('login.noAccount') }}</span>
+          <router-link to="/register">{{ $t('login.register') }}</router-link>
+        </div>
+        <!-- v1.13.512：官方主页按钮从右上角移到登录卡片底部（卡片内第二行动作）。
+             直达官网首页 https://www.mka-online.cn/；用 <a> 保证原生链接语义与键盘可达，
+             同窗跳转（不用 target=_blank）。aria-label 以可见文案开头（WCAG 2.5.3）。
+             ⚠️ AuthCard .auth-card__footer :deep(a) 会给自己 footer 内所有 <a> 加
+             margin-left:5px + 常显下划线 ⇒ 下面用 a.login-home-btn + !important 覆盖成线框按钮。 -->
+        <a
+          class="login-home-btn"
+          href="https://www.mka-online.cn/"
+          :title="$t('login.officialHomeTitle')"
+          :aria-label="$t('login.officialHomeAria')"
+        >
+          <el-icon><House /></el-icon>
+          <span>{{ $t('login.officialHome') }}</span>
+        </a>
       </template>
     </AuthCard>
   </div>
@@ -296,12 +301,11 @@ const backToPassword = () => {
   align-items: center;
   gap: 10px;
 }
-/* 官方主页按钮：与 .login-lang-trigger 同规格（半透明深底 + 白字 + 细白边），
-   仅把背景从 0.25 略提到 0.32 保证照片背景下文字对比度；键盘焦点给醒目的白色轮廓。 */
-.login-home-trigger {
+/* 右上角「使用手册」：与 .login-lang-trigger 同规格（半透明深底 + 白字 + 细白边），
+   背景 0.32 保证照片背景下文字对比度；键盘焦点给醒目的白色轮廓。 */
+.login-top-link {
   display: flex;
   align-items: center;
-  gap: 5px;
   color: rgba(255, 255, 255, 0.95);
   background: rgba(0, 0, 0, 0.32);
   border: 1px solid rgba(255, 255, 255, 0.28);
@@ -325,7 +329,40 @@ const backToPassword = () => {
   }
 }
 .login-lang {
-  /* 定位交给 .login-topbar，保持与官方主页按钮同行右对齐 */
+  /* 定位交给 .login-topbar，保持与使用手册同行右对齐 */
+}
+
+/* 卡片底部「官方主页」次级按钮：与 100% 宽主登录按钮对齐，视觉从属（白底 + 主色字 + 细边框） */
+.login-footer-links {
+  margin-bottom: 16px;
+}
+a.login-home-btn {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 40px;
+  margin: 0 !important;
+  border: 1px solid rgba(37, 99, 235, 0.38);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--brand-primary);
+  font-size: 14px;
+  text-decoration: none !important;
+  cursor: pointer;
+  transition: all 0.2s;
+
+  &:hover {
+    background: #f0f6ff;
+    border-color: var(--brand-primary);
+    text-decoration: none !important;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
+  }
 }
 .login-lang-trigger {
   display: flex;
