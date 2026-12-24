@@ -310,9 +310,9 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="购买时间" width="110">
+        <el-table-column label="购买时间" width="140">
           <template #default="{ row }">
-            <span style="white-space:nowrap;">{{ row.created_at ? String(row.created_at).slice(0, 10) : '-' }}</span>
+            <span style="white-space:nowrap;">{{ row.created_at ? formatUtcDateTime(row.created_at) : '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="城市" width="90">
@@ -363,6 +363,8 @@ import { useUiStore } from '@/stores/ui'
 import OnboardingGuide from '@/components/guide/OnboardingGuide.vue'
 import FeedbackDialog from '@/components/FeedbackDialog.vue'
 import axios from 'axios'
+// v1.13.517：purchases.created_at 是 SQLite UTC 字符串，导出弹窗购买时间统一转本地展示
+import { formatUtcDateTime } from '@/utils/datetime.js'
 
 const router = useRouter()
 const route = useRoute()

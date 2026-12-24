@@ -207,6 +207,8 @@ import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Key, Plus, Money, Minus, DataAnalysis } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
+// v1.13.517：api_keys / 用量时间来自 SQLite UTC 字符串，统一转本地展示
+import { formatUtcDateTime } from '@/utils/datetime.js'
 
 const loading = ref(false)
 const keyList = ref([])
@@ -227,10 +229,7 @@ const deductAmount = ref(50)
 const usageDialogVisible = ref(false)
 const usageList = ref([])
 
-const formatDate = (s) => {
-  if (!s) return '-'
-  return String(s).replace('T', ' ').slice(0, 16)
-}
+const formatDate = (s) => (s ? formatUtcDateTime(s) : '-')
 
 const loadKeys = async () => {
   loading.value = true

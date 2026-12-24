@@ -333,7 +333,7 @@
         </el-table-column>
         <el-table-column label="购买时间" width="135">
           <template #default="{ row }">
-            <span style="font-size:12px;">{{ row.created_at ? formatDate(row.created_at) : '-' }}</span>
+            <span style="font-size:12px;">{{ row.created_at ? formatUtcDateTime(row.created_at) : '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="门店名称" min-width="180" show-overflow-tooltip>
@@ -564,7 +564,7 @@
         <el-table :data="quotaHistoryList" stripe border style="width:100%" :max-height="420">
           <el-table-column label="时间" width="150">
             <template #default="{ row }">
-              {{ row.created_at ? formatDate(row.created_at) : '-' }}
+              {{ row.created_at ? formatUtcDateTime(row.created_at) : '-' }}
             </template>
           </el-table-column>
           <el-table-column label="操作" width="80" align="center">
@@ -689,7 +689,7 @@
         <div class="detail-left">
           <div class="detail-info">
             <p><strong>订单ID:</strong> {{ currentDetail.id }}</p>
-            <p><strong>查询时间:</strong> {{ formatDate(currentDetail.created_at) }}</p>
+            <p><strong>查询时间:</strong> {{ formatUtcDateTime(currentDetail.created_at) }}</p>
             <p><strong>位置:</strong> {{ currentDetail.center_lat?.toFixed(6) }}, {{ currentDetail.center_lng?.toFixed(6) }}</p>
             <p><strong>半径:</strong> {{ currentDetail.radii?.length ? currentDetail.radii.join(', ') + '米' : (currentDetail.is_district ? '—（商圈多边形，无半径）' : '—') }}</p>
             <p><strong>数据年月:</strong> {{ currentDetail.city_month }}</p>
@@ -718,7 +718,7 @@
           <div v-if="aiAdvice" class="ai-advice-section">
             <h4 style="margin:0 0 6px;font-size:14px;color:#333;"><AppIcon class="icon-text"><Cpu /></AppIcon>AI 选址建议</h4>
             <div v-if="aiAdviceBrand" style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">
-              品牌：{{ aiAdviceBrand }} · 业态：{{ aiAdviceCategory }}<template v-if="aiAdviceFromCache"> · <span style="color:var(--el-color-success);">本地缓存（未扣 AI 次数）{{ aiAdviceTs ? '，' + formatDate(aiAdviceTs) + ' 生成' : '' }}</span></template>
+              品牌：{{ aiAdviceBrand }} · 业态：{{ aiAdviceCategory }}<template v-if="aiAdviceFromCache"> · <span style="color:var(--el-color-success);">本地缓存（未扣 AI 次数）{{ aiAdviceTs ? '，' + formatTimestamp(aiAdviceTs) + ' 生成' : '' }}</span></template>
             </div>
             <div style="font-size:13px;line-height:1.8;white-space:pre-wrap;color:#333;">{{ aiAdvice }}</div>
           </div>
@@ -855,6 +855,9 @@ import { Loading, Location, Search, Close, ArrowDown, Present, GoldMedal, Settin
 import AppIcon from '@/components/AppIcon.vue'
 import axios from 'axios'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
+// v1.13.517：库里 created_at / quota_history.created_at 是 SQLite UTC 字符串，
+//   ⛔ 不可直接 new Date(str)（Safari Invalid Date、Chrome 当本地时间 ⇒ 早 8 小时），统一走共享工具转本地
+import { formatUtcDateTime } from '@/utils/datetime.js'
 // v1.13.427：导入记录（联通 Excel 长表）→ 按报表自带中文分组，纯函数、有单测
 import { get1001Dict } from '@/utils/smartsteps1001'
 // v1.13.429：结果表格/图表抽成共享模块（购买履历 / 已购报表同一份实现）
@@ -1068,7 +1071,7 @@ function openQuotaApplyStatus() {
   const parts = [
     `公司名：${r.company || '—'}`,
     `采购次数：${r.want_amount ?? '—'} 次`,
-    `提交时间：${r.created_at || '—'}`,
+    `提交时间：${r.created_at ? formatUtcDateTime(r.created_at) : '—'}`,
     '状态：已提交，等待我方联系'
   ]
   ElMessageBox.alert(parts.join('　·　'), '采购申请状态', {
@@ -1843,10 +1846,11 @@ const isCityMonthExpired = (cityMonth) => {
   return monthsDiff > 12
 }
 
-// 格式化日期
-const formatDate = (dateStr) => {
-  if (!dateStr) return '-'
-  const date = new Date(dateStr)
+// 格式化毫秒时间戳（仅 aiAdviceTs 用；库里 created_at 是 UTC 字符串，一律走 formatUtcDateTime，⛔ 混用）
+const formatTimestamp = (ts) => {
+  if (!ts) return '-'
+  const date = new Date(Number(ts))
+  if (isNaN(date.getTime())) return '-'
   return date.toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',

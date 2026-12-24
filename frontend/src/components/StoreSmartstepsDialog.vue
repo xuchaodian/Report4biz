@@ -216,7 +216,7 @@
             <el-tag size="small" type="warning" effect="plain" style="margin-left:6px;">导入</el-tag>
           </el-tooltip>
         </el-descriptions-item>
-        <el-descriptions-item label="购买时间">{{ formatDate(selectedPurchase.created_at) }}</el-descriptions-item>
+        <el-descriptions-item label="购买时间">{{ formatUtcDateTime(selectedPurchase.created_at) }}</el-descriptions-item>
         <el-descriptions-item label="门店类型">{{ selectedPurchase.store_type }}</el-descriptions-item>
         <!-- v1.13.183：同列表列，改用 radius_display（原来渲染 '[2000]' 原始串） -->
         <el-descriptions-item label="半径">{{ selectedPurchase.radius_display || (selectedPurchase.radius ? selectedPurchase.radius + '米' : '-') }}</el-descriptions-item>
@@ -246,7 +246,7 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="购买时间" width="140" :formatter="(row) => formatDate(row.created_at)" />
+        <el-table-column prop="created_at" label="购买时间" width="140" :formatter="(row) => formatUtcDateTime(row.created_at)" />
         <el-table-column prop="store_type" label="门店类型" width="100" />
         <!-- v1.13.183：原来直接 prop="radius" ⇒ 渲染 purchases.radius 原始 JSON 串 '[2000]'。
              改用后端补出的 radius_display（与「购买履历」页 / MainLayout 同一写法）。 -->
@@ -292,7 +292,7 @@
     <div v-else-if="currentDetail" class="detail-content">
       <div class="detail-info">
         <p><strong>订单ID:</strong> {{ currentDetail.id }}</p>
-        <p><strong>查询时间:</strong> {{ formatDate(currentDetail.created_at) }}</p>
+        <p><strong>查询时间:</strong> {{ formatUtcDateTime(currentDetail.created_at) }}</p>
         <p><strong>位置:</strong> {{ currentDetail.center_lat?.toFixed(6) }}, {{ currentDetail.center_lng?.toFixed(6) }}</p>
         <p><strong>半径:</strong> {{ currentDetail.radii?.join(', ') }}米</p>
         <p><strong>数据年月:</strong> {{ currentDetail.city_month }}</p>
@@ -308,7 +308,7 @@
           <el-tag size="small" type="success">{{ aiAdviceBrand }}</el-tag>
           <el-tag v-if="aiAdviceCategory" size="small" type="warning">{{ aiAdviceCategory }}</el-tag>
           <el-tag v-if="aiAdviceFromCache" size="small" type="info">本地缓存 · 未扣 AI 次数</el-tag>
-          <span v-if="aiAdviceFromCache && aiAdviceTs" class="ai-advice-cache-time">{{ formatDate(aiAdviceTs) }} 生成</span>
+          <span v-if="aiAdviceFromCache && aiAdviceTs" class="ai-advice-cache-time">{{ formatTimestamp(aiAdviceTs) }} 生成</span>
         </div>
         <div class="ai-advice-content">{{ aiAdvice }}</div>
       </div>
@@ -351,6 +351,8 @@ import { requireVip } from '@/utils/vipGate'
 import axios from 'axios'
 import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
+// v1.13.517：purchases.created_at 是 SQLite UTC 字符串，统一走共享工具转本地（⛔ 直接 new Date 会早 8 小时）
+import { formatUtcDateTime } from '@/utils/datetime.js'
 import * as echarts from 'echarts'
 // v1.13.429：表格/图表与购买履历共用同一套实现，避免两处设计漂移
 import { formatResultData } from '@/utils/purchaseResultHtml'
@@ -973,10 +975,11 @@ async function loadPurchaseDetail(id) {
 
 // v1.13.429：结果表格改为共享模块（与「购买履历 → 查询结果详情」同一份实现）
 
-// 格式化日期
-function formatDate(dateStr) {
-  if (!dateStr) return '-'
-  const d = new Date(dateStr)
+// 格式化毫秒时间戳（仅 aiAdviceTs 用；库里 UTC 字符串走 formatUtcDateTime，⛔ 混用）
+function formatTimestamp(ts) {
+  if (!ts) return '-'
+  const d = new Date(Number(ts))
+  if (isNaN(d.getTime())) return '-'
   return d.toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',

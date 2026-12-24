@@ -10,7 +10,7 @@
       <div class="info-card">
         <p><strong>门店:</strong> {{ purchase.store_name }}</p>
         <p><strong>查询半径:</strong> {{ purchase.radii?.join(', ') }}米</p>
-        <p><strong>查询时间:</strong> {{ formatDate(purchase.created_at) }}</p>
+        <p><strong>查询时间:</strong> {{ formatUtcDateTime(purchase.created_at) }}</p>
       </div>
       <div class="data-result" v-if="resultData" v-html="sanitizeHtml(formatResult(resultData))"></div>
       <div v-else class="no-data">暂无数据</div>
@@ -26,6 +26,8 @@ import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
+// v1.13.517：purchases.created_at 是 UTC 字符串，共享页展示转本地
+import { formatUtcDateTime } from '@/utils/datetime.js'
 import { DataAnalysis } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 
@@ -35,10 +37,7 @@ const resultData = ref(null)
 const loading = ref(true)
 const error = ref('')
 
-function formatDate(d) {
-  if (!d) return '-'
-  return new Date(d).toLocaleString('zh-CN')
-}
+// 时间展示已统一走 @/utils/datetime.js::formatUtcDateTime（v1.13.517）
 
 function formatResult(data) {
   if (!data) return ''
