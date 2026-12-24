@@ -3,6 +3,21 @@
     <!-- 背景轮播：合作公司 GIS 人流分析可视化截图（四页共用组件） -->
     <AuthBackground />
 
+    <!-- 左上角工具栏：官方主页（v1.13.514）——与右上角「使用手册」同规格胶囊，左右对称。
+         直达官网首页 https://www.mka-online.cn/；用 <a> 保证原生链接语义与键盘可达，
+         同窗跳转（不用 target=_blank）。aria-label 以可见文案开头（WCAG 2.5.3）。 -->
+    <div class="login-topbar-left">
+      <a
+        class="login-top-link"
+        href="https://www.mka-online.cn/"
+        :title="$t('login.officialHomeTitle')"
+        :aria-label="$t('login.officialHomeAria')"
+      >
+        <el-icon><House /></el-icon>
+        <span>{{ $t('login.officialHome') }}</span>
+      </a>
+    </div>
+
     <!-- 右上角工具栏：使用手册 + 语言切换（v1.13.512） -->
     <div class="login-topbar">
       <!-- 使用手册原在卡片底部，v1.13.512 移到语言切换左侧；新开标签，保留登录页 -->
@@ -26,155 +41,138 @@
       </div>
     </div>
 
-    <!-- v1.13.513：登录卡片 + 卡片外「官方主页」入口成组，整体在 .auth-container 内居中。
-         官方主页按钮位于 AuthCard 外部正下方、与卡片同宽，不占登录表单空间。 -->
-    <div class="login-card-wrap">
-      <!-- :show-icp="false"：登录页不显示备案号（v1.13.359）。合规展示位由官网首页页脚承担，
-           其余认证页（注册/找回/重置/404）仍默认显示，详见 AuthCard.vue 注释。 -->
-      <AuthCard
-        :title="$t('login.title')"
-        :subtitle="$t('login.subtitle')"
-        :show-icp="false"
+    <!-- :show-icp="false"：登录页不显示备案号（v1.13.359）。合规展示位由官网首页页脚承担，
+         其余认证页（注册/找回/重置/404）仍默认显示，详见 AuthCard.vue 注释。 -->
+    <AuthCard
+      :title="$t('login.title')"
+      :subtitle="$t('login.subtitle')"
+      :show-icp="false"
+    >
+      <el-form
+        v-if="!needTotp"
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        class="login-form"
+        @submit.prevent="handleLogin"
+        @validate="onValidate"
       >
-        <el-form
-          v-if="!needTotp"
-          ref="formRef"
-          :model="form"
-          :rules="rules"
-          class="login-form"
-          @submit.prevent="handleLogin"
-          @validate="onValidate"
-        >
-          <!-- E1（v1.13.358）：EP 2.13.7 的 form-item 不写 role，校验错误对读屏完全不可感知
-               （实测：.el-form-item__error 无 role/aria-live，input 无 aria-invalid/aria-describedby）。
-               role 是属性、不能用 CSS 补，只能在 Vue 侧自己加：
-                 · role="alert" 活区负责「出错瞬间主动播报」
-                 · aria-describedby 指向每字段的隐藏错误文本，负责「聚焦时能听到原因」
-               ⚠️ 活区必须用 clip 隐藏，⛔ 不能用 display:none / visibility:hidden
-                  （把元素移出无障碍树 = 活区失效，loginA11yGuard 钉住）。 -->
-          <div class="sr-only" role="alert" aria-live="assertive">{{ liveErr }}</div>
+        <!-- E1（v1.13.358）：EP 2.13.7 的 form-item 不写 role，校验错误对读屏完全不可感知
+             （实测：.el-form-item__error 无 role/aria-live，input 无 aria-invalid/aria-describedby）。
+             role 是属性、不能用 CSS 补，只能在 Vue 侧自己加：
+               · role="alert" 活区负责「出错瞬间主动播报」
+               · aria-describedby 指向每字段的隐藏错误文本，负责「聚焦时能听到原因」
+             ⚠️ 活区必须用 clip 隐藏，⛔ 不能用 display:none / visibility:hidden
+                （把元素移出无障碍树 = 活区失效，loginA11yGuard 钉住）。 -->
+        <div class="sr-only" role="alert" aria-live="assertive">{{ liveErr }}</div>
 
-          <el-form-item prop="username">
-            <el-input
-              v-model="form.username"
-              :placeholder="$t('login.username')"
-              :aria-label="$t('login.usernameLabel')"
-              v-bind="fieldAria('username')"
-              name="username"
-              autocomplete="username"
-              size="large"
-              :prefix-icon="User"
-            />
-            <!-- ⭐ 用 #error 插槽接管 EP 的默认错误节点：给了插槽 EP 就不再渲染自己那个
-                 <div class="el-form-item__error">（form-item...lang.mjs:271-274），
-                 所以文案只有**一份**，且我们能给它 id 供 aria-describedby 指过去。
-                 ⛔ 两个都留 = 读屏把同一句错误念两遍（实测踩过）。 -->
-            <template #error="{ error }">
-              <div :id="errId('username')" class="el-form-item__error">{{ error }}</div>
+        <el-form-item prop="username">
+          <el-input
+            v-model="form.username"
+            :placeholder="$t('login.username')"
+            :aria-label="$t('login.usernameLabel')"
+            v-bind="fieldAria('username')"
+            name="username"
+            autocomplete="username"
+            size="large"
+            :prefix-icon="User"
+          />
+          <!-- ⭐ 用 #error 插槽接管 EP 的默认错误节点：给了插槽 EP 就不再渲染自己那个
+               <div class="el-form-item__error">（form-item...lang.mjs:271-274），
+               所以文案只有**一份**，且我们能给它 id 供 aria-describedby 指过去。
+               ⛔ 两个都留 = 读屏把同一句错误念两遍（实测踩过）。 -->
+          <template #error="{ error }">
+            <div :id="errId('username')" class="el-form-item__error">{{ error }}</div>
+          </template>
+        </el-form-item>
+
+        <el-form-item prop="password">
+          <el-input
+            v-model="form.password"
+            :type="pwdShow.password ? 'text' : 'password'"
+            :placeholder="$t('login.password')"
+            :aria-label="$t('login.passwordLabel')"
+            v-bind="fieldAria('password')"
+            name="password"
+            autocomplete="current-password"
+            size="large"
+            :prefix-icon="Lock"
+            @keyup.enter="handleLogin"
+          >
+            <template #suffix>
+              <button
+                type="button"
+                class="pwd-toggle"
+                :aria-label="pwdShow.password ? $t('common.hidePassword') : $t('common.showPassword')"
+                :aria-pressed="pwdShow.password"
+                :title="pwdShow.password ? $t('common.hidePassword') : $t('common.showPassword')"
+                @click="pwdShow.password = !pwdShow.password"
+              >
+                <el-icon><View v-if="!pwdShow.password" /><Hide v-else /></el-icon>
+              </button>
             </template>
-          </el-form-item>
+          </el-input>
+          <template #error="{ error }">
+            <div :id="errId('password')" class="el-form-item__error">{{ error }}</div>
+          </template>
+        </el-form-item>
 
-          <el-form-item prop="password">
-            <el-input
-              v-model="form.password"
-              :type="pwdShow.password ? 'text' : 'password'"
-              :placeholder="$t('login.password')"
-              :aria-label="$t('login.passwordLabel')"
-              v-bind="fieldAria('password')"
-              name="password"
-              autocomplete="current-password"
-              size="large"
-              :prefix-icon="Lock"
-              @keyup.enter="handleLogin"
-            >
-              <template #suffix>
-                <button
-                  type="button"
-                  class="pwd-toggle"
-                  :aria-label="pwdShow.password ? $t('common.hidePassword') : $t('common.showPassword')"
-                  :aria-pressed="pwdShow.password"
-                  :title="pwdShow.password ? $t('common.hidePassword') : $t('common.showPassword')"
-                  @click="pwdShow.password = !pwdShow.password"
-                >
-                  <el-icon><View v-if="!pwdShow.password" /><Hide v-else /></el-icon>
-                </button>
-              </template>
-            </el-input>
-            <template #error="{ error }">
-              <div :id="errId('password')" class="el-form-item__error">{{ error }}</div>
-            </template>
-          </el-form-item>
+        <div class="login-forgot">
+          <router-link to="/forgot-password">{{ $t('login.forgot') }}</router-link>
+        </div>
 
-          <div class="login-forgot">
-            <router-link to="/forgot-password">{{ $t('login.forgot') }}</router-link>
-          </div>
+        <el-form-item>
+          <el-button
+            type="primary"
+            size="large"
+            :loading="userStore.loading"
+            class="auth-submit"
+            @click="handleLogin"
+          >
+            {{ $t('login.submit') }}
+          </el-button>
+        </el-form-item>
+      </el-form>
 
-          <el-form-item>
-            <el-button
-              type="primary"
-              size="large"
-              :loading="userStore.loading"
-              class="auth-submit"
-              @click="handleLogin"
-            >
-              {{ $t('login.submit') }}
-            </el-button>
-          </el-form-item>
-        </el-form>
+      <!-- 两步验证第二步（v1.13.321）
+           ⚠️ v-if / v-else 必须**紧邻**：中间插任何元素都会让 v-else 失配。 -->
+      <el-form v-else class="login-form" @submit.prevent="handleTotp">
+        <p class="totp-hint">{{ $t('login.totpHint') }}</p>
+        <el-form-item>
+          <el-input
+            v-model="totpCode"
+            size="large"
+            maxlength="10"
+            :placeholder="$t('login.totpPlaceholder')"
+            :aria-label="$t('login.totpLabel')"
+            autocomplete="one-time-code"
+            :prefix-icon="Key"
+            @keyup.enter="handleTotp"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            type="primary"
+            size="large"
+            :loading="userStore.loading"
+            class="auth-submit"
+            @click="handleTotp"
+          >
+            {{ $t('login.totpSubmit') }}
+          </el-button>
+        </el-form-item>
+        <div class="totp-back">
+          <el-button link @click="backToPassword">{{ $t('login.totpBack') }}</el-button>
+        </div>
+      </el-form>
 
-        <!-- 两步验证第二步（v1.13.321）
-             ⚠️ v-if / v-else 必须**紧邻**：中间插任何元素都会让 v-else 失配。 -->
-        <el-form v-else class="login-form" @submit.prevent="handleTotp">
-          <p class="totp-hint">{{ $t('login.totpHint') }}</p>
-          <el-form-item>
-            <el-input
-              v-model="totpCode"
-              size="large"
-              maxlength="10"
-              :placeholder="$t('login.totpPlaceholder')"
-              :aria-label="$t('login.totpLabel')"
-              autocomplete="one-time-code"
-              :prefix-icon="Key"
-              @keyup.enter="handleTotp"
-            />
-          </el-form-item>
-          <el-form-item>
-            <el-button
-              type="primary"
-              size="large"
-              :loading="userStore.loading"
-              class="auth-submit"
-              @click="handleTotp"
-            >
-              {{ $t('login.totpSubmit') }}
-            </el-button>
-          </el-form-item>
-          <div class="totp-back">
-            <el-button link @click="backToPassword">{{ $t('login.totpBack') }}</el-button>
-          </div>
-        </el-form>
-
-        <template #footer>
-          <div class="login-footer-links">
-            <span>{{ $t('login.noAccount') }}</span>
-            <router-link to="/register">{{ $t('login.register') }}</router-link>
-          </div>
-        </template>
-      </AuthCard>
-
-      <!-- 直达官网首页 https://www.mka-online.cn/；用 <a> 保证原生链接语义与键盘可达，
-           同窗跳转（不用 target=_blank）。aria-label 以可见文案开头（WCAG 2.5.3）。
-           浅色磨砂白底 + 主色字，与白卡同宽成组但位于卡片外。 -->
-      <a
-        class="login-home-btn"
-        href="https://www.mka-online.cn/"
-        :title="$t('login.officialHomeTitle')"
-        :aria-label="$t('login.officialHomeAria')"
-      >
-        <el-icon><House /></el-icon>
-        <span>{{ $t('login.officialHome') }}</span>
-      </a>
-    </div>
+      <template #footer>
+        <div class="login-footer-links">
+          <span>{{ $t('login.noAccount') }}</span>
+          <router-link to="/register">{{ $t('login.register') }}</router-link>
+        </div>
+      </template>
+    </AuthCard>
   </div>
 </template>
 
@@ -304,11 +302,20 @@ const backToPassword = () => {
   align-items: center;
   gap: 10px;
 }
-/* 右上角「使用手册」：与 .login-lang-trigger 同规格（半透明深底 + 白字 + 细白边），
+/* 左上角「官方主页」与右上角「使用手册 + 语言切换」同高同行、左右对称；
+   position:fixed + z-index:20 高于 AuthBackground 蒙层（z-index:1）。 */
+.login-topbar-left {
+  position: fixed;
+  top: 20px;
+  left: 24px;
+  z-index: 20;
+}
+/* 左上 / 右上两枚胶囊同规格（半透明深底 + 白字 + 细白边），
    背景 0.32 保证照片背景下文字对比度；键盘焦点给醒目的白色轮廓。 */
 .login-top-link {
   display: flex;
   align-items: center;
+  gap: 5px;
   color: rgba(255, 255, 255, 0.95);
   background: rgba(0, 0, 0, 0.32);
   border: 1px solid rgba(255, 255, 255, 0.28);
@@ -335,58 +342,6 @@ const backToPassword = () => {
   /* 定位交给 .login-topbar，保持与使用手册同行右对齐 */
 }
 
-/* v1.13.513：卡片 + 卡片外官方主页按钮成组，整体由 margin:auto 双轴居中；
-   与 .auth-card 同宽（420px / 窄屏 calc(100% - 24px)），矮视口下整组可完整滚动。 */
-.login-card-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  width: 420px;
-  max-width: calc(100% - 24px);
-  margin: auto;
-  /* 🔴 AuthBackground 蒙层 z-index:1（pointer-events:none）会盖住未定位的卡片外按钮，
-     使其视觉压暗但点击仍穿透；wrapper 提到与 .auth-card 同层 z-index:2。 */
-  position: relative;
-  z-index: 2;
-
-  /* AuthCard 自带 420px / max-width / margin:auto，在 wrapper 内改为填满且由 wrapper 统一居中 */
-  :deep(.auth-card) {
-    width: 100%;
-    max-width: none;
-    margin: 0;
-  }
-}
-
-/* 卡片正下方「官方主页」次级入口：浅色磨砂白底 + 主色字，与白卡同宽成组，
-   靠 14px 深色间隙和独立圆角明确区分「卡片外」；深底白字在深色照片背景上文字偏淡，故不采用。 */
-a.login-home-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  width: 100%;
-  height: 40px;
-  border: 1px solid rgba(37, 99, 235, 0.38);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.94);
-  color: var(--brand-primary);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
-  font-size: 14px;
-  text-decoration: none;
-  cursor: pointer;
-  transition: all 0.2s;
-
-  &:hover {
-    background: #f0f6ff;
-    border-color: var(--brand-primary);
-  }
-
-  &:focus-visible {
-    outline: 2px solid #fff;
-    outline-offset: 2px;
-  }
-}
 .login-lang-trigger {
   display: flex;
   align-items: center;
