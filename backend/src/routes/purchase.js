@@ -329,7 +329,12 @@ router.get('/history', authenticate, (req, res) => {
         COALESCE(m.district, sc.district) as district,
         m.store_code
       FROM base b
-      LEFT JOIN markers m ON m.name = b.store_name AND m.user_id = b.user_id
+      LEFT JOIN markers m ON m.id = (
+        SELECT m2.id FROM markers m2
+         WHERE m2.user_id = b.user_id AND m2.name = b.store_name
+         ORDER BY (m2.merged_into IS NULL) DESC, m2.updated_at DESC, m2.id DESC
+         LIMIT 1
+      )
       LEFT JOIN store_candidates sc ON sc.id = (
         SELECT c2.id FROM store_candidates c2
          WHERE c2.user_id = b.user_id AND c2.name = b.store_name
@@ -549,7 +554,12 @@ router.get('/by-store/:storeName', authenticate, (req, res) => {
         m.city,
         m.district
       FROM purchases p
-      LEFT JOIN markers m ON m.name = p.store_name AND m.user_id = p.user_id
+      LEFT JOIN markers m ON m.id = (
+        SELECT m2.id FROM markers m2
+         WHERE m2.user_id = p.user_id AND m2.name = p.store_name
+         ORDER BY (m2.merged_into IS NULL) DESC, m2.updated_at DESC, m2.id DESC
+         LIMIT 1
+      )
       WHERE p.user_id IN (${placeholders(ids.length)}) AND p.store_name = ? AND p.status = 'active'
         AND ${STORE_ONLY_SQL}
       ORDER BY p.created_at DESC
@@ -741,7 +751,12 @@ router.get('/:id', authenticate, (req, res) => {
         COALESCE(m.city, sc.city) as city,
         COALESCE(m.district, sc.district) as district
       FROM purchases p
-      LEFT JOIN markers m ON m.name = p.store_name AND m.user_id = p.user_id
+      LEFT JOIN markers m ON m.id = (
+        SELECT m2.id FROM markers m2
+         WHERE m2.user_id = p.user_id AND m2.name = p.store_name
+         ORDER BY (m2.merged_into IS NULL) DESC, m2.updated_at DESC, m2.id DESC
+         LIMIT 1
+      )
       LEFT JOIN store_candidates sc ON sc.id = (
         SELECT c2.id FROM store_candidates c2
          WHERE c2.user_id = p.user_id AND c2.name = p.store_name

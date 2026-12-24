@@ -103,7 +103,8 @@ const ALLOW = [
   { file: 'routes/sales-forecast.js', snippet: 'SELECT * FROM markers WHERE id = ?', reason: '候选店上下文/预测按 id 取单行' },
   { file: 'routes/store-sales.js', snippet: 'FROM markers WHERE id = ?', reason: '录销售前按 id 校验门店归属' },
   { file: 'routes/purchase-import.js', snippet: 'WHERE name = ? AND (user_id = ? OR user_id IS NULL)', reason: '按门店名回填坐标，需与历史导入行对齐' },
-  { file: 'routes/purchase.js', snippet: 'LEFT JOIN markers', reason: '按门店名关联购买记录；过滤会让已合并门店的购买记录失去关联（记录本身没删）' },
+  // v1.13.518：purchase.js 的 markers 关联已改为按 id 取单行（ORDER BY merged_into IS NULL DESC 优先未合并、
+  //   无未合并行时仍回退合并行，关联不丢）⇒ 含 merged_into IS NULL，不再需要白名单。
   { file: 'routes/brand-icons.js', snippet: 'SELECT DISTINCT brand FROM markers', reason: '品牌归属校验属权限判定，宜宽不宜严（软删行仍属该账号）' },
   { file: 'utils/scopeGuard.js', snippet: 'SELECT city FROM markers', reason: '管辖范围判定：软删行仍属该账号，城市归属不变' },
 
