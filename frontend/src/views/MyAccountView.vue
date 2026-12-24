@@ -294,6 +294,8 @@
           <el-icon><Close /></el-icon>清除筛选
         </el-button>
         <span class="filter-count">共 {{ filteredHistoryList.length }} 条</span>
+        <!-- v1.13.519：超过列表上限（后端 HISTORY_LIST_CAP=2000）时明示，避免误以为只剩这么多 -->
+        <span v-if="historyTruncated" class="history-cap-tip">历史共 {{ historyTotal }} 条，仅显示最近 {{ historyList.length }} 条</span>
         <el-button type="primary" size="small" style="margin-left: 12px;" :disabled="compareSelected.length < 2" @click="openCompareDialog">
           <AppIcon class="icon-text"><DataAnalysis /></AppIcon>对比看板{{ compareSelected.length > 0 ? ` (${compareSelected.length})` : '' }}
         </el-button>
@@ -1111,6 +1113,9 @@ const historySourceOptions = ref([])
 const historyPullOffNames = ref([])
 // v1.13.505：仅 id=1 的 admin 为 true（后端 historyScope 全量只读分支）
 const historyAllAccess = ref(false)
+// v1.13.519：列表上限截断提示（后端 HISTORY_LIST_CAP=2000；admin 全量恒不截断）
+const historyTotal = ref(0)
+const historyTruncated = ref(false)
 
 // 筛选选项（从历史数据中提取）
 const storeTypeOptions = ['已开业', '重点候选', '一般候选']
@@ -1809,6 +1814,8 @@ const loadPurchaseHistory = async () => {
     // v1.13.157 集团可见域：来源清单（>1 才显示「来源」筛选与列）+ 已关闭共享的成员提示
     historySourceOptions.value = data.sources || []
     historyAllAccess.value = !!data.allAccess
+    historyTotal.value = Number(data.historyTotal) || historyList.value.length
+    historyTruncated.value = !!data.historyTruncated
     historyPullOffNames.value = (data.blockedByPullOff || []).map(b => b.name).filter(Boolean)
     // 防御：切账号后旧选中的来源可能已不在可见域内 ⇒ 回落「全部来源」，避免筛出空列表
     if (historySourceOptions.value.length <= 1 ||
@@ -1822,6 +1829,8 @@ const loadPurchaseHistory = async () => {
     historySourceOptions.value = []
     historyPullOffNames.value = []
     historyAllAccess.value = false
+    historyTotal.value = 0
+    historyTruncated.value = false
   } finally {
     historyLoading.value = false
   }
@@ -3225,6 +3234,14 @@ const handleExportExcel = async () => {
     margin-left: auto;
     color: #666;
     font-size: 13px;
+  }
+
+  /* v1.13.519：履历超过列表上限时的截断提示 */
+  .history-cap-tip {
+    margin-left: 8px;
+    color: #b88230;
+    font-size: 12px;
+    white-space: nowrap;
   }
 }
 

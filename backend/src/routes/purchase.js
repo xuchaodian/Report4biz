@@ -20,6 +20,11 @@ import * as XLSX from 'xlsx'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const router = express.Router()
 const SHARE_SECRET = PURCHASE_SHARE_SECRET
+// v1.13.519：购买履历列表上限（非 root-admin 的 /history 只返回最近 N 条；此前 500）。
+//   线上 500 曾截掉 zensho_sh_01 的 375 条 / zensho_cn_hq 的 112 条老记录（列表+导出勾选都不可见）。
+//   提到 2000 覆盖现状（单账号最大 875 条，全库 1533 条），同时保留硬上限防异常数据撑爆响应；
+//   超出时接口回传 historyTotal / historyTruncated，前端提示「仅显示最近 N 条」。
+const HISTORY_LIST_CAP = 2000
 
 // 分享 token 生成/校验（v1.13.105 S-H2 加固）
 // 旧实现 = HMAC(secret, id).slice(16)：无盐无过期，且密钥曾可回退到源码公开值 → 可遍历 id 伪造分享链接读他人付费数据。
@@ -341,7 +346,7 @@ router.get('/history', authenticate, (req, res) => {
          ORDER BY c2.updated_at DESC LIMIT 1
       )
       ORDER BY b.created_at DESC, b.id DESC
-      ${vis.allAccess ? '' : 'LIMIT 500'}
+      ${vis.allAccess ? '' : `LIMIT ${HISTORY_LIST_CAP}`}
     `).all(...ids)
 
     // Excel 导入行 id 集合（判据仍是 IMPORT_FLAG_SQL，只查 id 不查宽列）
@@ -356,9 +361,10 @@ router.get('/history', authenticate, (req, res) => {
     // 计算每笔订单购买后的剩余配额（按所属账号分组；时间正序累计）
     // ⚠️ 失败行 quota_used 恒为 0，不参与累计（留 `status === 'active'` 判断是防历史脏数据）
     // 🔴 v1.13.516：必须基于**该账号全部历史行**累计，不能只在返回列表上算 ——
-    //   非 root-admin 展示列表截断 `LIMIT 500`，若在截断行上正序累计会漏掉更早记录的扣费，
+    //   非 root-admin 展示列表有上限截断，若在截断行上正序累计会漏掉更早记录的扣费，
     //   `remaining` 虚高（zensho_sh_01：871 条 active，截断 500 条 ⇒ 首行显示 149 而实际 60）。
-    //   全量累计只取 4 列轻量查询（无 JOIN/窗口函数），与展示列表解耦；展示仍截断 500。
+    //   全量累计只取 4 列轻量查询（无 JOIN/窗口函数），与展示列表解耦；展示仍按 HISTORY_LIST_CAP 截断。
+    // 🔴 v1.13.519：上限 500→2000；本查询同时给出**全量条数** historyTotal（判定是否截断用，口径与列表同）。
     const historyForRunning = db.prepare(`
       SELECT p.id, p.user_id, p.quota_used, p.status
         FROM purchases p
@@ -373,6 +379,9 @@ router.get('/history', authenticate, (req, res) => {
       running.set(uid, used)
       remainingByRowId.set(p.id, (quotaByUser.get(uid) || 0) - used)
     }
+    // v1.13.519：全量口径条数/是否被上限截断（historyForRunning 与列表用同一 statusWhere/可见域）
+    const historyTotal = historyForRunning.length
+    const historyTruncated = historyTotal > purchases.length
 
     const formatted = purchases.map((p) => {
       // 订单编号 = 门店编号 + 日期(YYYYMMDD) + 当日流水(3位)
@@ -433,7 +442,7 @@ router.get('/history', authenticate, (req, res) => {
       radius_display: formatRadiusDisplay(p.radius)
     }))
 
-    res.json({ purchases: enriched, ...historyScopeSummary(db, req.user.id) })
+    res.json({ purchases: enriched, historyTotal, historyTruncated, ...historyScopeSummary(db, req.user.id) })
   } catch (error) {
     console.error('获取历史失败:', error)
     res.status(500).json({ message: '获取历史失败' })

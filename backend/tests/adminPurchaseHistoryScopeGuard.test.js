@@ -13,7 +13,7 @@
  *   ① id=1 且库内 role='admin' ⇒ /history 含全部账号记录，allAccess=true，按行标注来源
  *   ② 其它账号（含 role='admin' 但 id≠1、id=1 但已降权）⇒ 只见自己（原行为）
  *   ③ 角色以库内 users.role 为准（JWT 声称 admin 无效）
- *   ④ 全量分支无 LIMIT 500 截断；普通账号仍保留 500 上限
+ *   ④ 全量分支无上限截断；普通账号上限 HISTORY_LIST_CAP=2000（v1.13.519，原 500）
  *   ⑤ 详情 / 详情导出的周边数据（竞品、商场）admin 可读他人记录
  *   ⑥ 写端点与配额端点不放宽：DELETE / share-token 仍仅本人；/quota 仍只算自己
  *   ⑦ 门店计数 / 门店履历（/store-counts、/by-store）不随履历一起放大
@@ -232,11 +232,11 @@ describe('② GET /api/purchase/history', () => {
     }
   })
 
-  it('全量分支无 LIMIT 500 截断；普通账号仍上限 500', async () => {
+  it('全量分支无上限截断；普通账号仍上限 2000（v1.13.519）', async () => {
     const db = reset()
     db.beginTx()
     try {
-      for (let i = 0; i < 505; i += 1) {
+      for (let i = 0; i < 2005; i += 1) {
         addRow(db, ids.uA, { store: `批量店${i}`, at: `2026-11-01 10:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}` })
       }
     } finally {
@@ -244,11 +244,15 @@ describe('② GET /api/purchase/history', () => {
     }
     const adminRes = await call('GET', '/api/purchase/history', tokens.admin)
     expect(adminRes.status).toBe(200)
-    expect(adminRes.body.purchases).toHaveLength(505)
+    expect(adminRes.body.purchases).toHaveLength(2005)
+    expect(adminRes.body.historyTotal).toBe(2005)
+    expect(adminRes.body.historyTruncated).toBe(false)
 
     const userRes = await call('GET', '/api/purchase/history', tokens.uA)
     expect(userRes.status).toBe(200)
-    expect(userRes.body.purchases).toHaveLength(500)
+    expect(userRes.body.purchases).toHaveLength(2000)
+    expect(userRes.body.historyTotal).toBe(2005)
+    expect(userRes.body.historyTruncated).toBe(true)
   })
 })
 

@@ -8,12 +8,15 @@
  *   越靠前的订单 remaining 越虚高（该账号 871 条 active，少算 371 条扣费 89 次：149 = 60 + 89）。
  *
  * 被测保证：
- *   A. active 记录 >500 条时，展示仍截断 500，但 remaining 按全量累计
- *      （最新一行 = users.quota − 全部 active 扣费；与 `/quota` 的 available 一致）
+ *   A. active 记录超过列表上限时，展示仍截断（v1.13.519 起上限 500→2000，本文件相应用 2020 条触发），
+ *      但 remaining 按全量累计（最新一行 = users.quota − 全部 active 扣费；与 `/quota` 的 available 一致）
  *   B. 同一 created_at 多行：展示 `id DESC`、累计 `id ASC`，顺序确定不飘
- *   C. includeFailed=1 时失败行不参与累计，且 >500 条时口径同样正确
+ *   C. includeFailed=1 时失败行不参与累计，且超上限时口径同样正确
  *   D. root-admin（id=1 全量只读）无截断，remaining 同口径
  *   E. 源码守卫：remaining 累计只能读全量轻量查询，禁止再对展示数组 `reverse()`
+ *
+ * ⚠️ v1.13.519：非 admin 列表上限从 500 提到 HISTORY_LIST_CAP=2000（原 520 条样本已不触发截断），
+ *    本文件样本数统一改为 2020；上限边界见 purchaseHistoryListCap.test.js。
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { tmpDb, tmpGeo, cleanupTmpEnv } from './_tmpDbEnv.mjs'
@@ -130,28 +133,30 @@ function reset() {
   return db
 }
 
-describe('A. >500 条 active：展示截断 500，remaining 按全量累计', () => {
-  it('A1 520 条 active、quota=520：首行 remaining=0，列表末行（第 21 条）remaining=499', async () => {
+describe('A. 超过上限条 active：展示截断 2000，remaining 按全量累计', () => {
+  it('A1 2020 条 active、quota=2020：首行 remaining=0，列表末行（第 21 条）remaining=1999', async () => {
     const db = reset()
-    addMany(db, userId, 520)
-    db.prepare('UPDATE users SET quota = 520 WHERE id = ?').run(userId)
+    addMany(db, userId, 2020)
+    db.prepare('UPDATE users SET quota = 2020 WHERE id = ?').run(userId)
 
     const { status, body } = await call('GET', '/api/purchase/history')
     expect(status).toBe(200)
-    // 展示仍截断 500（未放开）
-    expect(body.purchases.length).toBe(500)
-    // 最新一行（第 520 条）：520 − 520 = 0
-    expect(body.purchases[0].store_name).toBe('店520')
+    // 展示仍按上限截断（HISTORY_LIST_CAP=2000）
+    expect(body.purchases.length).toBe(2000)
+    expect(body.historyTotal).toBe(2020)
+    expect(body.historyTruncated).toBe(true)
+    // 最新一行（第 2020 条）：2020 − 2020 = 0
+    expect(body.purchases[0].store_name).toBe('店2020')
     expect(body.purchases[0].remaining).toBe(0)
-    // 列表最末一行（截断后的第 500 条 = 正序第 21 条）：520 − 21 = 499
-    expect(body.purchases[499].store_name).toBe('店21')
-    expect(body.purchases[499].remaining).toBe(499)
+    // 列表最末一行（截断后的第 2000 条 = 正序第 21 条）：2020 − 21 = 1999
+    expect(body.purchases[1999].store_name).toBe('店21')
+    expect(body.purchases[1999].remaining).toBe(1999)
   })
 
   it('A2 履历首行 remaining 与 /quota 的 available 一致（同读 users.quota）', async () => {
     const db = reset()
-    addMany(db, userId, 520)
-    db.prepare('UPDATE users SET quota = 613 WHERE id = ?').run(userId)  // 613 − 520 = 93
+    addMany(db, userId, 2020)
+    db.prepare('UPDATE users SET quota = 2113 WHERE id = ?').run(userId)  // 2113 − 2020 = 93
 
     const h = await call('GET', '/api/purchase/history')
     const q = await call('GET', '/api/purchase/quota')
@@ -176,19 +181,21 @@ describe('B. 同一 created_at 多行：展示 id DESC、累计 id ASC', () => {
   })
 })
 
-describe('C. includeFailed=1：失败行不参与累计且 >500 时口径正确', () => {
-  it('C1 520 条 active + 1 条最新失败行：失败行 remaining=0（不扣），列表 500 条', async () => {
+describe('C. includeFailed=1：失败行不参与累计且超上限时口径正确', () => {
+  it('C1 2020 条 active + 1 条最新失败行：失败行 remaining=0（不扣），列表 2000 条', async () => {
     const db = reset()
-    addMany(db, userId, 520)
+    addMany(db, userId, 2020)
     addRow(db, userId, { status: 'failed', quotaUsed: 0, store: '失败店', at: at(9999) })
-    db.prepare('UPDATE users SET quota = 520 WHERE id = ?').run(userId)
+    db.prepare('UPDATE users SET quota = 2020 WHERE id = ?').run(userId)
 
     const { body } = await call('GET', '/api/purchase/history?includeFailed=1')
-    expect(body.purchases.length).toBe(500)
+    expect(body.purchases.length).toBe(2000)
+    expect(body.historyTotal).toBe(2021)
+    expect(body.historyTruncated).toBe(true)
     expect(body.purchases[0].store_name).toBe('失败店')
     expect(body.purchases[0].is_failed).toBe(true)
     expect(body.purchases[0].remaining).toBe(0)
-    expect(body.purchases[1].store_name).toBe('店520')
+    expect(body.purchases[1].store_name).toBe('店2020')
     expect(body.purchases[1].remaining).toBe(0)
   })
 })
@@ -206,6 +213,8 @@ describe('D. root-admin 全量只读：无截断、remaining 同口径', () => {
     expect(body.purchases[0].remaining).toBe(480)
     expect(body.purchases[519].store_name).toBe('店1')
     expect(body.purchases[519].remaining).toBe(999)
+    expect(body.historyTotal).toBe(520)
+    expect(body.historyTruncated).toBe(false)
   })
 })
 
@@ -214,11 +223,15 @@ describe('E. 源码守卫', () => {
     const src = SRC('src/routes/purchase.js')
     expect(src).toContain('historyForRunning')
     expect(src).not.toMatch(/\.\.\.purchases\]\.reverse\(\)/)
-    // 全量累计查询必须独立于展示列表的 LIMIT 500
+    // 全量累计查询必须独立于展示列表的上限（不得带任何 LIMIT）
     const seg = src.slice(src.indexOf('const historyForRunning'), src.indexOf('const formatted'))
     expect(seg).toContain('ORDER BY p.created_at ASC, p.id ASC')
-    expect(seg).not.toContain('LIMIT 500')
+    expect(seg).not.toMatch(/\bLIMIT\b/)
     // 展示列表排序补 id DESC 稳定 tie-breaker
     expect(src).toContain('ORDER BY b.created_at DESC, b.id DESC')
+    // v1.13.519：上限常量为 2000，且仅非 allAccess 拼接
+    expect(src).toContain('const HISTORY_LIST_CAP = 2000')
+    expect(src).toContain("${vis.allAccess ? '' : `LIMIT ${HISTORY_LIST_CAP}`}")
+    expect(src).not.toContain('LIMIT 500')
   })
 })
