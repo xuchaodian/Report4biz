@@ -504,7 +504,7 @@ router.post('/query', authenticate, async (req, res) => {
         return res.status(400).json({
           success: false,
           code: 'history_only_1001',
-          message: `${cityMonthLabel(effectiveMonth)}为历史库存数据，仅支持人口基础属性数据，本次未消耗配额`,
+          message: `${cityMonthLabel(effectiveMonth)}为历史库存数据，仅支持人口数据，本次未消耗配额`,
           months: monthCheck.months
         })
       }

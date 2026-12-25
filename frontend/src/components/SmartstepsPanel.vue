@@ -85,7 +85,7 @@
                 :value="month.value"
               />
               <!-- v1.13.526：历史库存月只在「该点该半径确有货」时才出现（无货不显示、不让选） -->
-              <el-option-group v-if="historyMonths.length" label="历史库存（仅人口基础属性，同价 1 次/圆）">
+              <el-option-group v-if="historyMonths.length" label="历史库存（同价 1 次/圆）">
                 <el-option
                   v-for="month in historyMonths"
                   :key="month.value"
@@ -95,7 +95,7 @@
               </el-option-group>
             </el-select>
             <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
-              已选历史库存月份：仅含人口基础属性数据，仍按 1 次配额/圆计费
+              已选历史库存月份：该月为历史存档人口数据（与现行人口数据同口径），仍按 1 次配额/圆计费
             </div>
           </el-form-item>
         </el-form>
@@ -189,7 +189,7 @@
           <li><strong>圆心位置:</strong> {{ circleCenter?.lat.toFixed(6) }}, {{ circleCenter?.lng.toFixed(6) }}</li>
           <li><strong>查询半径:</strong> {{ radiiConfirmText }}</li>
           <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
-          <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月仅含人口基础属性数据，仍按 1 次配额/圆计费。</li>
+          <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月为历史存档人口数据（与现行人口数据同口径），按 1 次配额/圆计费。</li>
           <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
           <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
           <li class="confirm-note">同点位、同半径、同月份、同批服务项，此前<strong>自己</strong>查过会命中缓存：不扣配额、不新增履历；命中<strong>别人</strong>的同参数历史数据仍按 1 次计费（只是不必再等联通取数）。</li>
