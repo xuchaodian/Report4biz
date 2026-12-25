@@ -392,8 +392,8 @@ describe('G. 前端守卫：历史月只在有货时出现、选历史月收窄 
   it('选历史月自动收窄为 1001，并有明确告知文案', () => {
     expect(panel).toContain("isHistoryMonth.value ? ['1001'] : ALL_SERVICES")
     expect(store).toContain("? ['1001']")
-    expect(panel).toContain('仅含人口数量（1001），仍按 1 次配额/圆计费')
-    expect(store).toContain('仅含人口数量（1001），仍按 1 次配额/圆计费')
+    expect(panel).toContain('仅含人口基础属性数据，仍按 1 次配额/圆计费')
+    expect(store).toContain('仅含人口基础属性数据，仍按 1 次配额/圆计费')
   })
 
   it('批量入口一期不显示历史月（无单一圆心，保持原样）', () => {
