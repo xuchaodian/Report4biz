@@ -1135,6 +1135,44 @@ export async function initDatabase() {
     // 字段已存在，忽略
   }
 
+  // ── v1.13.522：旧系统报表 1001「历史库存」独立表 legacy_reports ──
+  // 来源：旧系统 2842 份 xlsx 的「商圈数据」1001 块，解析为 2392 个去重圆（清单 legacy_1001_inventory_20261225.json）。
+  // 约束：
+  //   · 独立表：⛔ 不改 purchases / 不刷购买统计 / 不进配额与履历；
+  //   · ⛔ 不加 user_id：库存不归属任何账号（源自旧系统 zensho 账号导出文件，是否跨账号复用由后续接入决定）；
+  //   · data 存 {"1001": {小写 76 键}}，与 smartsteps_cache.result_data 同构，可直接被 nearbyReuse.extractServiceData 读取；
+  //   · 仅 1001（人口口径），旧报表其余服务码是节选不可完整还原；
+  //   · circle_id 唯一（如 202606-500-0123）；导入脚本 scripts/import-legacy-reports.mjs 与本处 DDL 必须同步（测试守卫）。
+  db.run(`CREATE TABLE IF NOT EXISTS legacy_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    circle_id TEXT NOT NULL,
+    city_month TEXT NOT NULL,
+    radius INTEGER NOT NULL,
+    store_name TEXT,
+    city TEXT,
+    city_raw TEXT,
+    center_lng REAL,
+    center_lat REAL,
+    p0_sum INTEGER,
+    copies INTEGER DEFAULT 1,
+    coord_source TEXT,
+    source_file TEXT,
+    source_user TEXT,
+    shop_id TEXT,
+    data TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`)
+  try {
+    db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_legacy_circle ON legacy_reports(circle_id)`)
+  } catch (e) {
+    // 索引可能已存在
+  }
+  try {
+    db.run(`CREATE INDEX IF NOT EXISTS idx_legacy_geo ON legacy_reports(city_month, radius, center_lat)`)
+  } catch (e) {
+    // 索引可能已存在
+  }
+
   // 创建默认管理员账户 (密码: admin123)
   const adminCheck = db.exec("SELECT id FROM users WHERE username = 'admin'")
   if (adminCheck.length === 0 || adminCheck[0].values.length === 0) {
