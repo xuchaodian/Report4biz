@@ -645,8 +645,9 @@ router.post('/query', authenticate, async (req, res) => {
             recordStatus,
             JSON.stringify({ querySuccess, apiResult: result, refunded: isEmptyData }),
             // v1.13.507：留痕「这单是不是跨账号邻近复用」（管理端用户管理统计「复用次数」用）。
-            //   NULL = 真调上游 / 失败单；'near' = 邻近复用成交（506）。静默复用的对外响应口径不变。
-            nearReuse ? 'near' : null
+            //   NULL = 真调上游 / 失败单；'near' = 邻近复用成交（506）；
+            //   'legacy' = 命中 legacy_reports 历史库存（v1.13.524；计数同样计入，另可单独审计）。静默复用的对外响应口径不变。
+            nearReuse ? (nearReuse.table === 'legacy' ? 'legacy' : 'near') : null
           )
           purchaseId = insertResult.lastInsertRowid
 
@@ -821,7 +822,7 @@ function distMeters(lng1, lat1, lng2, lat2) {
  *      **本次真正用到的那条记录**（缓存/自购/复用三种来源各不相同，⛔ 不能按门店名猜）。
  */
 function chargeAndRecord(db, user, opts = {}) {
-  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData, skipPool = false } = opts
+  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData, skipPool = false, reuseSource = null } = opts
   // ⚠️ opts.cacheHit 保留在调用方签名里（历史语义），v1.13.463 起不再用它决定写不写缓存：
   //    无论数据来自别人的缓存还是上游，只要扣了我的钱，就必须给我自己留一份。
   // v1.13.506：skipPool=true ⇒ 邻近复用命中（本次没调上游）⇒ 不扣 admin_quota 池，只扣用户配额。
@@ -853,8 +854,9 @@ function chargeAndRecord(db, user, opts = {}) {
       cityMonth,
       JSON.stringify({ querySuccess: true, apiResult: resultData, refunded: false }),
       // v1.13.507：skipPool = 邻近复用命中（v1.13.506）⇒ 留痕 'near'（管理端统计「复用次数」）；
+      //   v1.13.524：调用方可显式传 reuseSource（命中 legacy_reports 历史库存 ⇒ 'legacy'）；
       //   真调上游/其他复用路径 ⇒ NULL
-      skipPool ? 'near' : null
+      reuseSource || (skipPool ? 'near' : null)
     )
     purchaseId = Number(ins.lastInsertRowid) || null
     // v1.13.463：**我付了钱 ⇒ 必须给我自己留一份**（user_id=我 + 本次 purchaseId）。
@@ -1080,7 +1082,8 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
           }
           const rec = chargeAndRecord(db, user, {
             gate, lng: gLng, lat: gLat, radius, cityMonth: targetMonth,
-            storeName, storeType, resultData: near.data, cacheHit: false, skipPool: true
+            storeName, storeType, resultData: near.data, cacheHit: false, skipPool: true,
+            reuseSource: near.table === 'legacy' ? 'legacy' : 'near'
           })
           // 🔴 v1.13.464：把 chargeAndRecord 的 status/code 透出去（POOL_RACE ⇒ 409），
           //   否则并发把池用尽时前端只看到 500「落库失败」，会误导成重试就好。

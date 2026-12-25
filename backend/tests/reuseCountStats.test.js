@@ -271,14 +271,15 @@ describe('C. 源码守卫（口径防回退）', () => {
   const DB = fs.readFileSync(path.join(REPO, 'backend/src/models/database.js'), 'utf8')
   const VUE = fs.readFileSync(path.join(REPO, 'frontend/src/views/UsersView.vue'), 'utf8')
 
-  it('两处写履历都落 reuse_source：/query= nearReuse 判定；chargeAndRecord = skipPool 判定', () => {
+  it('两处写履历都落 reuse_source：/query= nearReuse 判定（legacy 来源写 legacy）；chargeAndRecord = reuseSource/skipPool 判定', () => {
     expect(SS).toContain('reuse_source')
-    expect(SS).toContain("nearReuse ? 'near' : null")
-    expect(SS).toContain("skipPool ? 'near' : null")
+    expect(SS).toContain("nearReuse ? (nearReuse.table === 'legacy' ? 'legacy' : 'near') : null")
+    expect(SS).toContain("reuseSource || (skipPool ? 'near' : null)")
+    expect(SS).toContain("reuseSource: near.table === 'legacy' ? 'legacy' : 'near'")
   })
 
-  it('users 接口：复用次数只认 reuse_source = \'near\' 且仅 active；合计不受 company 影响', () => {
-    expect(USERS).toContain("status = 'active' AND reuse_source = 'near'")
+  it("users 接口：复用次数认 reuse_source IN ('near','legacy') 且仅 active；合计不受 company 影响", () => {
+    expect(USERS).toContain("status = 'active' AND reuse_source IN ('near', 'legacy')")
     expect(USERS).toMatch(/reuseCount\s*=\s*agg\?\.reuseCount\s*\|\|\s*0/)
     expect(USERS).toMatch(/reuseTotal,\s*\/\//)
   })

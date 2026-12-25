@@ -56,7 +56,7 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
           COALESCE((SELECT SUM(quota_used) FROM purchases WHERE user_id = ? AND status = 'active'), 0) AS usedActive,
           COALESCE((SELECT SUM(quota_used) FROM purchases WHERE user_id = ?), 0) AS usedAll,
           COALESCE((SELECT SUM(change_amount) FROM quota_history WHERE user_id = ?), 0) AS cumAllocated,
-          COALESCE((SELECT COUNT(*) FROM purchases WHERE user_id = ? AND status = 'active' AND reuse_source = 'near'), 0) AS reuseCount
+          COALESCE((SELECT COUNT(*) FROM purchases WHERE user_id = ? AND status = 'active' AND reuse_source IN ('near', 'legacy')), 0) AS reuseCount
       `).get(user.id, user.id, user.id, user.id)
       const usedQuota = agg?.usedActive || 0
       const cumulativeUsed = agg?.usedAll || 0
@@ -99,9 +99,10 @@ router.get('/', authenticate, requireAdmin, (req, res) => {
 
     // v1.13.507：全库「跨账号邻近复用」成交单数（每 1 单 = 省 1 次联通上游调用 + 不扣平台池）。
     //   与 roleCounts 同一惯例：**全表口径，不受 company 筛选影响**（平台业绩总量，不随列表跳动）。
-    //   ⚠️ 只认 v1.13.506 起留痕的 reuse_source='near'（仅 active）；506 之前无留痕，历史为 0、⛔ 不可回填。
+    //   ⚠️ 只认 v1.13.506 起留痕的 reuse_source（'near' = 邻近复用；'legacy' = 历史库存，v1.13.524）且仅 active；
+    //      506 之前无留痕，历史为 0、⛔ 不可回填。
     const reuseTotal = db.prepare(
-      `SELECT COUNT(*) AS c FROM purchases WHERE status = 'active' AND reuse_source = 'near'`
+      `SELECT COUNT(*) AS c FROM purchases WHERE status = 'active' AND reuse_source IN ('near', 'legacy')`
     ).get()?.c || 0
 
     // 计算已分配的配额总和（v1.13.446 起**含 admin**）

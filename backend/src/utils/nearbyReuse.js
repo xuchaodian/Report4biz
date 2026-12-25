@@ -1,5 +1,6 @@
 /**
- * 跨账号「邻近复用」匹配（v1.13.506；v1.13.520 店名锚点；v1.13.521 AOI/POI 锚点 + P1 探针确认）
+ * 跨账号「邻近复用」匹配（v1.13.506；v1.13.520 店名锚点；v1.13.521 AOI/POI 锚点 + P1 探针确认；
+ * v1.13.524 legacy_reports 旧报表库存来源）
  * ----------------------------------------------------------------------------
  * 业务目标（业主 2026-12-23）：A 用户购买过的位置与月份，B 用户在容差内请求时
  * 不再向联通重复请求，把 A 已购数据「重复销售」给 B —— 平台省一次上游成本，
@@ -11,6 +12,7 @@
  *   · 同半径（联通返回整圆汇总、无子网格，半径不同 = 另一个圆，⛔ 不可混用）
  *   · 服务码覆盖：A 买过的服务码 ⊇ B 本次请求的服务码（只回 B 要的字段）
  *   · 候选来源：`smartsteps_cache`（任何归属）+ `purchases`（active，非商圈行）
+ *     + `legacy_reports`（v1.13.524 旧系统历史报表库存，**只有 1001**，无 user_id）
  *     —— 生产 purchases 1500+ 条而缓存仅百余条，只看缓存会漏掉绝大多数历史购买
  *
  * ── 费用口径（调用方负责）──────────────────────────────────────────────────
@@ -29,9 +31,18 @@
  *      名字完全不同也能认；未配置高德 key / 查询失败 ⇒ 自动跳过（fail-open）
  *   名称/AOI「只是加分项不是必要条件」：几何容差内命中照旧（不管名字/地标）；
  *   同名或同地标但 > 500m 一律不命中（防同名错店/脏坐标）。
- *   候选只来自 `purchases`：`smartsteps_cache` 没有 store_name / 地标，仍只走几何容差。
+ *   候选带 store_name 的（`purchases`、`legacy_reports`）才走店名/AOI 锚点；
+ *   `smartsteps_cache` 没有 store_name / 地标，仍只走几何容差。
  *   ⚠️ 边界：所有锚点都只在 `radiusIncludes`（同半径）成立时才生效 ——
  *      半径是整圆汇总，不同半径仍是两份数据。
+ *
+ * ── legacy_reports 历史库存（v1.13.524，业主 2026-12-25 拍板接入）────────────
+ *   · 旧系统报表导入的 1001 库存（2392 圆，14 个无坐标圆 `center_lng/lat IS NULL` 跳过）；
+ *   · 该表**只有 1001** ⇒ 请求服务码含其它码（如整套报告 14 码）自然不命中；
+ *   · 该表**没有 user_id**（不归属任何现网账号）⇒ 恒为跨账号，`ownerId: 0`、`purchaseId: null`；
+ *   · 其余判据与 purchases 完全一致：同 city_month、同 radius、几何容差 / 店名锚点 / AOI-POI 锚点 /
+ *     1km 候补确认；命中后调用方照扣 B 1 次、不扣平台池、写 `reuse_source='legacy'`。
+ *   ⚠️ 跨月闸门未动：只有「当前可选的账期」里能被查到（如 202609/202610 共 202 圆）。
  *
  * ── P1 探针提示确认（v1.13.521，业主 2026-12-25 拍板）────────────────────────
  *   四个锚点都没命中、但 **1km 内**有同月同半径同服务覆盖的存档时：
@@ -322,7 +333,51 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
     console.error('[nearbyReuse] 查询履历候选失败:', e.message)
   }
 
-  // ③ AOI/POI 锚点（v1.13.521）：仅对「未命中 + 距 ≤500m」的 purchases 候选查高德地标，最多 3 个点
+  // ③ legacy_reports（v1.13.524）：旧系统报表 1001 库存 —— 无 user_id（恒跨账号）、无坐标行跳过。
+  //   走同一套锚点：容差内 → nearby；超容差 ≤500m 同名 → storeName；否则进 loose / aoiQueue。
+  try {
+    const rows = db.prepare(`
+      SELECT id, center_lng, center_lat, radius, city_month, store_name, data
+        FROM legacy_reports
+       WHERE city_month = ? AND radius = ?
+         AND center_lng IS NOT NULL AND center_lat IS NOT NULL
+         AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
+    `).all(cityMonth, radius, scanBox.latMin, scanBox.latMax, scanBox.lngMin, scanBox.lngMax) || []
+    for (const row of rows) {
+      if (Number(row.radius) !== radius) continue
+      const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
+      if (!(d <= scanDist)) continue
+      let matchType = ''
+      if (d <= tol) matchType = 'nearby'
+      else if (hasName && d <= NAME_ANCHOR_MAX_DIST_M
+        && storeNameSimilarity(viewerName, row.store_name) >= NAME_SIM_THRESHOLD) matchType = 'storeName'
+      const data = extractServiceData(row.data)
+      if (!data) continue
+      const codes = serviceCodesOf(data)
+      if (!want.every((c) => codes.has(c))) continue
+      const entry = {
+        table: 'legacy',
+        id: Number(row.id),
+        ownerId: 0,
+        purchaseId: null,
+        distanceMeters: d,
+        data: pickServiceData(data, want),
+        dataMonth: row.city_month,
+        // 内部字段（锚点匹配用；toMatch 不透出）
+        lng: Number(row.center_lng),
+        lat: Number(row.center_lat)
+      }
+      if (matchType) strict.push({ ...entry, matchType })
+      else {
+        loose.push(entry)
+        if (d <= ANCHOR_MAX_DIST_M) aoiQueue.push(entry)
+      }
+    }
+  } catch (e) {
+    console.error('[nearbyReuse] 查询历史库存候选失败:', e.message)
+  }
+
+  // ④ AOI/POI 锚点（v1.13.521）：仅对「未命中 + 距 ≤500m」的 purchases / legacy 候选查高德地标，最多 3 个点
   if (aoiQueue.length) {
     const picked = []
     const seen = new Set()
@@ -365,10 +420,13 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
     }
   }
 
-  // 排序：距离近者优先 → purchases 原始行优先 → id 小者
+  // 排序：距离近者优先 → 真实履历(purchases) > 历史库存(legacy) > 缓存(cache) → id 小者
+  const tableOrder = (t) => (t === 'purchases' ? 0 : t === 'legacy' ? 1 : 2)
   const byNearest = (a, b) => {
     if (a.distanceMeters !== b.distanceMeters) return a.distanceMeters - b.distanceMeters
-    if (a.table !== b.table) return a.table === 'purchases' ? -1 : 1
+    const ta = tableOrder(a.table)
+    const tb = tableOrder(b.table)
+    if (ta !== tb) return ta - tb
     return a.id - b.id
   }
 
@@ -396,7 +454,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
  *
  * @param {object} opts 见 findNearbyReuseDetailed；另：
  * @param {string} [opts.storeName] B 的门店名（店名锚点用；空则只走几何/AOI/POI 锚点）
- * @returns {Promise<{ table:'cache'|'purchases', id:number, ownerId:number, purchaseId:number|null,
+ * @returns {Promise<{ table:'cache'|'purchases'|'legacy', id:number, ownerId:number, purchaseId:number|null,
  *             distanceMeters:number, data:object, dataMonth:string,
  *             matchType:'nearby'|'storeName'|'aoi'|'poi'|'confirm' } | null>}
  */
