@@ -207,7 +207,8 @@ describe('D. 三处调用点必须走唯一口径（⛔ 日历推算做主路径
 
   it('D4 /query 取数、写缓存、写履历必须用同一个 effectiveMonth（口径不能分叉）', () => {
     const q = slice(SMARTSTEPS, "router.post('/query'", "router.post('/convert'")
-    expect(q).toContain('const effectiveMonth = monthCheck.month')
+    // v1.13.526：历史月会覆盖 effectiveMonth（let），但仍必须源自 monthCheck.month 且全局同一变量
+    expect(q).toMatch(/(const|let) effectiveMonth = monthCheck\.month/)
     expect(q).toContain('cityMonth: effectiveMonth')
     expect(q).toContain('findCacheRow(db, centerLng, centerLat, radius, effectiveMonth, services, me)')
     expect(q).toContain('saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result, me, purchaseId)')

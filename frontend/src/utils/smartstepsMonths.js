@@ -60,4 +60,35 @@ export async function fetchAvailableMonths() {
   return recentLocalMonths()
 }
 
+/**
+ * 拉取「当前圆有库存的历史月」（v1.13.526，只认 legacy_reports）
+ * - 只有传了点位 + 半径才查；后端只返回该点该半径 1km 内确有货、且不在上游可选月里的月份
+ * - 无货返回 []（前端据此**不显示**历史月选项 → 用户选不到无货月）
+ * - 失败时静默降级为 []（不影响联通最近两个月的正常选择）
+ * @param {{lng:number, lat:number, radii:number[]}} opts
+ * @returns {Promise<Array<{value:string, label:string}>>} 最新在前
+ */
+export async function fetchHistoryMonths({ lng, lat, radii } = {}) {
+  try {
+    const x = Number(lng)
+    const y = Number(lat)
+    const list = (Array.isArray(radii) ? radii : [radii]).map(Number).filter((n) => Number.isFinite(n) && n > 0)
+    if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0) || !list.length) return []
+    const res = await api.get('/smartsteps/months', { params: { lng: x, lat: y, radii: list.join(',') } })
+    const seen = new Set()
+    const out = []
+    for (const raw of res?.historyMonths || []) {
+      const it = toMonthItem(raw?.value ?? raw)
+      if (!it || seen.has(it.value)) continue
+      seen.add(it.value)
+      out.push(it)
+    }
+    out.sort((a, b) => String(b.value).localeCompare(String(a.value)))
+    return out
+  } catch (e) {
+    console.warn('获取历史库存月份失败:', e?.message || e)
+    return []
+  }
+}
+
 export default fetchAvailableMonths

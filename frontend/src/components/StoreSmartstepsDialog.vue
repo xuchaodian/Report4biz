@@ -75,7 +75,19 @@
             :label="month.label"
             :value="month.value"
           />
+          <!-- v1.13.526：历史库存月只在「该门店该半径确有货」时才出现（无货不显示、不让选） -->
+          <el-option-group v-if="historyMonths.length" label="历史库存（仅人口1001，同价 1 次/圆）">
+            <el-option
+              v-for="month in historyMonths"
+              :key="month.value"
+              :label="month.label + '（历史库存）'"
+              :value="month.value"
+            />
+          </el-option-group>
         </el-select>
+        <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
+          已选历史库存月份：仅含人口数量（1001），仍按 1 次配额/圆计费
+        </div>
       </el-form-item>
     </el-form>
 
@@ -188,6 +200,7 @@
         <li><strong>圆心位置:</strong> {{ storeInfo?.latitude.toFixed(6) }}, {{ storeInfo?.longitude.toFixed(6) }}</li>
         <li><strong>查询半径:</strong> {{ radiiConfirmText }}</li>
         <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
+        <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月仅含人口数量（1001），仍按 1 次配额/圆计费。</li>
         <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
         <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
         <li class="confirm-note">同门店、同月份，此前<strong>自己</strong>买过的半径会命中缓存：不扣配额、不再生成新履历；命中<strong>别人</strong>的同参数数据仍按 1 次计费。</li>
@@ -349,7 +362,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { requireVip } from '@/utils/vipGate'
 import axios from 'axios'
-import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
+import { fetchAvailableMonths, fetchHistoryMonths } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
 // v1.13.517：purchases.created_at 是 SQLite UTC 字符串，统一走共享工具转本地（⛔ 直接 new Date 会早 8 小时）
 import { formatUtcDateTime } from '@/utils/datetime.js'
@@ -378,6 +391,9 @@ const userStore = useUserStore()
 // v1.13.208：改用 userStore.isVipActive 单一判据 —— 原先就地判 vip/admin，**漏了 trial**，
 //   导致试用用户看到的仍是「AI 选址建议（VIP）」锁定态。详见 stores/user.js 的注释。
 const isVipUser = computed(() => userStore.isVipActive)
+
+// v1.13.526：门店弹窗默认服务码（不可少于 1001；历史库存月自动收窄为 ['1001']）
+const STORE_SERVICE_CODES = ['1001','1002','1003','1005','1006','1007','1008','1009','1010','1011','1012','1013','1014','1015','1019']
 
 const props = defineProps({
   visible: Boolean,
@@ -428,12 +444,38 @@ watch(
   () => [queryForm.value.radius1, queryForm.value.radius2, queryForm.value.radius3, queryForm.value.radius4],
   ([r1, r2, r3, r4]) => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ radius1: r1, radius2: r2, radius3: r3, radius4: r4 }))
+    // v1.13.526：半径变化 ⇒ 重新判定哪些历史月有货（无货即不显示）
+    refreshHistoryMonths()
   },
   { deep: true }
 )
 
-// 可选月份
+// 可选月份（联通实测最近两月）
 const availableMonths = ref([])
+// v1.13.526：历史库存月（只认 legacy_reports）—— 只列该门店坐标 + 当前半径 1km 内确有货的月
+const historyMonths = ref([])
+const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+
+let historyMonthReqSeq = 0
+async function refreshHistoryMonths() {
+  const seq = ++historyMonthReqSeq
+  const st = storeInfo.value
+  const lng = Number(st?.longitude)
+  const lat = Number(st?.latitude)
+  const radii = getRadiiInMeters()
+  if (!Number.isFinite(lng) || !Number.isFinite(lat) || !lng || !lat || !radii.length) {
+    historyMonths.value = []
+    return
+  }
+  const list = await fetchHistoryMonths({ lng, lat, radii })
+  if (seq !== historyMonthReqSeq) return
+  const current = queryForm.value.cityMonth
+  const stillAvailable = list.some(m => m.value === current) || availableMonths.value.some(m => m.value === current)
+  historyMonths.value = list
+  if (current && !stillAvailable) {
+    queryForm.value.cityMonth = availableMonths.value[0]?.value || ''
+  }
+}
 const quotaInfo = ref(null)
 const isLoading = ref(false)
 /**
@@ -735,7 +777,9 @@ const canQuery = computed(() => hasQueryParams.value && (quotaInfo.value?.availa
 
 const selectedMonthLabel = computed(() => {
   const month = availableMonths.value.find(m => m.value === queryForm.value.cityMonth)
-  return month ? month.label : ''
+    || historyMonths.value.find(m => m.value === queryForm.value.cityMonth)
+  if (!month) return ''
+  return isHistoryMonth.value ? `${month.label}（历史库存·仅1001）` : month.label
 })
 
 /**
@@ -1255,7 +1299,8 @@ async function executeQuery(event) {
             radius: r,
             radii: [r],
             // 请求全部23个服务（1002 上网标签分布：结果框不展示，但报表导出需要）
-            services: ['1001','1002','1003','1005','1006','1007','1008','1009','1010','1011','1012','1013','1014','1015','1019'],
+            // v1.13.526：历史库存月只含 1001（后端硬校验 history_only_1001），自动收窄
+            services: isHistoryMonth.value ? ['1001'] : STORE_SERVICE_CODES,
             cityMonth: queryForm.value.cityMonth,
             quotaUsed: 1,
             storeName: storeInfo.value.name,
@@ -1705,7 +1750,7 @@ watch(() => props.store, (newStore) => {
     applyPresetRadius()
     // 在 nextTick 后加载数据，确保 DOM 已更新
     nextTick(() => {
-      loadAvailableMonths()
+      loadAvailableMonths().then(() => refreshHistoryMonths())
       loadQuota()
       loadStorePurchases()
     })

@@ -52,8 +52,9 @@ describe('服务编码取值范围：只允许文档 §1.5 的 1001~1023', () =>
     'SmartstepsPanel.ALL_SERVICES': codesIn(
       sliceBetween(PANEL, 'const ALL_SERVICES = [', ']', 'SmartstepsPanel')
     ),
+    // v1.13.526：门店弹窗服务清单抽成常量（历史库存月收窄为 ['1001']，默认清单不变）
     'StoreSmartstepsDialog.services': codesIn(
-      sliceBetween(STORE_DIALOG, 'services: [', ']', 'StoreSmartstepsDialog')
+      sliceBetween(STORE_DIALOG, 'const STORE_SERVICE_CODES = [', ']', 'StoreSmartstepsDialog')
     ),
     'BatchSmartstepsDialog.services': codesIn(
       sliceBetween(BATCH_DIALOG, 'services: [', ']', 'BatchSmartstepsDialog')

@@ -84,7 +84,19 @@
                 :label="month.label"
                 :value="month.value"
               />
+              <!-- v1.13.526：历史库存月只在「该点该半径确有货」时才出现（无货不显示、不让选） -->
+              <el-option-group v-if="historyMonths.length" label="历史库存（仅人口1001，同价 1 次/圆）">
+                <el-option
+                  v-for="month in historyMonths"
+                  :key="month.value"
+                  :label="month.label + '（历史库存）'"
+                  :value="month.value"
+                />
+              </el-option-group>
             </el-select>
+            <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
+              已选历史库存月份：仅含人口数量（1001），仍按 1 次配额/圆计费
+            </div>
           </el-form-item>
         </el-form>
         <div class="query-info">
@@ -177,6 +189,7 @@
           <li><strong>圆心位置:</strong> {{ circleCenter?.lat.toFixed(6) }}, {{ circleCenter?.lng.toFixed(6) }}</li>
           <li><strong>查询半径:</strong> {{ radiiConfirmText }}</li>
           <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
+          <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月仅含人口数量（1001），仍按 1 次配额/圆计费。</li>
           <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
           <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
           <li class="confirm-note">同点位、同半径、同月份、同批服务项，此前<strong>自己</strong>查过会命中缓存：不扣配额、不新增履历；命中<strong>别人</strong>的同参数历史数据仍按 1 次计费（只是不必再等联通取数）。</li>
@@ -201,7 +214,7 @@ import axios from 'axios'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useUserStore } from '@/stores/user'
-import { fetchAvailableMonths } from '@/utils/smartstepsMonths'
+import { fetchAvailableMonths, fetchHistoryMonths } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
@@ -273,8 +286,38 @@ watch(
   { deep: true }
 )
 
-// 可选月份（最近两个月）
+// v1.13.526：点位 / 半径变化 ⇒ 刷新「有货历史月」选项（无货即不显示历史分组）
+watch(
+  () => [circleCenter.value?.lng, circleCenter.value?.lat, queryForm.value.radius1, queryForm.value.radius2, queryForm.value.radius3, queryForm.value.radius4],
+  () => { refreshHistoryMonths() }
+)
+
+// 可选月份（最近两个月，联通实测）
 const availableMonths = ref([])
+// v1.13.526：历史库存月（只认 legacy_reports）—— 只列当前点 + 所填半径 1km 内确有货的月；
+//   无货 ⇒ 空数组 ⇒ 下拉里没有历史分组，用户选不到无货月。
+const historyMonths = ref([])
+const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+
+// 点位 / 半径变化时刷新「有货历史月」（debounce 由 loadHistoryMonths 内的请求序号兜底）
+let historyMonthReqSeq = 0
+async function refreshHistoryMonths() {
+  const seq = ++historyMonthReqSeq
+  const c = circleCenter.value
+  const radii = getRadiiInMeters()
+  if (!c || !radii.length) {
+    historyMonths.value = []
+    return
+  }
+  const list = await fetchHistoryMonths({ lng: c.lng, lat: c.lat, radii })
+  if (seq !== historyMonthReqSeq) return
+  const current = queryForm.value.cityMonth
+  const stillAvailable = list.some(m => m.value === current) || availableMonths.value.some(m => m.value === current)
+  historyMonths.value = list
+  if (current && !stillAvailable) {
+    queryForm.value.cityMonth = availableMonths.value[0]?.value || ''
+  }
+}
 
 // 拖动相关（v1.13.367：改用 utils/useDraggable，与地图三个浮层同一套）
 //   原来用 translate 累加 movementX —— 无边界（能拖出屏）、只有 mouse 事件（手机拖不动）。
@@ -345,7 +388,9 @@ function clearResults() {
 // 选中的月份标签
 const selectedMonthLabel = computed(() => {
   const month = availableMonths.value.find(m => m.value === queryForm.value.cityMonth)
-  return month ? month.label : ''
+    || historyMonths.value.find(m => m.value === queryForm.value.cityMonth)
+  if (!month) return ''
+  return isHistoryMonth.value ? `${month.label}（历史库存·仅1001）` : month.label
 })
 
 // 是否有有效半径
@@ -506,7 +551,8 @@ async function executePurchase() {
           centerLat: circleCenter.value.lat,
           radius: r,        // 一个圆一次：本轮只查这一档
           radii: [r],       // 留痕用；后端记录口径 = 扣费口径 = 这一档
-          services: ALL_SERVICES,  // 全部服务
+          // v1.13.526：历史库存月只含 1001（后端硬校验 history_only_1001），自动收窄
+          services: isHistoryMonth.value ? ['1001'] : ALL_SERVICES,
           cityMonth: queryForm.value.cityMonth,
           quotaUsed: 1,     // 服务端自行计量，这里只是声明
           storeName: queryForm.value.storeName,

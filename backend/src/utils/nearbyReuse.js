@@ -227,6 +227,12 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   const radius = Number(opts.radius)
   const cityMonth = String(opts.cityMonth || '').trim()
   const want = Array.from(new Set((opts.wantCodes || []).map(String).filter(Boolean)))
+  // v1.13.526：可限定候选来源（历史月只认 legacy_reports ⇒ 传 ['legacy']；
+  //   不传 ⇒ 全部来源，现网同窗口行为不变）
+  const sourcesOpt = Array.isArray(opts.sources) ? opts.sources.map(String) : null
+  const useCache = !sourcesOpt || sourcesOpt.includes('cache')
+  const usePurchases = !sourcesOpt || sourcesOpt.includes('purchases')
+  const useLegacy = !sourcesOpt || sourcesOpt.includes('legacy')
   if (!viewerId || viewerId <= 0) return { match: null, candidate: null }
   if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius) || radius <= 0) {
     return { match: null, candidate: null }
@@ -258,7 +264,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   const aoiQueue = []
 
   // ① smartsteps_cache（含他人 / 遗留 user_id=0 行）—— 该表没有 store_name/地标，只走几何容差
-  try {
+  if (useCache) try {
     const rows = db.prepare(`
       SELECT id, user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id
         FROM smartsteps_cache
@@ -289,7 +295,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   }
 
   // ② purchases（历史购买；半径是 JSON 数组，逐行用 radiusIncludes 判）
-  try {
+  if (usePurchases) try {
     const rows = db.prepare(`
       SELECT id, user_id, center_lng, center_lat, radius, city_month, store_name, result_data
         FROM purchases
@@ -335,7 +341,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
 
   // ③ legacy_reports（v1.13.524）：旧系统报表 1001 库存 —— 无 user_id（恒跨账号）、无坐标行跳过。
   //   走同一套锚点：容差内 → nearby；超容差 ≤500m 同名 → storeName；否则进 loose / aoiQueue。
-  try {
+  if (useLegacy) try {
     const rows = db.prepare(`
       SELECT id, center_lng, center_lat, radius, city_month, store_name, data
         FROM legacy_reports

@@ -15,6 +15,14 @@ import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 // v1.13.506：跨账号邻近复用（同月+同半径+按半径缩放容差+服务码覆盖；静默复用）
 // v1.13.521：加 AOI/POI 锚点（findNearbyReuse）与 1km 候补探针（findNearbyReuseDetailed）
 import { findNearbyReuseDetailed } from '../utils/nearbyReuse.js'
+// v1.13.526：跨月卖历史库存（只认 legacy_reports）—— 有货判定/月份选项/历史月兜底
+import {
+  HISTORY_ONLY_CODES,
+  historyMonthsNear,
+  isLegacyInventoryMonth,
+  hasHistoryInventoryNear,
+  normalizeRadii
+} from '../utils/historyInventory.js'
 
 const router = express.Router()
 
@@ -308,7 +316,23 @@ router.get('/months', authenticate, async (req, res) => {
   try {
     const r = await fetchCityMonths({ force: req.query.force === '1' })
     if (!r.ok) throw new Error(r.error)
-    res.json({ months: r.months, raw: r.raw, cached: r.cached })
+    // 🔴 v1.13.526：历史库存月（只认 legacy_reports）—— 只有传了点位 + 半径才返回，
+    //    且**只列该点该半径 1km 内确有货、且不在上游可选月里的月份**（无货不出现、不让选）。
+    //    不传点位（如选址精算）⇒ 恒为 []，不影响现有调用方。
+    let historyMonths = []
+    const lng = Number(req.query.lng)
+    const lat = Number(req.query.lat)
+    const radii = normalizeRadii(req.query.radii ?? req.query.radius ?? '')
+    if (Number.isFinite(lng) && Number.isFinite(lat) && (lng !== 0 || lat !== 0) && radii.length) {
+      try {
+        const live = new Set(r.months.map((m) => m.value))
+        historyMonths = historyMonthsNear(getDb(), { lng, lat, radii })
+          .filter((m) => !live.has(m.value))
+      } catch (e) {
+        console.error('查询历史库存月份失败:', e.message)
+      }
+    }
+    res.json({ months: r.months, raw: r.raw, cached: r.cached, historyMonths })
   } catch (error) {
     console.error('获取数据月份失败:', error)
     res.status(500).json({ message: error.message })
@@ -443,11 +467,48 @@ router.post('/query', authenticate, async (req, res) => {
     //    · 传空 ⇒ 补成最新实测月（前端「默认最新可用」才不是空话）
     //    · 传了上游没出数的月（如 202611）⇒ 400 直接挡掉，别白跑一趟上游
     //    · 探测失败 ⇒ fail-open 放行，不因免费接口故障挡死付费功能
+    //
+    // 🔴 v1.13.526：跨月卖历史库存（只认 legacy_reports，业主 16:05 拍板）
+    //    · 上游可选月 → 原逻辑（实时月，不变）
+    //    · 不在上游、但属于 legacy 库存月且该点该半径 1km 内确有货 → 历史月流程：
+    //      sources 只查 legacy、仅允许 1001、绝不调上游；
+    //    · 库存月但该点附近无货 → 400 history_no_inventory（0 扣费、0 写库、0 上游）
+    //    · 其他 → 原 400 文案（联通暂无该月数据，可选…）
     const monthCheck = await checkCityMonth(cityMonth)
+    let effectiveMonth = monthCheck.month
+    let historyMonth = false
     if (!monthCheck.ok) {
-      return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+      const wanted = String(cityMonth ?? '').trim()
+      if (!wanted || !isLegacyInventoryMonth(db, wanted)) {
+        return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+      }
+      if (!hasHistoryInventoryNear(db, { lng: centerLng, lat: centerLat, radius, cityMonth: wanted })) {
+        return res.status(400).json({
+          success: false,
+          code: 'history_no_inventory',
+          message: `该位置附近没有 ${cityMonthLabel(wanted)}的历史库存，本次未消耗配额`,
+          months: monthCheck.months
+        })
+      }
+      effectiveMonth = wanted
+      historyMonth = true
     }
-    const effectiveMonth = monthCheck.month
+
+    // 历史月只有 1001：多码/其他码一律 400（不扣费、不调上游）
+    const serviceList = Array.isArray(services)
+      ? services.map(String)
+      : String(services).split(',').map((s) => s.trim()).filter(Boolean)
+    if (historyMonth) {
+      const uniq = Array.from(new Set(serviceList))
+      if (uniq.length !== HISTORY_ONLY_CODES.length || !HISTORY_ONLY_CODES.every((c) => uniq.includes(c))) {
+        return res.status(400).json({
+          success: false,
+          code: 'history_only_1001',
+          message: `${cityMonthLabel(effectiveMonth)}为历史库存数据，仅支持人口数量（1001），本次未消耗配额`,
+          months: monthCheck.months
+        })
+      }
+    }
 
     // 🔴 v1.13.464（A 口径）：同账号付费取数**串行**。
     //   缓存检查必须在队列**内部** —— 两人同店同半径并发时，先到的还没写缓存，
@@ -484,9 +545,6 @@ router.post('/query', authenticate, async (req, res) => {
       // v1.13.506：跨账号「邻近复用」—— 同月 + 同半径 + 距离 ≤ 按半径缩放容差 + 服务码被覆盖。
       //   A 买过的位置/月份，B 在容差内取数时不再调联通；B 照扣 1 次用户配额、写自己的履历与缓存。
       //   静默复用：不向 B 暴露来源账号/点位。同账号仍在上面 ownCache 分支 0 扣费、不在此列。
-      const serviceList = Array.isArray(services)
-        ? services.map(String)
-        : String(services).split(',').map((s) => s.trim()).filter(Boolean)
       // v1.13.521：findNearbyReuseDetailed 同时返回严格命中(match)与 1km 内候补(candidate)；
       //   acceptNearReuse=true（用户已确认）时才允许把候补当成交结果。
       const nearReuseInfo = await findNearbyReuseDetailed(db, {
@@ -497,7 +555,9 @@ router.post('/query', authenticate, async (req, res) => {
         cityMonth: effectiveMonth,
         wantCodes: serviceList,
         storeName: storeName || '',
-        acceptConfirm: acceptNearReuse === true
+        acceptConfirm: acceptNearReuse === true,
+        // v1.13.526：历史月只认 legacy_reports（purchases / smartsteps_cache 不参与跨月售卖）
+        sources: historyMonth ? ['legacy'] : undefined
       })
       const nearReuse = nearReuseInfo.match
 
@@ -547,6 +607,18 @@ router.post('/query', authenticate, async (req, res) => {
             cityMonth: c.cityMonth
           },
           fromCache: false,
+          quotaUsed: 0,
+          remainingQuota: available
+        })
+      }
+
+      // 🔴 v1.13.526：历史月绝不调上游 —— 未命中任何锚点（且未走上面的候补确认）⇒
+      //   直接回 history_no_inventory，0 扣费、0 写库、0 上游（兜底；正常前端不会出现这种请求）。
+      if (historyMonth && !nearReuse) {
+        return res.status(400).json({
+          success: false,
+          code: 'history_no_inventory',
+          message: `该位置附近没有 ${cityMonthLabel(effectiveMonth)}的历史库存，本次未消耗配额`,
           quotaUsed: 0,
           remainingQuota: available
         })
@@ -921,6 +993,8 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
   const storeName = String(opts.storeName || '').slice(0, 100)
   const storeType = String(opts.storeType || '').slice(0, 40)
   const probeOnly = !!opts.probeOnly
+  // v1.13.526：历史库存月（只认 legacy_reports）—— 绝不调上游、不跨月借用自己的旧购买/旧缓存
+  const historyMonth = opts.historyMonth === true
   /** v1.13.521：probeOnly 时回传的 1km 内候补摘要（不含数据/来源；无候补则不加字段） */
   let nearReuseCandidate = null
 
@@ -939,7 +1013,8 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
   initCacheTable(db)
 
   // ── ① 复用已购买：同账号 + 同半径 + 10m 内 + 含 1001 ──────────────────
-  try {
+  //    ⚠️ v1.13.526：历史月不走 ① —— ① 不要求同月（会把别的月份的数据当历史月数据交付）
+  if (!historyMonth) try {
     const box = 0.0003   // ≈33m 粗筛（1e-4 度≈11m），精确判定交给 haversine
     const rows = db.prepare(`
       SELECT id, store_name, radius, city_month, result_data, created_at, center_lng, center_lat
@@ -1000,8 +1075,13 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
     const baseSel = `SELECT result_data, city_month, user_id, purchase_id FROM smartsteps_cache
                       WHERE center_lng = ? AND center_lat = ? AND radius = ?
                         AND services LIKE '%1001%'`
-    const ownRow = db.prepare(`${baseSel} AND user_id = ? ORDER BY city_month DESC LIMIT 1`)
-      .get(lngKey, latKey, radius, me)
+    // v1.13.526：历史月必须精确同月（不按「最新月」借用别的月份）
+    const targetMonthForCache = String(opts.cityMonth || '').trim()
+    const ownRow = historyMonth
+      ? db.prepare(`${baseSel} AND user_id = ? AND city_month = ? ORDER BY id DESC LIMIT 1`)
+          .get(lngKey, latKey, radius, me, targetMonthForCache)
+      : db.prepare(`${baseSel} AND user_id = ? ORDER BY city_month DESC LIMIT 1`)
+          .get(lngKey, latKey, radius, me)
     // v1.13.506：不再按「精确同坐标」查他人缓存（anyRow），改用 nearbyReuse 统一匹配
     //   （同月 + 同半径 + 按半径缩放容差 + 含 1001；来源覆盖 cache 与 purchases）
 
@@ -1061,7 +1141,9 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
         viewerId: me, lng: gLng, lat: gLat, radius,
         cityMonth: targetMonth, wantCodes: ['1001'],
         storeName,
-        acceptConfirm: false
+        acceptConfirm: false,
+        // v1.13.526：历史月只认 legacy_reports（purchases / smartsteps_cache 不参与）
+        sources: historyMonth ? ['legacy'] : undefined
       })
       if (probeOnly) {
         if (nearInfo.candidate) {
@@ -1129,6 +1211,19 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
     // v1.13.521：附近 1km 内有同月存档时可回候选摘要（仅距离/半径/月份）；无候选时不加字段（与旧响应逐字段一致）
     if (nearReuseCandidate) probeBody.nearReuseCandidate = nearReuseCandidate
     return { ok: true, body: probeBody }
+  }
+
+  // 🔴 v1.13.526：历史月绝不调上游 —— 未命中 legacy 库存（且非 probeOnly）⇒ 0 扣费、0 写库、直接无库存
+  if (historyMonth) {
+    return {
+      ok: false,
+      status: 400,
+      body: {
+        success: false,
+        code: 'history_no_inventory',
+        message: `该位置附近没有 ${cityMonthLabel(String(opts.cityMonth || '').trim())}的历史库存，本次未消耗配额`
+      }
+    }
   }
 
   // ── ③ 都没有：配额闸门 → 调联通（扣 1 次）───────────────────────────
@@ -1203,18 +1298,37 @@ router.post('/population', authenticate, async (req, res) => {
   }
   // 🔴 v1.13.457：账期先过「联通实测月」闸（空 ⇒ 补最新；列表外 ⇒ 400）
   const monthCheck = await checkCityMonth(body.cityMonth)
+  let effectiveMonth = monthCheck.month
+  let historyMonth = false
   if (!monthCheck.ok) {
-    return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+    // 🔴 v1.13.526：历史库存月（只认 legacy_reports）—— 该点该半径 1km 内确有货才放行；
+    //    无货 / 非库存月 ⇒ 400，0 扣费、0 上游
+    const db = getDb()
+    const wanted = String(body.cityMonth || '').trim()
+    if (!wanted || !isLegacyInventoryMonth(db, wanted)) {
+      return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+    }
+    if (!hasHistoryInventoryNear(db, { lng: body.lng, lat: body.lat, radius, cityMonth: wanted })) {
+      return res.status(400).json({
+        success: false,
+        code: 'history_no_inventory',
+        message: `该位置附近没有 ${cityMonthLabel(wanted)}的历史库存，本次未消耗配额`,
+        months: monthCheck.months
+      })
+    }
+    effectiveMonth = wanted
+    historyMonth = true
   }
 
   const r = await fetchPointPopulation(getDb(), req.user, {
     lng: body.lng,
     lat: body.lat,
     radius,
-    cityMonth: monthCheck.month,
+    cityMonth: effectiveMonth,
     storeName: body.storeName,
     storeType: 'report',
-    probeOnly: !!body.probeOnly
+    probeOnly: !!body.probeOnly,
+    historyMonth
   })
   return res.status(r.ok ? 200 : (r.status || 500)).json(r.body)
 })
