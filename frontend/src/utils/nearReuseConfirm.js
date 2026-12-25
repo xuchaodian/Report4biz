@@ -5,7 +5,7 @@
  *   · 严格命中（几何容差 / 同名门店 / 同 AOI·POI）⇒ 后端直接成交，返回普通成功响应，不弹框；
  *   · 未严格命中、但 1km 内有同月同半径同服务覆盖的存档 ⇒ 后端**不静默成交**，
  *     回 `code:'near_reuse_confirm'` + `nearReuseCandidate`（只含距离/半径/账期）；
- *   · 前端弹框说明「附近 X 米有 YYYY年M月 存档，使用需消耗 1 次」，用户确认后带
+ *   · 前端弹框说明「附近有该月历史数据：附近 X 米有 YYYY年M月 数据，使用需消耗 1 次」，用户确认后带
  *     `acceptNearReuse:true` 重发 ⇒ 后端按 confirm 成交（扣 1 次、不扣池、不调上游）。
  *
  * 🔴 为什么必须用户确认：候补的圆心偏移可能远大于几何容差（≤1km），是「附近」而非「同点」
@@ -33,7 +33,8 @@ export function buildNearReuseConfirmMessage(data) {
   const dist = Math.max(0, Math.round(Number(c.distanceMeters) || 0))
   const radius = Number(c.radius) || 0
   const monthText = formatNearReuseMonth(c.cityMonth)
-  return `该位置附近 ${dist} 米已有一份 ${monthText} 的数据（半径 ${radius} 米）。`
+  // v1.13.525：业主拍板文案改为「附近有该月历史数据」
+  return `附近有该月历史数据：该位置附近 ${dist} 米有一份 ${monthText}的数据（半径 ${radius} 米）。`
     + `\n\n使用它需消耗 1 次配额（不重新取数）；取消则不购买该圆，不消耗配额。`
 }
 
@@ -68,7 +69,7 @@ export async function postSmartstepsQuery(payload, deps = {}) {
   if (!isNearReuseConfirm(d)) return res
 
   try {
-    await confirmBox.confirm(buildNearReuseConfirmMessage(d), '附近有历史数据可用', {
+    await confirmBox.confirm(buildNearReuseConfirmMessage(d), '附近有该月历史数据', {
       confirmButtonText: '使用（消耗 1 次）',
       cancelButtonText: '取消',
       type: 'warning',

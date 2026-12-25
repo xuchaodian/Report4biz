@@ -9,7 +9,7 @@ import { parsePopulation1001 } from '../utils/unicomPopulation.js'
 import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
 import { UNICOM_REPORT_RADII } from '../utils/siteSelectConfig.js'
 // 🔴 v1.13.457：账期只能问上游（免费探测），⛔ 别再在这里写「当前月 − N」的日历推算
-import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth } from '../utils/unicomMonth.js'
+import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth, cityMonthLabel } from '../utils/unicomMonth.js'
 // 🔴 v1.13.464：同账号付费取数串行队列（业主 12-07 拍板 A 口径）
 import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 // v1.13.506：跨账号邻近复用（同月+同半径+按半径缩放容差+服务码覆盖；静默复用）
@@ -539,7 +539,8 @@ router.post('/query', authenticate, async (req, res) => {
         return res.json({
           success: false,
           code: 'near_reuse_confirm',
-          message: `该位置附近 ${Math.round(c.distanceMeters)} 米有 ${c.cityMonth} 的存档数据（半径 ${c.radius} 米），使用它需消耗 1 次配额`,
+          // v1.13.525：业主拍板文案改为「附近有该月历史数据」（不再用「存档」字样，与历史库存口径统一）
+          message: `附近有该月历史数据：该位置附近 ${Math.round(c.distanceMeters)} 米有 ${cityMonthLabel(c.cityMonth) || c.cityMonth}的数据（半径 ${c.radius} 米），使用它需消耗 1 次配额`,
           nearReuseCandidate: {
             distanceMeters: Math.round(c.distanceMeters),
             radius: c.radius,

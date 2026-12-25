@@ -326,6 +326,7 @@ describe('C. P1 探针提示确认（1km 内候补；不静默成交；确认后
     expect(r.status).toBe(200)
     expect(r.body.success).toBe(false)
     expect(r.body.code).toBe('near_reuse_confirm')
+    expect(r.body.message).toContain('附近有该月历史数据')
     expect(r.body.quotaUsed).toBe(0)
     expect(Math.abs(r.body.nearReuseCandidate.distanceMeters - 800)).toBeLessThanOrEqual(1)
     expect(r.body.nearReuseCandidate.radius).toBe(500)

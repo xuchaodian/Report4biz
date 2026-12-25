@@ -300,6 +300,8 @@ describe('B. /query 成交：扣 B 1 次、不扣池、不调上游、reuse_sour
     expect(r1.status).toBe(200)
     expect(r1.body.success).toBe(false)
     expect(r1.body.code).toBe('near_reuse_confirm')
+    expect(r1.body.message).toContain('附近有该月历史数据')
+    expect(r1.body.message).toContain('2026年9月')
     expect(r1.body.quotaUsed).toBe(0)
     expect(Math.abs(r1.body.nearReuseCandidate.distanceMeters - 300)).toBeLessThanOrEqual(2)
     expect(upstreamCalls).toBe(0)

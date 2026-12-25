@@ -97,6 +97,7 @@ describe('nearReuseConfirm 行为', () => {
     expect(isNearReuseConfirm({ code: 'near_reuse_confirm' })).toBe(false)
     expect(isNearReuseConfirm(null)).toBe(false)
     const m = buildNearReuseConfirmMessage({ nearReuseCandidate: { distanceMeters: 45.6, radius: 320, cityMonth: '202610' } })
+    expect(m).toContain('附近有该月历史数据')
     expect(m).toContain('46 米')
     expect(m).toContain('2026年10月')
     expect(m).toContain('320 米')
