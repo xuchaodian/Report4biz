@@ -66,6 +66,8 @@ export function summarizeQueryItems(items) {
     failCount: list.filter((x) => x && !x.ok && x.error).length,
     // 🔴 v1.13.458 结果未知：断线且回查不到 ⇒ **不能算失败**（失败文案会宣称"未消耗配额"）
     uncertainCount: list.filter((x) => x && x.uncertain === true).length,
+    // v1.13.521：用户在「附近有存档」确认框选了取消 ⇒ 该圆未购买，不算失败也不算无数据
+    cancelledCount: list.filter((x) => x && x.cancelled === true).length,
     // 真·无数据（已返还）：必须把「有 error 的」排除掉
     refundCount: list.filter((x) => x && x.res && x.res.refunded && !x.error).length,
     // 付费（真扣配额）的圆 = 成功的圆 − 命中自己缓存的圆（跨 owner 复用已含在付费里）
@@ -79,16 +81,19 @@ export function summarizeQueryItems(items) {
  *    「结果未知」必须排第一：断线时后端**可能已经扣费并落库**，
  *    沿用「本次未消耗配额」等于鼓励用户重复下单。
  */
-export function emptyResultMessage({ failCount = 0, refundCount = 0, uncertainCount = 0 } = {}) {
+export function emptyResultMessage({ failCount = 0, refundCount = 0, uncertainCount = 0, cancelledCount = 0 } = {}) {
+  // v1.13.521：取消的圆（用户在附近存档确认框点取消）单独说明，⛔ 不混进「接口失败」
+  const cancelTail = cancelledCount > 0 ? `；另有 ${cancelledCount} 个圆已取消（未消耗配额）` : ''
   // 🔴 v1.13.458：断线且回查不到 ⇒ 只能如实说"不知道"，并把人引导到履历自证
   if (uncertainCount > 0) {
     const extra = failCount > 0 ? `；另有 ${failCount} 个圆接口失败（未扣配额）` : ''
-    return `网络中断，本次结果未知：服务端可能已生成并扣费，请先到「我的账号·购买履历」确认，勿重复下单${extra}`
+    return `网络中断，本次结果未知：服务端可能已生成并扣费，请先到「我的账号·购买履历」确认，勿重复下单${extra}${cancelTail}`
   }
   if (failCount > 0 && refundCount > 0) {
-    return `联通接口失败 ${failCount} 个圆（未扣配额），另有 ${refundCount} 个圆所选月份无数据（已返还）`
+    return `联通接口失败 ${failCount} 个圆（未扣配额），另有 ${refundCount} 个圆所选月份无数据（已返还）${cancelTail}`
   }
-  if (failCount > 0) return '联通接口调用失败，本次未消耗配额，请稍后重试'
-  if (refundCount > 0) return '所选月份暂无数据，配额已全部返还'
+  if (failCount > 0) return `联通接口调用失败，本次未消耗配额，请稍后重试${cancelTail}`
+  if (refundCount > 0) return `所选月份暂无数据，配额已全部返还${cancelTail}`
+  if (cancelledCount > 0) return '已取消购买，本次未消耗配额'
   return '本次查询全部失败'
 }

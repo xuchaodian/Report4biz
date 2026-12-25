@@ -360,6 +360,8 @@ import { buildChartListFrom, buildChartOption, buildImportBarOption } from '@/ut
 import { parseP0S1001, get1001Dict, pick1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
 import { classifyQueryResponse, summarizeQueryItems, emptyResultMessage } from '@/utils/smartstepsResult'
+// v1.13.521：1km 附近存档确认流程（P1 探针）—— 确认后带 acceptNearReuse 重发
+import { postSmartstepsQuery } from '@/utils/nearReuseConfirm'
 import { isUncertainPurchaseError, matchRecentPurchase, recoveryProgressText } from '@/utils/purchaseRecovery'
 import { requireQuota, QUOTA_REASON, QUOTA_INLINE } from '@/utils/quotaContact'
 // v1.13.329：品牌→业态解析统一走 utils/storeBrand.js（原先本组件与 MyAccountView.vue
@@ -1245,7 +1247,9 @@ async function executeQuery(event) {
         const r = radii[i]
         purchaseProgress.value = `购买中 ${i + 1}/${radii.length}（${(r / 1000).toFixed(2)} 公里）`
         try {
-          const res = await axios.post('/api/smartsteps/query', {
+          // v1.13.521：改走 postSmartstepsQuery —— 附近 1km 有存档时先弹确认框（不扣费），
+          //   确认后自动带 acceptNearReuse 重发；用户取消返回 cancelled:true（本圆未购买）
+          const res = await postSmartstepsQuery({
             centerLng: storeInfo.value.longitude,
             centerLat: storeInfo.value.latitude,
             radius: r,
@@ -1258,6 +1262,11 @@ async function executeQuery(event) {
             storeType: storeInfo.value.store_type || '已开业'
           })
           const d = res.data || {}
+          if (d.cancelled) {
+            // v1.13.521：用户在「附近有存档」确认框点了取消 ⇒ 本圆不购买、不扣费
+            items.push({ radius: r, ok: false, res: null, cancelled: true, error: '' })
+            continue
+          }
           // 🔴 v1.13.437：三态判定走 utils/smartstepsResult.js（旧 `!refunded` 把接口失败说成无数据）
           const cls = classifyQueryResponse(d)
           items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
@@ -1311,14 +1320,14 @@ async function executeQuery(event) {
       await loadQuota()
 
       const sum = summarizeQueryItems(items)
-      const { okCount, selfCacheCount, otherCacheCount, refundCount, failCount, paidCount } = sum
+      const { okCount, selfCacheCount, otherCacheCount, refundCount, failCount, paidCount, cancelledCount } = sum
 
       if (quotaBlocked) {
         ElMessage.warning(`已取到 ${okCount} 个圆，其余因可用次数不足未购买`)
         await requireQuota(quotaBlocked, { own: quotaInfo.value?.available ?? 0, need: 1 })
       } else if (okCount === 0) {
         // 🔴 接口失败 ≠ 该月无数据 ≠ 断线结果未知（三者的下一步动作完全不同）
-        const msg = emptyResultMessage({ failCount, refundCount, uncertainCount })
+        const msg = emptyResultMessage({ failCount, refundCount, uncertainCount, cancelledCount })
         if (failCount > 0) ElMessage.error(msg)
         else ElMessage.warning(msg)
       } else {
@@ -1332,6 +1341,7 @@ async function executeQuery(event) {
         if (refundCount > 0) bits.push(`无数据返还 ${refundCount} 个`)
         if (failCount > 0) bits.push(`失败 ${failCount} 个`)
         if (uncertainCount > 0) bits.push(`结果未知 ${uncertainCount} 个（请到履历确认）`)
+        if (cancelledCount > 0) bits.push(`已取消 ${cancelledCount} 个（不扣费）`)
         ElMessage.success(`购买完成：${bits.join('，')}`)
       }
     }

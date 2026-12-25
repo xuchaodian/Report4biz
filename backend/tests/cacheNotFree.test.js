@@ -345,7 +345,8 @@ describe('C5. 源码守卫（防口径回退）', () => {
     const block = strip(sliceRaw(SS_RAW, '── ② 缓存：按归属分两种', '── ③ 都没有'))
     expect(block).toContain("source: 'own-cache'")
     expect(block).toContain('quotaUsed: 0')
-    expect(block).toContain('findNearbyReuse(')
+    // v1.13.521：改用 findNearbyReuseDetailed（同时拿到 1km 候补做 probeOnly 提示）
+    expect(block).toContain('findNearbyReuseDetailed(')
     expect(block).toContain('skipPool: true')
     expect(block).toContain('chargeAndRecord(')
     expect(block).toContain('quotaUsed: 1')

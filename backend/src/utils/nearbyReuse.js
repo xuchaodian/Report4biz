@@ -1,5 +1,5 @@
 /**
- * 跨账号「邻近复用」匹配（v1.13.506）
+ * 跨账号「邻近复用」匹配（v1.13.506；v1.13.520 店名锚点；v1.13.521 AOI/POI 锚点 + P1 探针确认）
  * ----------------------------------------------------------------------------
  * 业务目标（业主 2026-12-23）：A 用户购买过的位置与月份，B 用户在容差内请求时
  * 不再向联通重复请求，把 A 已购数据「重复销售」给 B —— 平台省一次上游成本，
@@ -9,7 +9,6 @@
  *   · 跨账号（A ≠ B）；同账号仍走既有 10m 免费复用，不在此列
  *   · 同 city_month（同一数据月份）
  *   · 同半径（联通返回整圆汇总、无子网格，半径不同 = 另一个圆，⛔ 不可混用）
- *   · 距离 ≤ nearReuseToleranceMeters(radius)（按半径缩放，上限 250m）
  *   · 服务码覆盖：A 买过的服务码 ⊇ B 本次请求的服务码（只回 B 要的字段）
  *   · 候选来源：`smartsteps_cache`（任何归属）+ `purchases`（active，非商圈行）
  *     —— 生产 purchases 1500+ 条而缓存仅百余条，只看缓存会漏掉绝大多数历史购买
@@ -21,29 +20,36 @@
  * ── 静默复用 ───────────────────────────────────────────────────────────────
  *   B 看到的是「自己的」取数结果：不返回 A 的账号/门店/点位，也不新增任何标记字段。
  *
- * ── 店名锚点（v1.13.520，P0）───────────────────────────────────────────────
- *   原「半径×10%」容差（320→32m、500→50m）连「同一门店的另一个落点」都覆盖不了：
- *   生产同名门店多点位实测偏移 1/6/10/28/35/42/63/85/102/105/113m…，
- *   32m 只覆盖 20%、50m 只覆盖 33%。同一商场里 B 的落点与 A 的落点本就有误差。
- *   ⇒ 在原几何容差之外，**额外**允许「同名门店锚点」命中：
- *       · 同 city_month + 同半径 + 服务码覆盖（原硬约束一条不放宽）
- *       · 距离 ≤ NAME_ANCHOR_MAX_DIST_M（500m，≤500m 同时充当同城约束）
- *       · 店名相似度 ≥ NAME_SIM_THRESHOLD（归一化后字符 2-gram Jaccard 0.45）
- *           「龙湖天街吴泾店」vs「吴泾龙湖天街店」= 0.50 ✅
- *           「…吴泾店」vs「…××路店 / 虹桥店」= 0.30~0.33 ❌
- *   名称只是**加分项不是必要条件**：
- *       · 几何容差内命中照旧（不管名字像不像）
- *       · 同名但 > 500m 不命中（防同名错店/脏坐标）
- *       · 名称不像但 > 容差的不命中（走探针提示，不静默放行）
- *   候选只来自 `purchases`：`smartsteps_cache` 没有 store_name 列，仍只走几何容差。
- *   ⚠️ 边界：名称锚点也只在 `radiusIncludes`（同半径）成立时才生效 ——
+ * ── 三级「自动命中」锚点（满足任一即成交，原硬约束一条不放宽）────────────────
+ *   ① 几何容差（v1.13.506）：距离 ≤ nearReuseToleranceMeters(radius)
+ *      （按半径缩放，上限 250m：320→32m、500→50m、2000→200m、≥2500→250m）
+ *   ② 店名锚点（v1.13.520）：距离 ≤ 500m 且 店名相似度 ≥ 0.45（归一化后 2-gram Jaccard）
+ *      实测：同商场/同店不同落点常差 40~110m；「龙湖天街吴泾店」vs「吴泾龙湖天街店」= 0.50 ✅
+ *   ③ AOI/POI 锚点（v1.13.521）：距离 ≤ 500m 且 高德 AOI id 或 POI id 相同
+ *      名字完全不同也能认；未配置高德 key / 查询失败 ⇒ 自动跳过（fail-open）
+ *   名称/AOI「只是加分项不是必要条件」：几何容差内命中照旧（不管名字/地标）；
+ *   同名或同地标但 > 500m 一律不命中（防同名错店/脏坐标）。
+ *   候选只来自 `purchases`：`smartsteps_cache` 没有 store_name / 地标，仍只走几何容差。
+ *   ⚠️ 边界：所有锚点都只在 `radiusIncludes`（同半径）成立时才生效 ——
  *      半径是整圆汇总，不同半径仍是两份数据。
+ *
+ * ── P1 探针提示确认（v1.13.521，业主 2026-12-25 拍板）────────────────────────
+ *   四个锚点都没命中、但 **1km 内**有同月同半径同服务覆盖的存档时：
+ *     · **不静默成交**（圆心偏移可能大于容差/跨店，数据口径差得多，必须用户知情）；
+ *     · `findNearbyReuseDetailed` 返回 `{ match:null, candidate:{distanceMeters,radius,cityMonth} }`；
+ *     · 调用方（`/query`）在请求带 `allowNearReuseConfirm` 且未带 `acceptNearReuse` 时
+ *       回 `code:'near_reuse_confirm'`（不扣费、不写库、不调上游）；
+ *     · 用户确认后前端带 `acceptNearReuse:true` 重发 ⇒ 调用方以 `acceptConfirm:true`
+ *       再次匹配，按「候补」成交（`matchType:'confirm'`，照扣 1 次、不扣池、写 reuse_source='near'）。
+ *   ⚠️ 演示/接口兼容：未显式声明 `allowNearReuseConfirm` 的调用方（旧前端 / 批量 / 测试）
+ *      完全按原行为 —— 不命中就走上游，绝不会收到 `near_reuse_confirm`。
  *
  * ⚠️ 本文件不 import 路由；只做纯查询与数据裁剪，便于两个取数入口共用同一份判据。
  */
 import { radiusIncludes, nearReuseToleranceMeters } from './reuseKey.js'
 import { unwrapApiResult } from './unicomPopulation.js'
 import { excludeDistrictSql } from './purchaseScope.js'
+import { getPlaceAnchor } from './placeAnchor.js'
 
 const EARTH_RADIUS_M = 6371000
 /** 服务码形态：四位且以 10 开头（1001~1023） */
@@ -58,6 +64,15 @@ const SERVICE_CODE_RE = /^10\d{2}$/
  */
 export const NAME_ANCHOR_MAX_DIST_M = 500
 export const NAME_SIM_THRESHOLD = 0.45
+
+/** AOI/POI 锚点最大圆心距（v1.13.521，与店名锚点同口径：500m 兼作同城/同商圈约束） */
+export const ANCHOR_MAX_DIST_M = 500
+/** P1 探针提示确认的扫描半径：1km 内同月同半径存档可提示用户确认（不静默成交） */
+export const CONFIRM_SCAN_M = 1000
+/** 单次匹配最多对几个候选查高德地标（控成本/时延；按距离取最近几个） */
+const ANCHOR_MAX_CANDIDATES = 3
+/** 整组高德地标查询的总超时（超时按未命中继续走原链路） */
+const ANCHOR_TOTAL_TIMEOUT_MS = 2500
 
 /**
  * 门店名归一化：NFKC（全半角统一）→ 小写 → 去掉空白、标点、括号、符号。
@@ -152,40 +167,71 @@ export function pickServiceData(data, wanted) {
   return out
 }
 
+/** Promise 加总超时（超时 ⇒ null；不中断底层 promise，仅不再等待） */
+function withTimeout(promise, ms) {
+  const p = Promise.resolve(promise).catch(() => null)
+  let timer = null
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), ms)
+    timer.unref?.()
+  })
+  return Promise.race([p, timeout]).finally(() => { if (timer) clearTimeout(timer) })
+}
+
+/** 坐标去重 key（4 位小数） */
+function coordKey(lng, lat) {
+  return `${Number(lng).toFixed(4)},${Number(lat).toFixed(4)}`
+}
+
+/** 统一对外输出（不透出内部坐标/店名） */
+function toMatch(x, matchType) {
+  return {
+    table: x.table,
+    id: x.id,
+    ownerId: x.ownerId,
+    purchaseId: x.purchaseId,
+    distanceMeters: x.distanceMeters,
+    data: x.data,
+    dataMonth: x.dataMonth,
+    matchType: matchType || x.matchType
+  }
+}
+
 /**
- * 查找可复用的邻近他人已购数据。
+ * 详细匹配结果：`{ match, candidate }`
+ *   · `match`     —— 自动命中（nearby / storeName / aoi / poi）或确认后命中（confirm），
+ *                    格式同 v1.13.520；未命中为 null
+ *   · `candidate` —— 未自动命中、但 1km 内有同月同半径同服务覆盖的存档时的「最近候选」摘要
+ *                    `{ distanceMeters, radius, cityMonth }`（**不含数据本身、不含来源账号/门店**）
+ *                    ⚠️ 仅在无 `match` 时给；用于探针提示，不能直接当成交结果用
  *
- * @param {object} db
- * @param {object} opts
- * @param {number} opts.viewerId   请求者（B）user_id；其本人的行不参与邻近复用
- * @param {number} opts.lng        GCJ-02 经度
- * @param {number} opts.lat        GCJ-02 纬度
- * @param {number} opts.radius     半径（米）—— 必须与候选完全一致
- * @param {string} opts.cityMonth  账期 YYYYMM —— 必须一致；为空直接不匹配
- * @param {string[]} opts.wantCodes 本次请求的服务码（候选必须全部覆盖）
- * @param {string} [opts.storeName] B 的门店名（v1.13.520 店名锚点用；空则只走几何容差）
- * @returns {{ table:'cache'|'purchases', id:number, ownerId:number, purchaseId:number|null,
- *             distanceMeters:number, data:object, dataMonth:string,
- *             matchType:'nearby'|'storeName' } | null}
+ * @param {object} opts 同 findNearbyReuse
+ * @param {boolean} [opts.acceptConfirm]  用户已确认使用 1km 内候补 ⇒ 允许以 matchType:'confirm' 成交
+ * @param {Function} [opts.resolveAnchor] 测试可注入 `(lng,lat)=>Promise<{aoi,poi}|null>`；默认高德
  */
-export function findNearbyReuse(db, opts = {}) {
+export async function findNearbyReuseDetailed(db, opts = {}) {
   const viewerId = Number(opts.viewerId)
   const lng = Number(opts.lng)
   const lat = Number(opts.lat)
   const radius = Number(opts.radius)
   const cityMonth = String(opts.cityMonth || '').trim()
   const want = Array.from(new Set((opts.wantCodes || []).map(String).filter(Boolean)))
-  if (!viewerId || viewerId <= 0) return null
-  if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius) || radius <= 0) return null
-  if (!cityMonth || !want.length) return null
+  if (!viewerId || viewerId <= 0) return { match: null, candidate: null }
+  if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius) || radius <= 0) {
+    return { match: null, candidate: null }
+  }
+  if (!cityMonth || !want.length) return { match: null, candidate: null }
 
   const tol = nearReuseToleranceMeters(radius)
-  if (!(tol > 0)) return null
+  if (!(tol > 0)) return { match: null, candidate: null }
 
-  // v1.13.520 店名锚点：B 有店名 ⇒ purchases 的搜索窗放大到 500m（命中与否见下方两级判定）
   const viewerName = String(opts.storeName ?? '').trim().slice(0, 100)
   const hasName = !!normalizeStoreName(viewerName)
-  const scanDist = hasName ? Math.max(tol, NAME_ANCHOR_MAX_DIST_M) : tol
+  const acceptConfirm = opts.acceptConfirm === true
+  const resolveAnchor = typeof opts.resolveAnchor === 'function' ? opts.resolveAnchor : getPlaceAnchor
+
+  // v1.13.521：扫描窗一律 1km —— 严格命中只需 ≤tol / ≤500m，1km 内其余候选留给 P1 探针确认
+  const scanDist = Math.max(CONFIRM_SCAN_M, tol)
 
   // 粗筛矩形：1° 纬度 ≈ 111.32km；经度按纬度余弦收窄；额外留 ~1m 余量
   const box = (dist) => {
@@ -194,36 +240,38 @@ export function findNearbyReuse(db, opts = {}) {
     const dLng = dist / (111320 * cosLat) + 1e-5
     return { latMin: lat - dLat, latMax: lat + dLat, lngMin: lng - dLng, lngMax: lng + dLng }
   }
-  const nearBox = box(tol)
-  const scanBox = scanDist === tol ? nearBox : box(scanDist)
+  const scanBox = box(scanDist)
 
-  const candidates = []
+  const strict = []
+  const loose = []
+  const aoiQueue = []
 
-  // ① smartsteps_cache（含他人 / 遗留 user_id=0 行）—— 该表没有 store_name，只走几何容差
+  // ① smartsteps_cache（含他人 / 遗留 user_id=0 行）—— 该表没有 store_name/地标，只走几何容差
   try {
     const rows = db.prepare(`
       SELECT id, user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id
         FROM smartsteps_cache
        WHERE radius = ? AND city_month = ? AND user_id != ?
          AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
-    `).all(radius, cityMonth, viewerId, nearBox.latMin, nearBox.latMax, nearBox.lngMin, nearBox.lngMax) || []
+    `).all(radius, cityMonth, viewerId, scanBox.latMin, scanBox.latMax, scanBox.lngMin, scanBox.lngMax) || []
     for (const row of rows) {
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
-      if (!(d <= tol)) continue
+      if (!(d <= scanDist)) continue
       const data = extractServiceData(row.result_data)
       if (!data) continue
       const codes = serviceCodesOf(data)
       if (!want.every((c) => codes.has(c))) continue
-      candidates.push({
+      const entry = {
         table: 'cache',
         id: Number(row.id),
         ownerId: Number(row.user_id) || 0,
         purchaseId: row.purchase_id == null ? null : Number(row.purchase_id),
         distanceMeters: d,
         data: pickServiceData(data, want),
-        dataMonth: row.city_month,
-        matchType: 'nearby'
-      })
+        dataMonth: row.city_month
+      }
+      if (d <= tol) strict.push({ ...entry, matchType: 'nearby' })
+      else loose.push(entry)
     }
   } catch (e) {
     console.error('[nearbyReuse] 查询缓存候选失败:', e.message)
@@ -242,17 +290,17 @@ export function findNearbyReuse(db, opts = {}) {
     for (const row of rows) {
       if (!radiusIncludes(row.radius, radius)) continue
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
-      // v1.13.520：先看几何容差；超容差再看「同名门店锚点」（≤500m + 相似度 ≥0.45）
+      if (!(d <= scanDist)) continue
+      // v1.13.520：几何容差内 → nearby；超容差再看「同名门店锚点」（≤500m + 相似度 ≥0.45）
       let matchType = ''
       if (d <= tol) matchType = 'nearby'
       else if (hasName && d <= NAME_ANCHOR_MAX_DIST_M
         && storeNameSimilarity(viewerName, row.store_name) >= NAME_SIM_THRESHOLD) matchType = 'storeName'
-      if (!matchType) continue
       const data = extractServiceData(row.result_data)
       if (!data) continue
       const codes = serviceCodesOf(data)
       if (!want.every((c) => codes.has(c))) continue
-      candidates.push({
+      const entry = {
         table: 'purchases',
         id: Number(row.id),
         ownerId: Number(row.user_id) || 0,
@@ -260,19 +308,99 @@ export function findNearbyReuse(db, opts = {}) {
         distanceMeters: d,
         data: pickServiceData(data, want),
         dataMonth: row.city_month,
-        matchType
-      })
+        // 以下为内部字段（锚点匹配用；toMatch 不透出）
+        lng: Number(row.center_lng),
+        lat: Number(row.center_lat)
+      }
+      if (matchType) strict.push({ ...entry, matchType })
+      else {
+        loose.push(entry)
+        if (d <= ANCHOR_MAX_DIST_M) aoiQueue.push(entry)
+      }
     }
   } catch (e) {
     console.error('[nearbyReuse] 查询履历候选失败:', e.message)
   }
 
-  if (!candidates.length) return null
-  // 取最近；距离相同优先 purchases（原始购买行），再按 id 小者
-  candidates.sort((a, b) => {
+  // ③ AOI/POI 锚点（v1.13.521）：仅对「未命中 + 距 ≤500m」的 purchases 候选查高德地标，最多 3 个点
+  if (aoiQueue.length) {
+    const picked = []
+    const seen = new Set()
+    aoiQueue.sort((a, b) => a.distanceMeters - b.distanceMeters)
+    for (const c of aoiQueue) {
+      const k = coordKey(c.lng, c.lat)
+      if (seen.has(k)) continue
+      seen.add(k)
+      picked.push(c)
+      if (picked.length >= ANCHOR_MAX_CANDIDATES) break
+    }
+    const safeAnchor = async (x, y) => {
+      try { return await resolveAnchor(x, y) } catch { return null }
+    }
+    const anchors = await withTimeout((async () => {
+      const b = await safeAnchor(lng, lat)
+      if (!b) return null
+      const out = []
+      for (const c of picked) {
+        const a = await safeAnchor(c.lng, c.lat)
+        if (a) out.push({ c, a })
+      }
+      return { b, out }
+    })(), ANCHOR_TOTAL_TIMEOUT_MS)
+    if (anchors && anchors.b) {
+      for (const { c, a } of anchors.out) {
+        let mt = ''
+        const bAoi = anchors.b.aoi && anchors.b.aoi.id ? String(anchors.b.aoi.id) : ''
+        const cAoi = a.aoi && a.aoi.id ? String(a.aoi.id) : ''
+        const bPoi = anchors.b.poi && anchors.b.poi.id ? String(anchors.b.poi.id) : ''
+        const cPoi = a.poi && a.poi.id ? String(a.poi.id) : ''
+        if (bAoi && cAoi && bAoi === cAoi) mt = 'aoi'
+        else if (bPoi && cPoi && bPoi === cPoi) mt = 'poi'
+        if (!mt) continue
+        const idx = loose.indexOf(c)
+        if (idx >= 0) loose.splice(idx, 1)
+        const { lng: _l, lat: _a, ...rest } = c
+        strict.push({ ...rest, matchType: mt })
+      }
+    }
+  }
+
+  // 排序：距离近者优先 → purchases 原始行优先 → id 小者
+  const byNearest = (a, b) => {
     if (a.distanceMeters !== b.distanceMeters) return a.distanceMeters - b.distanceMeters
     if (a.table !== b.table) return a.table === 'purchases' ? -1 : 1
     return a.id - b.id
-  })
-  return candidates[0]
+  }
+
+  if (strict.length) {
+    strict.sort(byNearest)
+    return { match: toMatch(strict[0]), candidate: null }
+  }
+
+  if (!loose.length) return { match: null, candidate: null }
+  loose.sort(byNearest)
+  const nearest = loose[0]
+  const candidate = {
+    distanceMeters: nearest.distanceMeters,
+    radius,
+    cityMonth
+  }
+  if (acceptConfirm) {
+    return { match: toMatch(nearest, 'confirm'), candidate }
+  }
+  return { match: null, candidate }
+}
+
+/**
+ * 兼容入口（v1.13.506~520 的调用方/测试）：只返回自动命中（或 acceptConfirm 后的确认命中）
+ *
+ * @param {object} opts 见 findNearbyReuseDetailed；另：
+ * @param {string} [opts.storeName] B 的门店名（店名锚点用；空则只走几何/AOI/POI 锚点）
+ * @returns {Promise<{ table:'cache'|'purchases', id:number, ownerId:number, purchaseId:number|null,
+ *             distanceMeters:number, data:object, dataMonth:string,
+ *             matchType:'nearby'|'storeName'|'aoi'|'poi'|'confirm' } | null>}
+ */
+export async function findNearbyReuse(db, opts = {}) {
+  const { match } = await findNearbyReuseDetailed(db, opts)
+  return match
 }

@@ -386,8 +386,9 @@ describe('E. 源码守卫（口径防回退）', () => {
   const NR = fs.readFileSync(path.join(REPO, 'backend/src/utils/nearbyReuse.js'), 'utf8')
 
   it('两个付费取数入口都用 nearbyReuse，且命中复用不扣池（skipPool）', () => {
-    expect(SS).toContain("import { findNearbyReuse } from '../utils/nearbyReuse.js'")
-    expect((SS.match(/findNearbyReuse\(/g) || []).length).toBeGreaterThanOrEqual(2)
+    // v1.13.521：两个入口改走 findNearbyReuseDetailed（同时拿 match 与 1km 候补）
+    expect(SS).toContain("import { findNearbyReuseDetailed } from '../utils/nearbyReuse.js'")
+    expect((SS.match(/findNearbyReuseDetailed\(/g) || []).length).toBeGreaterThanOrEqual(2)
     expect(SS).toContain('skipPool: !!nearReuse')
     expect(SS).toContain('if (!nearReuse) {')
     expect(SS).toContain('skipPool: true')

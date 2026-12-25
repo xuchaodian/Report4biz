@@ -140,9 +140,9 @@ describe('A. 归一化与 2-gram 相似度（纯函数）', () => {
 })
 
 describe('B. findNearbyReuse 店名锚点行为', () => {
-  it('🔴 同店词序不同 + 距 80m（> 500 档几何容差 50m）+ 同月同半径同服务 ⇒ 命中（matchType=storeName）', () => {
+  it('🔴 同店词序不同 + 距 80m（> 500 档几何容差 50m）+ 同月同半径同服务 ⇒ 命中（matchType=storeName）', async () => {
     const aid = insertPurchase({ userId: A, storeName: '龙湖天街吴泾店' })
-    const hit = findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '吴泾 龙湖天街店' }))
+    const hit = await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '吴泾 龙湖天街店' }))
     expect(hit, '同名门店 500m 内应命中').toBeTruthy()
     expect(hit.matchType).toBe('storeName')
     expect(hit.table).toBe('purchases')
@@ -152,71 +152,71 @@ describe('B. findNearbyReuse 店名锚点行为', () => {
     expect(hit.data['1001']).toBeTruthy()
   })
 
-  it('全角括号/空格归一化后同店 ⇒ 命中', () => {
+  it('全角括号/空格归一化后同店 ⇒ 命中', async () => {
     insertPurchase({ userId: A, storeName: '龙湖天街（吴泾店）' })
-    const hit = findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '龙湖天街(吴泾店)' }))
+    const hit = await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '龙湖天街(吴泾店)' }))
     expect(hit).toBeTruthy()
     expect(hit.matchType).toBe('storeName')
   })
 
-  it('同名但 > 500m ⇒ 不命中（防同名错店/脏坐标）', () => {
+  it('同名但 > 500m ⇒ 不命中（防同名错店/脏坐标）', async () => {
     insertPurchase({ userId: A, storeName: '龙湖天街吴泾店' })
     const farLat = 600 / 111320 // 600m
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + farLat, storeName: '龙湖天街吴泾店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + farLat, storeName: '龙湖天街吴泾店' }))).toBeNull()
     // 边界内 480m 仍命中
     const nearLat = 480 / 111320
-    const hit = findNearbyReuse(db, opts({ lat: PT.lat + nearLat, storeName: '龙湖天街吴泾店' }))
+    const hit = await findNearbyReuse(db, opts({ lat: PT.lat + nearLat, storeName: '龙湖天街吴泾店' }))
     expect(hit, '480m ≤ 500m 应命中').toBeTruthy()
     expect(hit.matchType).toBe('storeName')
   })
 
-  it('不同店名 + 距 80m（超几何容差 50m）⇒ 不命中（名称不像不得放行）', () => {
+  it('不同店名 + 距 80m（超几何容差 50m）⇒ 不命中（名称不像不得放行）', async () => {
     insertPurchase({ userId: A, storeName: '龙湖天街吴泾店' })
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '完全不同的店' }))).toBeNull()
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '龙湖天街虹桥店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '完全不同的店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '龙湖天街虹桥店' }))).toBeNull()
   })
 
-  it('同名 80m 但半径档不同 ⇒ 不命中（半径是整圆，不可混）', () => {
+  it('同名 80m 但半径档不同 ⇒ 不命中（半径是整圆，不可混）', async () => {
     insertPurchase({ userId: A, radius: 2000, storeName: '龙湖天街吴泾店' })
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, radius: 500, storeName: '龙湖天街吴泾店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, radius: 500, storeName: '龙湖天街吴泾店' }))).toBeNull()
   })
 
-  it('同名 80m 但不同月 ⇒ 不命中', () => {
+  it('同名 80m 但不同月 ⇒ 不命中', async () => {
     insertPurchase({ userId: A, month: '202606', storeName: '龙湖天街吴泾店' })
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, cityMonth: '202607', storeName: '龙湖天街吴泾店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, cityMonth: '202607', storeName: '龙湖天街吴泾店' }))).toBeNull()
   })
 
-  it('同名 80m 但服务码不覆盖 ⇒ 不命中；只回 B 要的字段', () => {
+  it('同名 80m 但服务码不覆盖 ⇒ 不命中；只回 B 要的字段', async () => {
     insertPurchase({ userId: A, storeName: '龙湖天街吴泾店', codes: ['1001', '1005'] })
     // B 要 1001 + 1003，A 没买 1003 ⇒ 不命中
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, wantCodes: ['1001', '1003'], storeName: '龙湖天街吴泾店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, wantCodes: ['1001', '1003'], storeName: '龙湖天街吴泾店' }))).toBeNull()
     // B 只要 1001 ⇒ 命中，且只回 1001（不带 1005）
-    const hit = findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, wantCodes: ['1001'], storeName: '龙湖天街吴泾店' }))
+    const hit = await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, wantCodes: ['1001'], storeName: '龙湖天街吴泾店' }))
     expect(hit).toBeTruthy()
     expect(Object.keys(hit.data)).toEqual(['1001'])
   })
 
-  it('本人行不参与（viewerId=A）⇒ 不命中', () => {
+  it('本人行不参与（viewerId=A）⇒ 不命中', async () => {
     insertPurchase({ userId: A, storeName: '龙湖天街吴泾店' })
-    expect(findNearbyReuse(db, opts({ viewerId: A, lat: PT.lat + LAT_80M, storeName: '龙湖天街吴泾店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ viewerId: A, lat: PT.lat + LAT_80M, storeName: '龙湖天街吴泾店' }))).toBeNull()
   })
 
-  it('几何容差内命中照旧（不看名字）：30m 不同店名 ⇒ matchType=nearby', () => {
+  it('几何容差内命中照旧（不看名字）：30m 不同店名 ⇒ matchType=nearby', async () => {
     const aid = insertPurchase({ userId: A, storeName: '龙湖天街吴泾店' })
-    const hit = findNearbyReuse(db, opts({ lat: PT.lat + 0.00027, storeName: '完全不同的名字' })) // ~30m ≤ 50m
+    const hit = await findNearbyReuse(db, opts({ lat: PT.lat + 0.00027, storeName: '完全不同的名字' })) // ~30m ≤ 50m
     expect(hit).toBeTruthy()
     expect(hit.matchType).toBe('nearby')
     expect(hit.purchaseId).toBe(aid)
   })
 
-  it('A 的 store_name 为空 / B 未传 storeName ⇒ 不走店名锚点（仍只看几何）', () => {
+  it('A 的 store_name 为空 / B 未传 storeName ⇒ 不走店名锚点（仍只看几何）', async () => {
     insertPurchase({ userId: A, storeName: '' })
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '龙湖天街吴泾店' }))).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '龙湖天街吴泾店' }))).toBeNull()
 
     db.prepare('DELETE FROM purchases').run()
     insertPurchase({ userId: A, storeName: '龙湖天街吴泾店' })
-    expect(findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '' }))).toBeNull()
-    expect(findNearbyReuse(db, { viewerId: B, lng: PT.lng, lat: PT.lat + LAT_80M, radius: 500, cityMonth: '202606', wantCodes: ['1001'] })).toBeNull()
+    expect(await findNearbyReuse(db, opts({ lat: PT.lat + LAT_80M, storeName: '' }))).toBeNull()
+    expect(await findNearbyReuse(db, { viewerId: B, lng: PT.lng, lat: PT.lat + LAT_80M, radius: 500, cityMonth: '202606', wantCodes: ['1001'] })).toBeNull()
   })
 })
 
@@ -260,8 +260,9 @@ describe('D. 源码守卫（口径防回退）', () => {
     expect(NR).toContain('row.store_name')
   })
 
-  it('两个调用点都把 storeName 传进 findNearbyReuse', () => {
-    const calls = [...SS.matchAll(/findNearbyReuse\(db,\s*\{([\s\S]*?)\}\)/g)].map((m) => m[1])
+  it('两个调用点都把 storeName 传进 findNearbyReuseDetailed', () => {
+    // v1.13.521：调用点改用 findNearbyReuseDetailed（同时拿严格命中与 1km 候补）
+    const calls = [...SS.matchAll(/findNearbyReuseDetailed\(db,\s*\{([\s\S]*?)\}\)/g)].map((m) => m[1])
     expect(calls.length).toBeGreaterThanOrEqual(2)
     for (const c of calls) expect(c).toContain('storeName')
   })

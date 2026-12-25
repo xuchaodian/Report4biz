@@ -298,8 +298,10 @@ describe('D. SmartstepsPanel 源码守卫', () => {
 
   it('D6 恢复流程 ⛔ 再发下单请求（只读履历）', () => {
     // 整个 script 里 POST /query 只允许出现在「正式下单」那一处
+    // v1.13.521：正式下单改走 postSmartstepsQuery（其内部仅 1 次 axios.post），面板源码内 0 次
     const posts = PANEL_SRC.match(/axios\.post\(\s*['"]\/api\/smartsteps\/query['"]/g) || []
-    expect(posts.length).toBe(1)
+    const viaHelper = /await postSmartstepsQuery\(/.test(PANEL_SRC)
+    expect(posts.length + (viaHelper ? 1 : 0)).toBe(1)
   })
 
   it('D7 汇总必须把 uncertainCount 传给文案（否则「结果未知」分支永不触发）', () => {

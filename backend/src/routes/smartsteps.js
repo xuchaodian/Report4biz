@@ -13,7 +13,8 @@ import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth } from '../util
 // 🔴 v1.13.464：同账号付费取数串行队列（业主 12-07 拍板 A 口径）
 import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 // v1.13.506：跨账号邻近复用（同月+同半径+按半径缩放容差+服务码覆盖；静默复用）
-import { findNearbyReuse } from '../utils/nearbyReuse.js'
+// v1.13.521：加 AOI/POI 锚点（findNearbyReuse）与 1km 候补探针（findNearbyReuseDetailed）
+import { findNearbyReuseDetailed } from '../utils/nearbyReuse.js'
 
 const router = express.Router()
 
@@ -401,7 +402,12 @@ function generateMockData(services) {
  */
 router.post('/query', authenticate, async (req, res) => {
   // 从请求体获取参数（提到try外面供catch块访问）
-  const { centerLng, centerLat, radius, radii, services, cityMonth, storeName, storeType, mock } = req.body
+  const {
+    centerLng, centerLat, radius, radii, services, cityMonth, storeName, storeType, mock,
+    // v1.13.521：P1 探针提示确认。allowNearReuseConfirm=true 表示前端支持「附近有存档」确认流程；
+    //   acceptNearReuse=true 表示用户已确认（重发），允许以 1km 内候补成交。
+    allowNearReuseConfirm, acceptNearReuse
+  } = req.body
 
   // 数据库和配额变量（提到try外供catch访问）
   let db, available
@@ -481,15 +487,19 @@ router.post('/query', authenticate, async (req, res) => {
       const serviceList = Array.isArray(services)
         ? services.map(String)
         : String(services).split(',').map((s) => s.trim()).filter(Boolean)
-      const nearReuse = findNearbyReuse(db, {
+      // v1.13.521：findNearbyReuseDetailed 同时返回严格命中(match)与 1km 内候补(candidate)；
+      //   acceptNearReuse=true（用户已确认）时才允许把候补当成交结果。
+      const nearReuseInfo = await findNearbyReuseDetailed(db, {
         viewerId: me,
         lng: centerLng,
         lat: centerLat,
         radius,
         cityMonth: effectiveMonth,
         wantCodes: serviceList,
-        storeName: storeName || ''
+        storeName: storeName || '',
+        acceptConfirm: acceptNearReuse === true
       })
+      const nearReuse = nearReuseInfo.match
 
       // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
       // 🔴 v1.13.506：命中邻近复用时本次不打上游 ⇒ 不占物理池（池=0 仍可成交，业主拍板）；
@@ -516,6 +526,28 @@ router.post('/query', authenticate, async (req, res) => {
           quotaUsed: 0,
           remainingQuota: available,
           message: '模拟数据（测试模式，不消耗配额）'
+        })
+      }
+
+      // v1.13.521（P1 探针提示确认）：没有自动命中任何锚点，但 1km 内有同月同半径同服务覆盖的存档
+      //   ⇒ **不静默成交**（圆心偏移/跨店口径差异较大，必须用户知情）：不调上游、不扣费、不写库，
+      //   回 near_reuse_confirm + 候选摘要（只含距离/半径/月份，⛔ 不含来源账号/门店/数据本身）。
+      //   仅当调用方显式声明 allowNearReuseConfirm 才走这里（旧前端/批量/对外调用完全不受影响）；
+      //   用户确认后前端带 acceptNearReuse:true 重发，会走上面的 nearReuse（matchType=confirm）。
+      if (!nearReuse && !acceptNearReuse && allowNearReuseConfirm === true && nearReuseInfo.candidate) {
+        const c = nearReuseInfo.candidate
+        return res.json({
+          success: false,
+          code: 'near_reuse_confirm',
+          message: `该位置附近 ${Math.round(c.distanceMeters)} 米有 ${c.cityMonth} 的存档数据（半径 ${c.radius} 米），使用它需消耗 1 次配额`,
+          nearReuseCandidate: {
+            distanceMeters: Math.round(c.distanceMeters),
+            radius: c.radius,
+            cityMonth: c.cityMonth
+          },
+          fromCache: false,
+          quotaUsed: 0,
+          remainingQuota: available
         })
       }
 
@@ -886,6 +918,8 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
   const storeName = String(opts.storeName || '').slice(0, 100)
   const storeType = String(opts.storeType || '').slice(0, 40)
   const probeOnly = !!opts.probeOnly
+  /** v1.13.521：probeOnly 时回传的 1km 内候补摘要（不含数据/来源；无候补则不加字段） */
+  let nearReuseCandidate = null
 
   if (!Number.isFinite(gLng) || !Number.isFinite(gLat) || !gLng || !gLat) {
     return { ok: false, status: 400, body: { message: '缺少有效坐标' } }
@@ -1018,13 +1052,24 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
     //   （旧实现会回「该位置已有可查数据…」文案，等于告诉 B 这里有别人的数据）。
     //   条件加 !probeOnly：probeOnly 直接跳过 ②b，落到下方全局 probeOnly 分支，
     //   返回与「没命中」完全一致的 source:'none'、population:null、quotaUsed:0。
-    if (targetMonth && !probeOnly) {
-      const near = findNearbyReuse(db, {
+    if (targetMonth) {
+      // v1.13.521：AOI/POI 锚点 + 1km 候补。probeOnly 不成交，只把候补摘要带给调用方（同 508：source 仍 none）。
+      const nearInfo = await findNearbyReuseDetailed(db, {
         viewerId: me, lng: gLng, lat: gLat, radius,
         cityMonth: targetMonth, wantCodes: ['1001'],
-        storeName
+        storeName,
+        acceptConfirm: false
       })
-      if (near) {
+      if (probeOnly) {
+        if (nearInfo.candidate) {
+          nearReuseCandidate = {
+            distanceMeters: Math.round(nearInfo.candidate.distanceMeters),
+            radius,
+            cityMonth: targetMonth
+          }
+        }
+      } else if (nearInfo.match) {
+        const near = nearInfo.match
         const pop = parsePopulation1001(near.data)
         if (pop) {
           // 真取数：不占物理池（skipPool），只扣 B 自己的用户配额；与上游共用 chargeAndRecord 落库
@@ -1068,18 +1113,18 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
 
   // 只探测：命中就展示，没命中让调用方自己决定要不要花钱
   if (probeOnly) {
-    return {
-      ok: true,
-      body: {
-        success: true,
-        source: 'none',
-        radius,
-        population: null,
-        dataMonth: '',
-        reused: null,
-        quotaUsed: 0
-      }
+    const probeBody = {
+      success: true,
+      source: 'none',
+      radius,
+      population: null,
+      dataMonth: '',
+      reused: null,
+      quotaUsed: 0
     }
+    // v1.13.521：附近 1km 内有同月存档时可回候选摘要（仅距离/半径/月份）；无候选时不加字段（与旧响应逐字段一致）
+    if (nearReuseCandidate) probeBody.nearReuseCandidate = nearReuseCandidate
+    return { ok: true, body: probeBody }
   }
 
   // ── ③ 都没有：配额闸门 → 调联通（扣 1 次）───────────────────────────
