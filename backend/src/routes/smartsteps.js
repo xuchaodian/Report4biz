@@ -487,7 +487,8 @@ router.post('/query', authenticate, async (req, res) => {
         lat: centerLat,
         radius,
         cityMonth: effectiveMonth,
-        wantCodes: serviceList
+        wantCodes: serviceList,
+        storeName: storeName || ''
       })
 
       // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
@@ -529,7 +530,7 @@ router.post('/query', authenticate, async (req, res) => {
         // 下面事务照扣 B 1 次用户配额、写 B 自己的履历与缓存行；不扣 admin_quota 池。
         result = nearReuse.data
         querySuccess = true
-        console.log(`[near-reuse] #${me} 复用附近已购 table=${nearReuse.table}#${nearReuse.id} dist=${nearReuse.distanceMeters.toFixed(1)}m`)
+        console.log(`[near-reuse] #${me} 复用附近已购 table=${nearReuse.table}#${nearReuse.id} dist=${nearReuse.distanceMeters.toFixed(1)}m match=${nearReuse.matchType || 'nearby'}`)
       } else {
         // 构建请求 - 根据联通API格式
         const requestBody = {
@@ -1020,7 +1021,8 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
     if (targetMonth && !probeOnly) {
       const near = findNearbyReuse(db, {
         viewerId: me, lng: gLng, lat: gLat, radius,
-        cityMonth: targetMonth, wantCodes: ['1001']
+        cityMonth: targetMonth, wantCodes: ['1001'],
+        storeName
       })
       if (near) {
         const pop = parsePopulation1001(near.data)
@@ -1038,7 +1040,7 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
           // 🔴 v1.13.464：把 chargeAndRecord 的 status/code 透出去（POOL_RACE ⇒ 409），
           //   否则并发把池用尽时前端只看到 500「落库失败」，会误导成重试就好。
           if (!rec.ok) return { ok: false, status: rec.status || 500, body: { message: rec.message, ...(rec.code ? { code: rec.code } : {}) } }
-          console.log(`[near-reuse] #${me} 复用附近已购 table=${near.table}#${near.id} dist=${near.distanceMeters.toFixed(1)}m（报告/选址口径 1001）`)
+          console.log(`[near-reuse] #${me} 复用附近已购 table=${near.table}#${near.id} dist=${near.distanceMeters.toFixed(1)}m match=${near.matchType || 'nearby'}（报告/选址口径 1001）`)
           // v1.13.508：产品要求 B 完全无感 ⇒ source / message / remainingQuota 与 ③ 真调上游逐字段一致
           //   （⛔ 不再返 'cache'、⛔ 文案不提「未重复调用联通」；真实平台池仍不扣、留痕 reuse_source 照写）。
           return {

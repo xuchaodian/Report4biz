@@ -21,6 +21,24 @@
  * ── 静默复用 ───────────────────────────────────────────────────────────────
  *   B 看到的是「自己的」取数结果：不返回 A 的账号/门店/点位，也不新增任何标记字段。
  *
+ * ── 店名锚点（v1.13.520，P0）───────────────────────────────────────────────
+ *   原「半径×10%」容差（320→32m、500→50m）连「同一门店的另一个落点」都覆盖不了：
+ *   生产同名门店多点位实测偏移 1/6/10/28/35/42/63/85/102/105/113m…，
+ *   32m 只覆盖 20%、50m 只覆盖 33%。同一商场里 B 的落点与 A 的落点本就有误差。
+ *   ⇒ 在原几何容差之外，**额外**允许「同名门店锚点」命中：
+ *       · 同 city_month + 同半径 + 服务码覆盖（原硬约束一条不放宽）
+ *       · 距离 ≤ NAME_ANCHOR_MAX_DIST_M（500m，≤500m 同时充当同城约束）
+ *       · 店名相似度 ≥ NAME_SIM_THRESHOLD（归一化后字符 2-gram Jaccard 0.45）
+ *           「龙湖天街吴泾店」vs「吴泾龙湖天街店」= 0.50 ✅
+ *           「…吴泾店」vs「…××路店 / 虹桥店」= 0.30~0.33 ❌
+ *   名称只是**加分项不是必要条件**：
+ *       · 几何容差内命中照旧（不管名字像不像）
+ *       · 同名但 > 500m 不命中（防同名错店/脏坐标）
+ *       · 名称不像但 > 容差的不命中（走探针提示，不静默放行）
+ *   候选只来自 `purchases`：`smartsteps_cache` 没有 store_name 列，仍只走几何容差。
+ *   ⚠️ 边界：名称锚点也只在 `radiusIncludes`（同半径）成立时才生效 ——
+ *      半径是整圆汇总，不同半径仍是两份数据。
+ *
  * ⚠️ 本文件不 import 路由；只做纯查询与数据裁剪，便于两个取数入口共用同一份判据。
  */
 import { radiusIncludes, nearReuseToleranceMeters } from './reuseKey.js'
@@ -30,6 +48,55 @@ import { excludeDistrictSql } from './purchaseScope.js'
 const EARTH_RADIUS_M = 6371000
 /** 服务码形态：四位且以 10 开头（1001~1023） */
 const SERVICE_CODE_RE = /^10\d{2}$/
+
+/**
+ * 店名锚点常量（v1.13.520，业主 2026-12-25 拍板 P0）
+ *   · 距离上限 500m：覆盖「同商场/同店不同落点」的实测偏移（常见 40~110m），
+ *     同时充当「同城」约束（500m 内不可能跨城）。
+ *   · 相似度阈值 0.45：实测词序调换 0.50、缺前缀 0.78~0.80 可过；
+ *     不同分店（××路店 / 虹桥店）0.30~0.33 不过。
+ */
+export const NAME_ANCHOR_MAX_DIST_M = 500
+export const NAME_SIM_THRESHOLD = 0.45
+
+/**
+ * 门店名归一化：NFKC（全半角统一）→ 小写 → 去掉空白、标点、括号、符号。
+ * ⚠️ 只做「格式归一」，不做词序重排 / 城市前缀剥离 —— 词序差异靠 2-gram 相似度吃。
+ */
+export function normalizeStoreName(raw) {
+  return String(raw ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+
+/** 字符 2-gram 集合（Array.from 保代理对安全） */
+function nameBigrams(s) {
+  const chars = Array.from(s)
+  const set = new Set()
+  for (let i = 0; i < chars.length - 1; i++) set.add(chars[i] + chars[i + 1])
+  return set
+}
+
+/**
+ * 门店名相似度（字符 2-gram Jaccard，0~1）：
+ *   · 归一化后任一为空 ⇒ 0
+ *   · 归一化后完全相等 ⇒ 1
+ *   · 单字符名（无 2-gram）：相等才 1，否则 0
+ * 🔴 不用字符集合 Jaccard：会把「龙湖天街吴泾店」和「龙湖天街虹桥店」判成 0.56（误配）。
+ */
+export function storeNameSimilarity(a, b) {
+  const x = normalizeStoreName(a)
+  const y = normalizeStoreName(b)
+  if (!x || !y) return 0
+  if (x === y) return 1
+  const A = nameBigrams(x)
+  const B = nameBigrams(y)
+  if (!A.size || !B.size) return 0
+  let inter = 0
+  for (const g of A) if (B.has(g)) inter++
+  return inter / (A.size + B.size - inter)
+}
 
 /** 球面距离（米） */
 export function metersBetween(lng1, lat1, lng2, lat2) {
@@ -96,8 +163,10 @@ export function pickServiceData(data, wanted) {
  * @param {number} opts.radius     半径（米）—— 必须与候选完全一致
  * @param {string} opts.cityMonth  账期 YYYYMM —— 必须一致；为空直接不匹配
  * @param {string[]} opts.wantCodes 本次请求的服务码（候选必须全部覆盖）
+ * @param {string} [opts.storeName] B 的门店名（v1.13.520 店名锚点用；空则只走几何容差）
  * @returns {{ table:'cache'|'purchases', id:number, ownerId:number, purchaseId:number|null,
- *             distanceMeters:number, data:object, dataMonth:string } | null}
+ *             distanceMeters:number, data:object, dataMonth:string,
+ *             matchType:'nearby'|'storeName' } | null}
  */
 export function findNearbyReuse(db, opts = {}) {
   const viewerId = Number(opts.viewerId)
@@ -113,23 +182,31 @@ export function findNearbyReuse(db, opts = {}) {
   const tol = nearReuseToleranceMeters(radius)
   if (!(tol > 0)) return null
 
+  // v1.13.520 店名锚点：B 有店名 ⇒ purchases 的搜索窗放大到 500m（命中与否见下方两级判定）
+  const viewerName = String(opts.storeName ?? '').trim().slice(0, 100)
+  const hasName = !!normalizeStoreName(viewerName)
+  const scanDist = hasName ? Math.max(tol, NAME_ANCHOR_MAX_DIST_M) : tol
+
   // 粗筛矩形：1° 纬度 ≈ 111.32km；经度按纬度余弦收窄；额外留 ~1m 余量
-  const dLat = tol / 111320 + 1e-5
-  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180))
-  const dLng = tol / (111320 * cosLat) + 1e-5
-  const latMin = lat - dLat, latMax = lat + dLat
-  const lngMin = lng - dLng, lngMax = lng + dLng
+  const box = (dist) => {
+    const dLat = dist / 111320 + 1e-5
+    const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180))
+    const dLng = dist / (111320 * cosLat) + 1e-5
+    return { latMin: lat - dLat, latMax: lat + dLat, lngMin: lng - dLng, lngMax: lng + dLng }
+  }
+  const nearBox = box(tol)
+  const scanBox = scanDist === tol ? nearBox : box(scanDist)
 
   const candidates = []
 
-  // ① smartsteps_cache（含他人 / 遗留 user_id=0 行）
+  // ① smartsteps_cache（含他人 / 遗留 user_id=0 行）—— 该表没有 store_name，只走几何容差
   try {
     const rows = db.prepare(`
       SELECT id, user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id
         FROM smartsteps_cache
        WHERE radius = ? AND city_month = ? AND user_id != ?
          AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
-    `).all(radius, cityMonth, viewerId, latMin, latMax, lngMin, lngMax) || []
+    `).all(radius, cityMonth, viewerId, nearBox.latMin, nearBox.latMax, nearBox.lngMin, nearBox.lngMax) || []
     for (const row of rows) {
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
       if (!(d <= tol)) continue
@@ -144,7 +221,8 @@ export function findNearbyReuse(db, opts = {}) {
         purchaseId: row.purchase_id == null ? null : Number(row.purchase_id),
         distanceMeters: d,
         data: pickServiceData(data, want),
-        dataMonth: row.city_month
+        dataMonth: row.city_month,
+        matchType: 'nearby'
       })
     }
   } catch (e) {
@@ -154,17 +232,22 @@ export function findNearbyReuse(db, opts = {}) {
   // ② purchases（历史购买；半径是 JSON 数组，逐行用 radiusIncludes 判）
   try {
     const rows = db.prepare(`
-      SELECT id, user_id, center_lng, center_lat, radius, city_month, result_data
+      SELECT id, user_id, center_lng, center_lat, radius, city_month, store_name, result_data
         FROM purchases
        WHERE status = 'active' AND city_month = ? AND user_id != ?
          AND result_data IS NOT NULL
          AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
          AND ${excludeDistrictSql('')}
-    `).all(cityMonth, viewerId, latMin, latMax, lngMin, lngMax) || []
+    `).all(cityMonth, viewerId, scanBox.latMin, scanBox.latMax, scanBox.lngMin, scanBox.lngMax) || []
     for (const row of rows) {
       if (!radiusIncludes(row.radius, radius)) continue
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
-      if (!(d <= tol)) continue
+      // v1.13.520：先看几何容差；超容差再看「同名门店锚点」（≤500m + 相似度 ≥0.45）
+      let matchType = ''
+      if (d <= tol) matchType = 'nearby'
+      else if (hasName && d <= NAME_ANCHOR_MAX_DIST_M
+        && storeNameSimilarity(viewerName, row.store_name) >= NAME_SIM_THRESHOLD) matchType = 'storeName'
+      if (!matchType) continue
       const data = extractServiceData(row.result_data)
       if (!data) continue
       const codes = serviceCodesOf(data)
@@ -176,7 +259,8 @@ export function findNearbyReuse(db, opts = {}) {
         purchaseId: Number(row.id),
         distanceMeters: d,
         data: pickServiceData(data, want),
-        dataMonth: row.city_month
+        dataMonth: row.city_month,
+        matchType
       })
     }
   } catch (e) {

@@ -205,10 +205,12 @@ describe('B. /query 跨账号邻近复用（核心链路）', () => {
   })
 
   it('距离超过按半径缩放的容差 ⇒ 不复用（调上游 + 扣池）', async () => {
-    await post('/api/smartsteps/query', q(PT.lng, PT.lat, 500), tokenA)  // 500m ⇒ 容差 50m
+    // v1.13.520：A 用独立店名 —— 同店名「测试门店」会在 500m 内触发店名锚点，
+    // 本用例只验证「非同一门店 + 超几何容差 ⇒ 不复用」
+    await post('/api/smartsteps/query', q(PT.lng, PT.lat, 500, { storeName: 'A 的店' }), tokenA)  // 500m ⇒ 容差 50m
     expect(upstreamCalls).toBe(1)
 
-    // 55.6m > 50m ⇒ 超容差：必须走上游
+    // 55.6m > 50m 且非同名门店 ⇒ 超容差：必须走上游
     const far = await post('/api/smartsteps/query', q(PT.lng, PT.lat + 0.0005, 500), tokenB)
     expect(far.status).toBe(200)
     expect(far.body.cacheOwner).toBe('fresh')
