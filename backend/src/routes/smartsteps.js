@@ -17,12 +17,24 @@ import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 import { findNearbyReuseDetailed } from '../utils/nearbyReuse.js'
 // v1.13.526：跨月卖历史库存（只认 legacy_reports）—— 有货判定/月份选项/历史月兜底
 import {
-  HISTORY_ONLY_CODES,
   historyMonthsNear,
-  isLegacyInventoryMonth,
+  isHistoryInventoryMonth,
   hasHistoryInventoryNear,
+  historyServicePlanNear,
   normalizeRadii
 } from '../utils/historyInventory.js'
+
+/** v1.13.529：历史库存归属判定用的调用者身份（username 缺失时回查 users 表，兼容旧 token） */
+function historyViewerOf(req) {
+  const id = Number(req.user?.id) || 0
+  let username = String(req.user?.username || '').trim()
+  if (!username && id) {
+    try {
+      username = String(getDb().prepare('SELECT username FROM users WHERE id = ?').get(id)?.username || '')
+    } catch { /* 忽略 */ }
+  }
+  return { id, username }
+}
 
 const router = express.Router()
 
@@ -326,7 +338,8 @@ router.get('/months', authenticate, async (req, res) => {
     if (Number.isFinite(lng) && Number.isFinite(lat) && (lng !== 0 || lat !== 0) && radii.length) {
       try {
         const live = new Set(r.months.map((m) => m.value))
-        historyMonths = historyMonthsNear(getDb(), { lng, lat, radii })
+        // v1.13.529：三张表并集 + 排除当前账号已购买过的库存（zensho 系互认）
+        historyMonths = historyMonthsNear(getDb(), { lng, lat, radii, viewer: historyViewerOf(req) })
           .filter((m) => !live.has(m.value))
       } catch (e) {
         console.error('查询历史库存月份失败:', e.message)
@@ -477,12 +490,15 @@ router.post('/query', authenticate, async (req, res) => {
     const monthCheck = await checkCityMonth(cityMonth)
     let effectiveMonth = monthCheck.month
     let historyMonth = false
+    let historyServices = null
+    const historyViewer = historyViewerOf(req)
     if (!monthCheck.ok) {
       const wanted = String(cityMonth ?? '').trim()
-      if (!wanted || !isLegacyInventoryMonth(db, wanted)) {
+      if (!wanted || !isHistoryInventoryMonth(db, wanted)) {
         return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
       }
-      if (!hasHistoryInventoryNear(db, { lng: centerLng, lat: centerLat, radius, cityMonth: wanted })) {
+      // v1.13.529：三张表（legacy / purchases / cache）都算历史库存；已归属当前账号的不算、不放行
+      if (!hasHistoryInventoryNear(db, { lng: centerLng, lat: centerLat, radius, cityMonth: wanted, viewer: historyViewer })) {
         return res.status(400).json({
           success: false,
           code: 'history_no_inventory',
@@ -494,20 +510,29 @@ router.post('/query', authenticate, async (req, res) => {
       historyMonth = true
     }
 
-    // 历史月只有 1001：多码/其他码一律 400（不扣费、不调上游）
     const serviceList = Array.isArray(services)
       ? services.map(String)
       : String(services).split(',').map((s) => s.trim()).filter(Boolean)
+
+    // 🔴 v1.13.529（业主 2026-12-26 10:16 拍板 B+C）：历史月放开多码 ——
+    //   按该点该月附近最合适的存档（legacy 仅 1001；purchases/cache 可含 14~22 码）裁剪交付范围：
+    //     · 与 requested services 有交集 ⇒ 只交付交集内的码（绝不调上游）；
+    //     · 交集为空 ⇒ 400 history_no_service（0 扣费、0 写库）。
     if (historyMonth) {
-      const uniq = Array.from(new Set(serviceList))
-      if (uniq.length !== HISTORY_ONLY_CODES.length || !HISTORY_ONLY_CODES.every((c) => uniq.includes(c))) {
+      const plan = historyServicePlanNear(db, {
+        lng: centerLng, lat: centerLat, radius, cityMonth: effectiveMonth,
+        viewer: historyViewer, wantCodes: serviceList
+      })
+      const eff = serviceList.filter((c) => plan.codes.includes(c))
+      if (!eff.length) {
         return res.status(400).json({
           success: false,
-          code: 'history_only_1001',
-          message: `${cityMonthLabel(effectiveMonth)}为历史库存数据，仅支持人口数据，本次未消耗配额`,
+          code: 'history_no_service',
+          message: `该位置附近 ${cityMonthLabel(effectiveMonth)}的历史库存不含所选服务，本次未消耗配额`,
           months: monthCheck.months
         })
       }
+      historyServices = eff
     }
 
     // 🔴 v1.13.464（A 口径）：同账号付费取数**串行**。
@@ -525,7 +550,8 @@ router.post('/query', authenticate, async (req, res) => {
       // ⚠️ 与 v1.13.381 的关系：那条「缓存不是免单凭据」的口径被**收窄**为
       //   「别人的缓存不是免单凭据，自己的是」—— 业主 12-07 拍板 C 口径。
       const me = Number(req.user?.id) || 0
-      const ownCache = findCacheRow(db, centerLng, centerLat, radius, effectiveMonth, services, me)
+      const ownCache = findCacheRow(db, centerLng, centerLat, radius, effectiveMonth,
+        historyMonth ? historyServices : services, me)
       if (ownCache) {
         console.log(`[cache] 命中本人 #${me} 的历史取数，0 扣费`)
         return res.json({
@@ -553,18 +579,26 @@ router.post('/query', authenticate, async (req, res) => {
         lat: centerLat,
         radius,
         cityMonth: effectiveMonth,
-        wantCodes: serviceList,
+        // v1.13.529：历史月用裁剪后的服务码（放开多码）；实时月仍用完整请求服务码
+        wantCodes: historyMonth ? historyServices : serviceList,
         storeName: storeName || '',
         acceptConfirm: acceptNearReuse === true,
-        // v1.13.526：历史月只认 legacy_reports（purchases / smartsteps_cache 不参与跨月售卖）
-        sources: historyMonth ? ['legacy'] : undefined
+        // v1.13.529：历史月三张表全开（sources 不限定），并排除已归属当前账号的库存行
+        //   （本人 / zensho 系互认）；实时月不传这两个选项，行为与 526 前一致。
+        excludeViewerOwned: historyMonth,
+        viewer: historyMonth ? historyViewer : undefined
       })
       const nearReuse = nearReuseInfo.match
 
       // 无缓存，继续检查配额（v0.9 P0：统一走授权闸门 —— 物理池 + 成员授权额度）
       // 🔴 v1.13.506：命中邻近复用时本次不打上游 ⇒ 不占物理池（池=0 仍可成交，业主拍板）；
       //    但 B 自己的授权余额照查、照扣（446 不许透支口径不变）。
-      const gate = checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role, skipPool: !!nearReuse })
+      // 🔴 v1.13.529（业主 2026-12-26 10:16）：仅 admin 账号测试历史库存时免扣配额
+      //   （仍写履历与缓存、quota_used=0；其他账号照扣 1 次、不扣平台池）
+      const adminFreeHistory = historyMonth && req.user?.role === 'admin'
+      const gate = adminFreeHistory
+        ? checkQuota(db, req.user?.id, 0, { role: req.user?.role, skipPool: true })
+        : checkQuota(db, req.user?.id, QUOTA_UNIT, { role: req.user?.role, skipPool: !!nearReuse })
       available = gate.pool
 
       if (!gate.ok) {
@@ -682,8 +716,8 @@ router.post('/query', authenticate, async (req, res) => {
       // 检测返回数据是否全为0/空（需要返还配额）
       const isEmptyData = !querySuccess ? true : checkIfDataIsEmpty(result)
     
-      // 实际扣减的配额（查询失败或空数据时为0）
-      let actualQuotaUsed = isEmptyData ? 0 : QUOTA_UNIT
+      // 实际扣减的配额（查询失败或空数据时为0；v1.13.529：admin 测试历史库存免配额=0）
+      let actualQuotaUsed = isEmptyData ? 0 : (adminFreeHistory ? 0 : QUOTA_UNIT)
     
       // 落库+扣配额+写缓存 → 事务化：三者要么全部生效，要么全部回滚，
       // 杜绝"有履历没扣配额 / 扣了配额没履历"的中间不一致状态（方案A, v1.13.86）
@@ -748,7 +782,8 @@ router.post('/query', authenticate, async (req, res) => {
             // 保存到缓存（自身内部失败仅记日志，不影响 purchases/配额一致性）。
             // v1.13.463：必须带**我的 user_id** 与本次 purchaseId —— 归属错了，
             // 下次自己命中就不免费、别人的命中反而免费（正好反过来）。
-            saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result, me, purchaseId)
+            saveToCache(db, centerLng, centerLat, radius, effectiveMonth,
+              historyMonth ? historyServices : services, result, me, purchaseId)
           }
           db.commitTx()
         } catch (txError) {
@@ -895,11 +930,11 @@ function distMeters(lng1, lat1, lng2, lat2) {
  *      **本次真正用到的那条记录**（缓存/自购/复用三种来源各不相同，⛔ 不能按门店名猜）。
  */
 function chargeAndRecord(db, user, opts = {}) {
-  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData, skipPool = false, reuseSource = null } = opts
+  const { gate, lng, lat, radius, cityMonth, storeName, storeType, resultData, skipPool = false, reuseSource = null, quotaUsed = 1 } = opts
   // ⚠️ opts.cacheHit 保留在调用方签名里（历史语义），v1.13.463 起不再用它决定写不写缓存：
   //    无论数据来自别人的缓存还是上游，只要扣了我的钱，就必须给我自己留一份。
   // v1.13.506：skipPool=true ⇒ 邻近复用命中（本次没调上游）⇒ 不扣 admin_quota 池，只扣用户配额。
-  const remaining = Number(gate?.pool) - (skipPool ? 0 : 1)
+  const remaining = Number(gate?.pool) - (skipPool ? 0 : quotaUsed)
   let purchaseId = null
   db.beginTx()
   try {
@@ -920,11 +955,11 @@ function chargeAndRecord(db, user, opts = {}) {
     const ins = db.prepare(`
       INSERT INTO purchases (user_id, store_name, store_type, center_lng, center_lat, radius,
                              city_month, quota_used, status, result_data, reuse_source)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
     `).run(
       user.id, String(storeName || '').slice(0, 100), storeType || 'report',
       lng, lat, JSON.stringify([radius]),
-      cityMonth,
+      cityMonth, quotaUsed,
       JSON.stringify({ querySuccess: true, apiResult: resultData, refunded: false }),
       // v1.13.507：skipPool = 邻近复用命中（v1.13.506）⇒ 留痕 'near'（管理端统计「复用次数」）；
       //   v1.13.524：调用方可显式传 reuseSource（命中 legacy_reports 历史库存 ⇒ 'legacy'）；
@@ -995,6 +1030,13 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
   const probeOnly = !!opts.probeOnly
   // v1.13.526：历史库存月（只认 legacy_reports）—— 绝不调上游、不跨月借用自己的旧购买/旧缓存
   const historyMonth = opts.historyMonth === true
+  /** v1.13.529：历史库存归属判定用的调用者身份（本人 / zensho 系互认） */
+  const historyViewer = { id: Number(user?.id) || 0, username: String(user?.username || '').trim() }
+  if (historyMonth && !historyViewer.username && historyViewer.id) {
+    try {
+      historyViewer.username = String(db.prepare('SELECT username FROM users WHERE id = ?').get(historyViewer.id)?.username || '')
+    } catch { /* 忽略 */ }
+  }
   /** v1.13.521：probeOnly 时回传的 1km 内候补摘要（不含数据/来源；无候补则不加字段） */
   let nearReuseCandidate = null
 
@@ -1142,8 +1184,9 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
         cityMonth: targetMonth, wantCodes: ['1001'],
         storeName,
         acceptConfirm: false,
-        // v1.13.526：历史月只认 legacy_reports（purchases / smartsteps_cache 不参与）
-        sources: historyMonth ? ['legacy'] : undefined
+        // v1.13.529：历史月三张表全开（legacy/purchases/cache），并排除已归属当前账号的库存行
+        excludeViewerOwned: historyMonth,
+        viewer: historyMonth ? historyViewer : undefined
       })
       if (probeOnly) {
         if (nearInfo.candidate) {
@@ -1158,7 +1201,11 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
         const pop = parsePopulation1001(near.data)
         if (pop) {
           // 真取数：不占物理池（skipPool），只扣 B 自己的用户配额；与上游共用 chargeAndRecord 落库
-          const gate = checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })
+          // v1.13.529：仅 admin 测试历史库存时免扣配额（quota_used=0，仍写履历与缓存）
+          const adminFree = historyMonth && user?.role === 'admin'
+          const gate = adminFree
+            ? checkQuota(db, user?.id, 0, { role: user?.role, skipPool: true })
+            : checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })
           if (!gate.ok) {
             const err = buildGateError(gate)
             return { ok: false, status: err.status, body: err.body }
@@ -1166,6 +1213,7 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
           const rec = chargeAndRecord(db, user, {
             gate, lng: gLng, lat: gLat, radius, cityMonth: targetMonth,
             storeName, storeType, resultData: near.data, cacheHit: false, skipPool: true,
+            quotaUsed: adminFree ? 0 : 1,
             reuseSource: near.table === 'legacy' ? 'legacy' : 'near'
           })
           // 🔴 v1.13.464：把 chargeAndRecord 的 status/code 透出去（POOL_RACE ⇒ 409），
@@ -1184,10 +1232,14 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
               dataMonth: targetMonth,
               purchaseId: rec.purchaseId || null,
               reused: null,
-              quotaUsed: 1,
+              quotaUsed: adminFree ? 0 : 1,
               // 展示口径同 ③（池扣后值）；真实池在 chargeAndRecord(skipPool) 未扣
-              remainingQuota: Math.max(0, Number(rec.remaining ?? 0) - 1),
-              message: '已从联通获取人口数据（消耗 1 次配额）'
+              remainingQuota: adminFree
+                ? Number(rec.remaining ?? 0)
+                : Math.max(0, Number(rec.remaining ?? 0) - 1),
+              message: adminFree
+                ? '已获取该月历史库存数据（管理员测试，不消耗配额）'
+                : '已从联通获取人口数据（消耗 1 次配额）'
             }
           }
         }
@@ -1305,10 +1357,13 @@ router.post('/population', authenticate, async (req, res) => {
     //    无货 / 非库存月 ⇒ 400，0 扣费、0 上游
     const db = getDb()
     const wanted = String(body.cityMonth || '').trim()
-    if (!wanted || !isLegacyInventoryMonth(db, wanted)) {
+    if (!wanted || !isHistoryInventoryMonth(db, wanted)) {
       return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
     }
-    if (!hasHistoryInventoryNear(db, { lng: body.lng, lat: body.lat, radius, cityMonth: wanted })) {
+    // v1.13.529：三张表都算历史库存；已归属当前账号的库存行（本人 / zensho 系）不算、不放行
+    if (!hasHistoryInventoryNear(db, {
+      lng: body.lng, lat: body.lat, radius, cityMonth: wanted, viewer: historyViewerOf(req)
+    })) {
       return res.status(400).json({
         success: false,
         code: 'history_no_inventory',

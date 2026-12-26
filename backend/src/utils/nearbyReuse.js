@@ -194,6 +194,31 @@ function coordKey(lng, lat) {
   return `${Number(lng).toFixed(4)},${Number(lat).toFixed(4)}`
 }
 
+/**
+ * 历史库存归属判定（v1.13.529，业主 2026-12-26 10:16）：
+ * 「已经购买过的历史库存」不再对本人显示/售卖。判据：
+ *   · legacy_reports：`source_user` 等于本人用户名；或本人是 zensho 系账号（用户名 zensho*）且
+ *     来源账号也是 zensho 系（旧报表就是 zensho 各公司下的订单，同系统互认「已买过」）；
+ *   · purchases / smartsteps_cache：`user_id` 是本人；或本人 zensho 系且归属账号也是 zensho 系。
+ * viewer: `{ id, username }`（username 大小写不敏感；缺失时只按 id 判）。
+ */
+export function viewerOwnsHistoryRow(row, viewer) {
+  if (!row || !viewer) return false
+  const vid = Number(viewer.id) || 0
+  const uname = String(viewer.username || '').trim().toLowerCase()
+  const viewerZensho = uname.startsWith('zensho')
+  if (row.table === 'legacy') {
+    const su = String(row.source_user || '').trim().toLowerCase()
+    if (!su) return false
+    if (uname && su === uname) return true
+    return viewerZensho && su.startsWith('zensho')
+  }
+  const ownerId = Number(row.owner_id) || 0
+  const ownerName = String(row.owner_username || '').trim().toLowerCase()
+  if (vid && ownerId === vid) return true
+  return viewerZensho && ownerName.startsWith('zensho')
+}
+
 /** 统一对外输出（不透出内部坐标/店名） */
 function toMatch(x, matchType) {
   return {
@@ -233,6 +258,10 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   const useCache = !sourcesOpt || sourcesOpt.includes('cache')
   const usePurchases = !sourcesOpt || sourcesOpt.includes('purchases')
   const useLegacy = !sourcesOpt || sourcesOpt.includes('legacy')
+  // v1.13.529：历史月排除「已归属当前账号」的库存行（本人 / zensho 系互认），
+  //   与 historyInventory 的可售库存口径一致；非历史月路径不传这两个选项 ⇒ 行为不变。
+  const excludeOwned = opts.excludeViewerOwned === true
+  const viewer = opts.viewer && typeof opts.viewer === 'object' ? opts.viewer : null
   if (!viewerId || viewerId <= 0) return { match: null, candidate: null }
   if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(radius) || radius <= 0) {
     return { match: null, candidate: null }
@@ -266,14 +295,17 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   // ① smartsteps_cache（含他人 / 遗留 user_id=0 行）—— 该表没有 store_name/地标，只走几何容差
   if (useCache) try {
     const rows = db.prepare(`
-      SELECT id, user_id, center_lng, center_lat, radius, city_month, services, result_data, purchase_id
-        FROM smartsteps_cache
-       WHERE radius = ? AND city_month = ? AND user_id != ?
-         AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
+      SELECT c.id, c.user_id, c.center_lng, c.center_lat, c.radius, c.city_month, c.services, c.result_data, c.purchase_id,
+             u.username AS owner_username
+        FROM smartsteps_cache c LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.radius = ? AND c.city_month = ? AND c.user_id != ?
+         AND c.center_lat BETWEEN ? AND ? AND c.center_lng BETWEEN ? AND ?
     `).all(radius, cityMonth, viewerId, scanBox.latMin, scanBox.latMax, scanBox.lngMin, scanBox.lngMax) || []
     for (const row of rows) {
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
       if (!(d <= scanDist)) continue
+      if (excludeOwned && viewer && viewerOwnsHistoryRow(
+        { table: 'cache', owner_id: row.user_id, owner_username: row.owner_username }, viewer)) continue
       const data = extractServiceData(row.result_data)
       if (!data) continue
       const codes = serviceCodesOf(data)
@@ -297,17 +329,20 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   // ② purchases（历史购买；半径是 JSON 数组，逐行用 radiusIncludes 判）
   if (usePurchases) try {
     const rows = db.prepare(`
-      SELECT id, user_id, center_lng, center_lat, radius, city_month, store_name, result_data
-        FROM purchases
-       WHERE status = 'active' AND city_month = ? AND user_id != ?
-         AND result_data IS NOT NULL
-         AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
-         AND ${excludeDistrictSql('')}
+      SELECT p.id, p.user_id, p.center_lng, p.center_lat, p.radius, p.city_month, p.store_name, p.result_data,
+             u.username AS owner_username
+        FROM purchases p LEFT JOIN users u ON u.id = p.user_id
+       WHERE p.status = 'active' AND p.city_month = ? AND p.user_id != ?
+         AND p.result_data IS NOT NULL
+         AND p.center_lat BETWEEN ? AND ? AND p.center_lng BETWEEN ? AND ?
+         AND ${excludeDistrictSql('p')}
     `).all(cityMonth, viewerId, scanBox.latMin, scanBox.latMax, scanBox.lngMin, scanBox.lngMax) || []
     for (const row of rows) {
       if (!radiusIncludes(row.radius, radius)) continue
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
       if (!(d <= scanDist)) continue
+      if (excludeOwned && viewer && viewerOwnsHistoryRow(
+        { table: 'purchases', owner_id: row.user_id, owner_username: row.owner_username }, viewer)) continue
       // v1.13.520：几何容差内 → nearby；超容差再看「同名门店锚点」（≤500m + 相似度 ≥0.45）
       let matchType = ''
       if (d <= tol) matchType = 'nearby'
@@ -343,7 +378,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   //   走同一套锚点：容差内 → nearby；超容差 ≤500m 同名 → storeName；否则进 loose / aoiQueue。
   if (useLegacy) try {
     const rows = db.prepare(`
-      SELECT id, center_lng, center_lat, radius, city_month, store_name, data
+      SELECT id, center_lng, center_lat, radius, city_month, store_name, source_user, data
         FROM legacy_reports
        WHERE city_month = ? AND radius = ?
          AND center_lng IS NOT NULL AND center_lat IS NOT NULL
@@ -353,6 +388,8 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
       if (Number(row.radius) !== radius) continue
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
       if (!(d <= scanDist)) continue
+      if (excludeOwned && viewer && viewerOwnsHistoryRow(
+        { table: 'legacy', source_user: row.source_user }, viewer)) continue
       let matchType = ''
       if (d <= tol) matchType = 'nearby'
       else if (hasName && d <= NAME_ANCHOR_MAX_DIST_M

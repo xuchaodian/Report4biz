@@ -210,8 +210,9 @@ describe('D. 三处调用点必须走唯一口径（⛔ 日历推算做主路径
     // v1.13.526：历史月会覆盖 effectiveMonth（let），但仍必须源自 monthCheck.month 且全局同一变量
     expect(q).toMatch(/(const|let) effectiveMonth = monthCheck\.month/)
     expect(q).toContain('cityMonth: effectiveMonth')
-    expect(q).toContain('findCacheRow(db, centerLng, centerLat, radius, effectiveMonth, services, me)')
-    expect(q).toContain('saveToCache(db, centerLng, centerLat, radius, effectiveMonth, services, result, me, purchaseId)')
+    // v1.13.529：服务码按「历史月裁剪后的集合 / 实时月原请求」传参，但月份仍统一 effectiveMonth
+    expect(q).toMatch(/findCacheRow\(db, centerLng, centerLat, radius, effectiveMonth,\s*historyMonth \? historyServices : services, me\)/)
+    expect(q).toMatch(/saveToCache\(db, centerLng, centerLat, radius, effectiveMonth,\s*historyMonth \? historyServices : services, result, me, purchaseId\)/)
     // 落库那一列也必须是 effectiveMonth（`cityMonth || ''` 是旧写法）
     expect(q).not.toContain("cityMonth || ''")
   })

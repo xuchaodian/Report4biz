@@ -95,7 +95,7 @@
               </el-option-group>
             </el-select>
             <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
-              已选历史库存月份：该月为历史存档人口数据（与现行人口数据同口径），仍按 1 次配额/圆计费
+              已选历史库存月份：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
             </div>
           </el-form-item>
         </el-form>
@@ -133,7 +133,7 @@
         </el-button>
         <!-- 禁用原因提示 -->
         <div class="purchase-hint" v-if="!canPurchase && !isLoading">
-          <span v-if="quotaInfo && quotaInfo.available <= 0" style="color: #f56c6c;">{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</span>
+          <span v-if="quotaInfo && quotaInfo.available <= 0 && !isHistoryAdminFree" style="color: #f56c6c;">{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</span>
           <span v-else-if="!circleCenter">请先选择位置</span>
           <span v-else-if="!hasRadius">请设置至少一个半径</span>
           <!-- v1.13.410：次数够 1 次但不够买满当前圆数时，按钮会被 canPurchase **静默置灰**
@@ -189,7 +189,8 @@
           <li><strong>圆心位置:</strong> {{ circleCenter?.lat.toFixed(6) }}, {{ circleCenter?.lng.toFixed(6) }}</li>
           <li><strong>查询半径:</strong> {{ radiiConfirmText }}</li>
           <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
-          <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月为历史存档人口数据（与现行人口数据同口径），按 1 次配额/圆计费。</li>
+          <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月为历史存档数据（内容与可提供项目以该月存档为准），按 1 次配额/圆计费。</li>
+          <li v-if="isHistoryAdminFree" class="confirm-note"><strong>管理员测试:</strong> 历史库存本次不扣除配额。</li>
           <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
           <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
           <li class="confirm-note">同点位、同半径、同月份、同批服务项，此前<strong>自己</strong>查过会命中缓存：不扣配额、不新增履历；命中<strong>别人</strong>的同参数历史数据仍按 1 次计费（只是不必再等联通取数）。</li>
@@ -298,6 +299,8 @@ const availableMonths = ref([])
 //   无货 ⇒ 空数组 ⇒ 下拉里没有历史分组，用户选不到无货月。
 const historyMonths = ref([])
 const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+// v1.13.529：仅 admin 账号测试历史库存时免扣配额（后端同口径校验）
+const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)
 
 // 点位 / 半径变化时刷新「有货历史月」（debounce 由 loadHistoryMonths 内的请求序号兜底）
 let historyMonthReqSeq = 0
@@ -359,6 +362,8 @@ function getRadiiInMeters() {
  *   ⇒ 实际扣费 ≤ 框数；与 `/population` 的「缓存照扣 1 次」口径**有意不同**，⛔ 不要统一。
  */
 function getQuotaToUse() {
+  // v1.13.529：admin 测试历史库存免配额（按 0 次校验与展示）
+  if (isHistoryAdminFree.value) return 0
   return getRadiiInMeters().length
 }
 
@@ -525,8 +530,9 @@ async function executePurchase() {
     await loadQuota()
 
     // 配额闸门：需要够买满「填了几个圆」，不够就整体拦下并引导 —— 不半途而废
-    if ((quotaInfo.value?.available ?? 0) < radii.length) {
-      await requireQuota(QUOTA_REASON.OWN, { own: quotaInfo.value?.available ?? 0, need: radii.length || 1 })
+    // v1.13.529：admin 测试历史库存时需扣 0 次（getQuotaToUse()=0）
+    if ((quotaInfo.value?.available ?? 0) < getQuotaToUse()) {
+      await requireQuota(QUOTA_REASON.OWN, { own: quotaInfo.value?.available ?? 0, need: getQuotaToUse() || 1 })
       isLoading.value = false
       return
     }
@@ -551,8 +557,8 @@ async function executePurchase() {
           centerLat: circleCenter.value.lat,
           radius: r,        // 一个圆一次：本轮只查这一档
           radii: [r],       // 留痕用；后端记录口径 = 扣费口径 = 这一档
-          // v1.13.526：历史库存月只含 1001（后端硬校验 history_only_1001），自动收窄
-          services: isHistoryMonth.value ? ['1001'] : ALL_SERVICES,
+          // v1.13.529：历史月放开多码（后端按该点该月存档内容裁剪交付范围），前端照常请求全部服务
+          services: ALL_SERVICES,
           cityMonth: queryForm.value.cityMonth,
           quotaUsed: 1,     // 服务端自行计量，这里只是声明
           storeName: queryForm.value.storeName,

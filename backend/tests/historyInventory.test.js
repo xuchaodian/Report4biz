@@ -1,11 +1,14 @@
 /**
- * 跨月卖历史库存（只认 legacy_reports）—— v1.13.526（业主 2026-12-25 16:05 拍板）
+ * 跨月卖历史库存 —— v1.13.526 初版；v1.13.529 按业主 2026-12-26 10:16 拍板扩展：
  *
- * 口径：
+ * 口径（v1.13.529）：
  *   · 联通实测月（最近 2 月）仍是主列表；历史月只作为「该点该半径 1km 内确有货」时的附加选项
- *   · 来源只认 legacy_reports（sources:['legacy']），purchases / smartsteps_cache 不参与跨月售卖
- *   · 历史月仅允许 1001；命中照扣 1 次用户配额、不扣平台池（skipPool）、不调上游
- *   · 兜底：非库存月 → 原 400；库存月但该点无货 → 400 history_no_inventory（0 扣费、0 写库、0 上游）
+ *   · 来源三张表全开：legacy_reports / purchases(active) / smartsteps_cache（B+C）
+ *   · 历史月**放开多码**：按该点该月附近最合适存档裁剪交付码（legacy → 1001，购买档案 → 14/22 码）
+ *   · 已购买过的库存不再对本人显示：本人 / zensho 系账号（用户名 zensho*）互认，不计入可售库存
+ *   · 仅 admin 账号测试历史库存时免扣配额（quotaUsed=0、quota_used=0）；其他账号照扣 1 次、不扣平台池
+ *   · 兜底：非库存月 → 原 400；无可用库存 → history_no_inventory；存档不含所选服务 → history_no_service
+ *     （均 0 扣费、0 写库、0 上游）
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import fs from 'node:fs'
@@ -26,6 +29,7 @@ process.env.SMARTSTEPS_API_KEY = 'test-key-' + 'k'.repeat(58)
 let realFetch
 let server, base, db
 let A, B, tokenA, tokenB
+let ADMIN, tokenAdmin, ZEN1, ZEN2, tokenZen1, tokenZen2
 let _resetQueues
 let upstreamCalls = 0
 
@@ -64,19 +68,29 @@ const allPurchases = () => db.prepare(
 
 function insertLegacy({
   lng = PT.lng, lat = PT.lat, radius = 500, month = '202606',
-  storeName = '历史商场', coord = true, data = null
+  storeName = '历史商场', coord = true, data = null, sourceUser = ''
 } = {}) {
   const cid = `H-${month}-${radius}-${Math.random().toString(36).slice(2, 9)}`
   const payload = data || { '1001': POP1001 }
   const id = db.prepare(`
     INSERT INTO legacy_reports (circle_id, city_month, radius, store_name, city, center_lng, center_lat,
-                                p0_sum, copies, coord_source, source_file, data)
-    VALUES (?, ?, ?, ?, '上海市', ?, ?, 120000, 1, ?, ?, ?)
+                                p0_sum, copies, coord_source, source_file, source_user, data)
+    VALUES (?, ?, ?, ?, '上海市', ?, ?, 120000, 1, ?, ?, ?, ?)
   `).run(
     cid, month, radius, storeName,
     coord ? lng : null, coord ? lat : null,
-    coord ? 'index' : null, `${cid}.xlsx`, JSON.stringify(payload)
+    coord ? 'index' : null, `${cid}.xlsx`, sourceUser, JSON.stringify(payload)
   ).lastInsertRowid
+  return Number(id)
+}
+
+function insertCache({ userId = A, lng = PT.lng, lat = PT.lat, radius = 500, month = '202606', codes = ['1001'] } = {}) {
+  const api = {}
+  for (const c of codes) api[c] = c === '1001' ? POP1001 : { v: 1 }
+  const id = db.prepare(`
+    INSERT INTO smartsteps_cache (user_id, center_lng, center_lat, radius, city_month, services, result_data)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(userId, lng, lat, radius, month, codes.join(','), JSON.stringify(api)).lastInsertRowid
   return Number(id)
 }
 
@@ -144,9 +158,20 @@ beforeAll(async () => {
   B = ins('hinv_b')
   tokenA = sign({ id: A, username: 'hinv_a', role: 'user' })
   tokenB = sign({ id: B, username: 'hinv_b', role: 'user' })
+  // v1.13.529：admin（免配额测试；quota 0 也不该被闸门拦）+ zensho 系账号（互认已购）
+  ADMIN = Number(db.prepare(
+    `INSERT INTO users (username, email, password, role, quota) VALUES ('hinv_admin', 'hinv_admin@test.local', 'x', 'admin', 0)`
+  ).run().lastInsertRowid)
+  tokenAdmin = sign({ id: ADMIN, username: 'hinv_admin', role: 'admin' })
+  ZEN1 = ins('zensho_hinv_01')
+  ZEN2 = ins('zensho_hinv_02')
+  tokenZen1 = sign({ id: ZEN1, username: 'zensho_hinv_01', role: 'user' })
+  tokenZen2 = sign({ id: ZEN2, username: 'zensho_hinv_02', role: 'user' })
 
   const express = (await import('express')).default
-  const router = (await import('../src/routes/smartsteps.js')).default
+  const stepsMod = await import('../src/routes/smartsteps.js')
+  const router = stepsMod.default
+  stepsMod.initCacheTable(db)
   const app = express()
   app.use(express.json({ limit: '10mb' }))
   app.use('/api/smartsteps', router)
@@ -169,6 +194,8 @@ beforeEach(() => {
   try { db.prepare('DELETE FROM legacy_reports').run() } catch { /* 忽略 */ }
   db.prepare(`UPDATE admin_quota SET initial_quota = 100, remaining_quota = 10 WHERE id = 1`).run()
   db.prepare('UPDATE users SET quota = 10').run()
+  // admin 测试账号默认 0 额度：历史库存免配额必须连「额度 0」也能成交
+  db.prepare('UPDATE users SET quota = 0 WHERE id = ?').run(ADMIN)
 })
 
 describe('A. historyInventory 工具：有货判定', () => {
@@ -229,10 +256,31 @@ describe('B. /months：历史库存月只列有货月，且不混入上游可选
     const r = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=500`, tokenB)
     expect(r.body.historyMonths).toEqual([])
   })
+  it('purchases / smartsteps_cache 的窗口外库存同样进入历史月选项（三张表全开）', async () => {
+    insertPurchase({ userId: A, month: '202604', radius: 1000, codes: ['1001', '1002'] })
+    insertCache({ userId: A, month: '202603', radius: 1000 })
+    const r = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=1000`, tokenB)
+    expect(r.status).toBe(200)
+    expect(r.body.historyMonths.map((m) => m.value)).toEqual(['202604', '202603'])
+  })
+
+  it('已购买过的库存不显示：本人已买 / zensho 系互认，别人照常可见', async () => {
+    insertLegacy({ month: '202602', radius: 1000, sourceUser: 'zensho_hinv_01' })
+    insertPurchase({ userId: A, month: '202604', radius: 1000 })
+    // zensho 系账号（zensho_hinv_02）看不到 zensho 来源的 202602，只看到 A 的 purchases（非 zensho 系）
+    const rz = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=1000`, tokenZen2)
+    expect(rz.body.historyMonths.map((m) => m.value)).toEqual(['202604'])
+    // 本人 A 看不到自己的 202604 购买，但能看到非本人的 202602 legacy
+    const ra = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=1000`, tokenA)
+    expect(ra.body.historyMonths.map((m) => m.value)).toEqual(['202602'])
+    // 无关的 B 两张都看得到
+    const rb = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=1000`, tokenB)
+    expect(rb.body.historyMonths.map((m) => m.value)).toEqual(['202604', '202602'])
+  })
 })
 
-describe('C. /query 历史月：命中扣 1 次、不扣池、不调上游、reuse_source=legacy', () => {
-  it('严格命中（30m）⇒ 200，quotaUsed=1，pool 不变，B 新履历 city_month=202606 / reuse_source=legacy，0 上游', async () => {
+describe('C. /query 历史月：命中扣 1 次、不扣池、不调上游；多码按存档裁剪', () => {
+  it('严格命中 legacy（30m）⇒ 200，quotaUsed=1，pool 不变，B 新履历 city_month=202606 / reuse_source=legacy，0 上游', async () => {
     insertLegacy({ month: '202606', radius: 500 })
     const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenB)
     expect(r.status).toBe(200)
@@ -266,14 +314,67 @@ describe('C. /query 历史月：命中扣 1 次、不扣池、不调上游、reu
     expect(upstreamCalls).toBe(0)
     expect(allPurchases()[0].reuse_source).toBe('legacy')
   })
-})
 
-describe('D. /query 历史月：兜底与硬约束（0 扣费、0 写库、0 上游）', () => {
-  it('多码请求 ⇒ 400 history_only_1001（不扣费、不调上游）', async () => {
+  it('多码存档：A 的 purchases 含 1001+1002，B 历史月请求 1001+1002 ⇒ 200 两个码都交付、reuse_source=near', async () => {
+    insertPurchase({ userId: A, month: '202606', radius: 500, codes: ['1001', '1002'] })
+    const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500, { services: ['1001', '1002'] }), tokenB)
+    expect(r.status).toBe(200)
+    expect(r.body.success).toBe(true)
+    expect(r.body.quotaUsed).toBe(1)
+    expect(Object.keys(r.body.data).sort()).toEqual(['1001', '1002'])
+    expect(r.body.data['1002']).toEqual({ v: 1 })
+    expect(upstreamCalls).toBe(0)
+    const rows = allPurchases().filter((x) => x.user_id === B)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].reuse_source).toBe('near')
+    expect(Number(rows[0].quota_used)).toBe(1)
+    expect(poolLeft()).toBe(10)
+  })
+
+  it('多码请求但附近只有 legacy（仅 1001）⇒ 按存档裁剪，仅交付 1001（仍扣 1 次、0 上游、reuse_source=legacy）', async () => {
     insertLegacy({ month: '202606', radius: 500 })
     const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500, { services: ['1001', '1002'] }), tokenB)
+    expect(r.status).toBe(200)
+    expect(r.body.success).toBe(true)
+    expect(Object.keys(r.body.data)).toEqual(['1001'])
+    expect(r.body.quotaUsed).toBe(1)
+    expect(upstreamCalls).toBe(0)
+    expect(allPurchases()[0].reuse_source).toBe('legacy')
+  })
+
+  it('smartsteps_cache 也是历史库存来源（B 买 A 的缓存行 ⇒ 200，reuse_source=near）', async () => {
+    insertCache({ userId: A, month: '202606', radius: 500 })
+    const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenB)
+    expect(r.status).toBe(200)
+    expect(r.body.success).toBe(true)
+    expect(r.body.quotaUsed).toBe(1)
+    expect(allPurchases()[0].reuse_source).toBe('near')
+    expect(upstreamCalls).toBe(0)
+  })
+
+  it('admin 买历史库存免扣配额（quota=0 也能成交；quotaUsed=0、quota_used=0、池不变）', async () => {
+    insertLegacy({ month: '202606', radius: 500 })
+    const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenAdmin)
+    expect(r.status).toBe(200)
+    expect(r.body.success).toBe(true)
+    expect(r.body.quotaUsed).toBe(0)
+    const rows = allPurchases()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].user_id).toBe(ADMIN)
+    expect(Number(rows[0].quota_used)).toBe(0)
+    expect(poolLeft()).toBe(10)
+    expect(upstreamCalls).toBe(0)
+    expect(Number(db.prepare(`SELECT quota FROM users WHERE id = ?`).get(ADMIN).quota)).toBe(0)
+  })
+})
+
+describe('D. /query 历史月：兜底、硬约束与已购库存排除（0 扣费、0 写库、0 上游）', () => {
+  it('请求的服务码附近存档一个都没有 ⇒ 400 history_no_service（0 调费、0 上游）', async () => {
+    insertLegacy({ month: '202606', radius: 500 })
+    const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500, { services: ['1002'] }), tokenB)
     expect(r.status).toBe(400)
-    expect(r.body.code).toBe('history_only_1001')
+    expect(r.body.code).toBe('history_no_service')
+    expect(r.body.message).toContain('2026年6月')
     expect(upstreamCalls).toBe(0)
     expect(poolLeft()).toBe(10)
     expect(allPurchases()).toHaveLength(0)
@@ -290,15 +391,29 @@ describe('D. /query 历史月：兜底与硬约束（0 扣费、0 写库、0 上
     expect(allPurchases()).toHaveLength(0)
   })
 
-  it('同月同点有 A 的 purchases 但无 legacy ⇒ 历史月不卖 purchases（400 history_no_inventory）', async () => {
-    // 该月确实是库存月（库里别处有 legacy），但本点只有 A 的 purchases ⇒ 只认 legacy ⇒ 无货
-    insertLegacy({ month: '202606', radius: 500, lat: latAt(5000) })
+  it('本人已购买过的库存不卖给自己（A 请求自己 202606 的 purchases ⇒ 400 history_no_inventory）', async () => {
     insertPurchase({ userId: A, month: '202606', radius: 500 })
-    const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenB)
+    const r = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenA)
     expect(r.status).toBe(400)
     expect(r.body.code).toBe('history_no_inventory')
     expect(upstreamCalls).toBe(0)
-    expect(allPurchases().filter((x) => x.user_id === B)).toHaveLength(0)
+    expect(allPurchases()).toHaveLength(1)
+  })
+
+  it('zensho 系账号互认已购：source_user=zensho_* 的 legacy 对 zensho 账号不可售，对其他账号照常可卖', async () => {
+    insertLegacy({ month: '202606', radius: 500, sourceUser: 'zensho_hinv_01' })
+    const rz = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenZen1)
+    expect(rz.status).toBe(400)
+    expect(rz.body.code).toBe('history_no_inventory')
+    const rz2 = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenZen2)
+    expect(rz2.status).toBe(400)
+    expect(rz2.body.code).toBe('history_no_inventory')
+    expect(upstreamCalls).toBe(0)
+    // 非 zensho 账号 B 正常可买
+    const rb = await post('/api/smartsteps/query', q(PT.lng, latAt(30), 500), tokenB)
+    expect(rb.status).toBe(200)
+    expect(rb.body.quotaUsed).toBe(1)
+    expect(upstreamCalls).toBe(0)
   })
 
   it('非库存月且非上游月 ⇒ 原 400 文案（不出现 history_no_inventory）', async () => {
@@ -340,31 +455,80 @@ describe('E. /population 历史月（报告端点，天然 1001）', () => {
     expect(allPurchases()).toHaveLength(0)
   })
 
-  it('历史月不从 A 的 purchases 借数据（该月是库存月但本点无 legacy ⇒ history_no_inventory）', async () => {
-    insertLegacy({ month: '202606', radius: 1000, lat: latAt(5000) })
+  it('命中 A 的 purchases（三张表全开）⇒ 200 quotaUsed=1、reuse_source=near、0 上游', async () => {
     insertPurchase({ userId: A, month: '202606', radius: 1000 })
     const r = await post('/api/smartsteps/population', {
-      lng: PT.lng, lat: latAt(5), radius: 1000, cityMonth: '202606'
+      lng: PT.lng, lat: latAt(30), radius: 1000, cityMonth: '202606', storeName: '报告店'
     }, tokenB)
+    expect(r.status).toBe(200)
+    expect(r.body.success).toBe(true)
+    expect(r.body.quotaUsed).toBe(1)
+    expect(upstreamCalls).toBe(0)
+    const rows = allPurchases().filter((x) => x.user_id === B)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].reuse_source).toBe('near')
+  })
+
+  it('admin 买历史库存免配额（quotaUsed=0、quota_used=0、池不变）', async () => {
+    insertLegacy({ month: '202606', radius: 1000 })
+    const r = await post('/api/smartsteps/population', {
+      lng: PT.lng, lat: latAt(30), radius: 1000, cityMonth: '202606'
+    }, tokenAdmin)
+    expect(r.status).toBe(200)
+    expect(r.body.success).toBe(true)
+    expect(r.body.quotaUsed).toBe(0)
+    expect(r.body.message).toContain('管理员测试')
+    const rows = allPurchases()
+    expect(rows).toHaveLength(1)
+    expect(Number(rows[0].quota_used)).toBe(0)
+    expect(poolLeft()).toBe(10)
+    expect(upstreamCalls).toBe(0)
+  })
+
+  it('本人已购买过的不卖给自己（A 请求 /population 自己 202606 的 purchases ⇒ 400 history_no_inventory）', async () => {
+    insertPurchase({ userId: A, month: '202606', radius: 1000 })
+    const r = await post('/api/smartsteps/population', {
+      lng: PT.lng, lat: latAt(30), radius: 1000, cityMonth: '202606'
+    }, tokenA)
     expect(r.status).toBe(400)
     expect(r.body.code).toBe('history_no_inventory')
-    expect(upstreamCalls).toBe(0)
   })
 })
 
-describe('F. 源码守卫：实时月路径不变 + 历史月 sources 仅 legacy', () => {
+describe('F. 源码守卫：实时月路径不变 + 历史月全来源/排除已购/admin 免配额', () => {
   const src = readFile('backend/src/routes/smartsteps.js')
   const reuseSrc = readFile('backend/src/utils/nearbyReuse.js')
+  const invSrc = readFile('backend/src/utils/historyInventory.js')
 
-  it('nearbyReuse 支持 sources 过滤（cache/purchases/legacy 三处都受控）', () => {
+  it('nearbyReuse 支持 sources 过滤与历史月归属排除', () => {
     expect(reuseSrc).toContain("sourcesOpt.includes('cache')")
     expect(reuseSrc).toContain("sourcesOpt.includes('purchases')")
     expect(reuseSrc).toContain("sourcesOpt.includes('legacy')")
+    expect(reuseSrc).toContain('export function viewerOwnsHistoryRow')
+    expect(reuseSrc).toContain('excludeOwned && viewer && viewerOwnsHistoryRow')
   })
 
-  it('/query 与 /population 历史月均传 sources:[legacy]', () => {
-    const m = src.match(/sources:\s*historyMonth\s*\?\s*\['legacy'\]\s*:\s*undefined/g) || []
-    expect(m.length).toBe(2)
+  it('历史月不再限定只认 legacy、不再有 history_only_1001 拦截', () => {
+    expect(src).not.toContain('history_only_1001')
+    expect(src).not.toContain("sources: historyMonth ? ['legacy'] : undefined")
+    expect(src).not.toContain('HISTORY_ONLY_CODES')
+  })
+
+  it('历史月传递 excludeViewerOwned: historyMonth（/query 与 fetchPointPopulation 两处）', () => {
+    expect((src.match(/excludeViewerOwned:\s*historyMonth/g) || []).length).toBe(2)
+  })
+
+  it('历史月按存档裁剪交付服务码（historyServicePlanNear）+ admin 免配额分支', () => {
+    expect(invSrc).toContain('export function historyServicePlanNear')
+    expect(src).toContain("code: 'history_no_service'")
+    expect(src).toContain("historyMonth && req.user?.role === 'admin'")
+    expect(src).toContain("const adminFree = historyMonth && user?.role === 'admin'")
+  })
+
+  it('三张表都参与库存判定（historyInventory 查询 legacy / purchases / smartsteps_cache）', () => {
+    expect(invSrc).toContain('FROM legacy_reports')
+    expect(invSrc).toContain('FROM purchases p LEFT JOIN users u')
+    expect(invSrc).toContain('FROM smartsteps_cache c LEFT JOIN users u')
   })
 
   it('checkCityMonth 闸门仍保留给实时月（不被历史逻辑替换）', () => {
@@ -372,7 +536,7 @@ describe('F. 源码守卫：实时月路径不变 + 历史月 sources 仅 legacy
   })
 })
 
-describe('G. 前端守卫：历史月只在有货时出现、选历史月收窄 1001、批量入口不动', () => {
+describe('G. 前端守卫：历史月只在有货时出现、放开多码、admin 免配额提示、批量入口不动', () => {
   const panel = readFile('frontend/src/components/SmartstepsPanel.vue')
   const store = readFile('frontend/src/components/StoreSmartstepsDialog.vue')
   const monthsUtil = readFile('frontend/src/utils/smartstepsMonths.js')
@@ -389,11 +553,20 @@ describe('G. 前端守卫：历史月只在有货时出现、选历史月收窄 
     expect(store).toContain('<el-option-group v-if="historyMonths.length"')
   })
 
-  it('选历史月自动收窄为 1001，并有明确告知文案', () => {
-    expect(panel).toContain("isHistoryMonth.value ? ['1001'] : ALL_SERVICES")
-    expect(store).toContain("? ['1001']")
-    expect(panel).toContain('历史存档人口数据（与现行人口数据同口径），仍按 1 次配额/圆计费')
-    expect(store).toContain('历史存档人口数据（与现行人口数据同口径），仍按 1 次配额/圆计费')
+  it('历史月放开多码：不再前端收窄为 1001，仍请求全部服务码；并有告知文案', () => {
+    expect(panel).toContain('services: ALL_SERVICES,')
+    expect(panel).not.toContain("isHistoryMonth.value ? ['1001']")
+    expect(store).toContain('services: STORE_SERVICE_CODES,')
+    expect(store).not.toContain("? ['1001']")
+    expect(panel).toContain('历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费')
+    expect(store).toContain('历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费')
+  })
+
+  it('admin 测试历史库存免配额：两处均按 isHistoryAdminFree 计算扣 0 次并提示', () => {
+    expect(panel).toContain('const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)')
+    expect(store).toContain('const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)')
+    expect(panel).toContain('历史库存本次不扣除配额')
+    expect(store).toContain('历史库存本次不扣除配额')
   })
 
   it('批量入口一期不显示历史月（无单一圆心，保持原样）', () => {

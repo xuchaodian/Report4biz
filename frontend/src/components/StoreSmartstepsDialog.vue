@@ -86,7 +86,7 @@
           </el-option-group>
         </el-select>
         <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
-          已选历史库存月份：该月为历史存档人口数据（与现行人口数据同口径），仍按 1 次配额/圆计费
+          已选历史库存月份：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
         </div>
       </el-form-item>
     </el-form>
@@ -113,7 +113,7 @@
            而 canQuery 含 `available > 0` ⇒ 配额为 0 时按钮会被**静默禁用**，
            原先只写在 handler 里的提示**根本显示不出来** ⇒ 必须在此处内联给出出路。 -->
       <div
-        v-if="quotaInfo && quotaInfo.available <= 0"
+        v-if="quotaInfo && quotaInfo.available <= 0 && !isHistoryAdminFree"
         style="color: #f56c6c; font-size: 12px; margin-top: 6px; line-height: 1.7;"
       >{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</div>
       <!-- v1.13.409：有次数但**不够买满当前填的圆数**时，按钮同样会被静默禁用
@@ -200,7 +200,8 @@
         <li><strong>圆心位置:</strong> {{ storeInfo?.latitude.toFixed(6) }}, {{ storeInfo?.longitude.toFixed(6) }}</li>
         <li><strong>查询半径:</strong> {{ radiiConfirmText }}</li>
         <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
-        <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月为历史存档人口数据（与现行人口数据同口径），按 1 次配额/圆计费。</li>
+        <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月为历史存档数据（内容与可提供项目以该月存档为准），按 1 次配额/圆计费。</li>
+        <li v-if="isHistoryAdminFree" class="confirm-note"><strong>管理员测试:</strong> 历史库存本次不扣除配额。</li>
         <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
         <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
         <li class="confirm-note">同门店、同月份，此前<strong>自己</strong>买过的半径会命中缓存：不扣配额、不再生成新履历；命中<strong>别人</strong>的同参数数据仍按 1 次计费。</li>
@@ -392,7 +393,7 @@ const userStore = useUserStore()
 //   导致试用用户看到的仍是「AI 选址建议（VIP）」锁定态。详见 stores/user.js 的注释。
 const isVipUser = computed(() => userStore.isVipActive)
 
-// v1.13.526：门店弹窗默认服务码（不可少于 1001；历史库存月自动收窄为 ['1001']）
+// 门店弹窗默认服务码（v1.13.529 起历史月不再收窄为 ['1001']，由后端按存档内容裁剪）
 const STORE_SERVICE_CODES = ['1001','1002','1003','1005','1006','1007','1008','1009','1010','1011','1012','1013','1014','1015','1019']
 
 const props = defineProps({
@@ -455,6 +456,8 @@ const availableMonths = ref([])
 // v1.13.526：历史库存月（只认 legacy_reports）—— 只列该门店坐标 + 当前半径 1km 内确有货的月
 const historyMonths = ref([])
 const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+// v1.13.529：仅 admin 账号测试历史库存时免扣配额（后端同口径校验）
+const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)
 
 let historyMonthReqSeq = 0
 async function refreshHistoryMonths() {
@@ -798,6 +801,8 @@ const purchaseRadii = computed(() => getRadiiInMeters())
 
 // 本次扣除次数 = 本次要买的圆数（每个圆 1 次）
 function getQuotaToUse() {
+  // v1.13.529：admin 测试历史库存免配额（按 0 次校验与展示）
+  if (isHistoryAdminFree.value) return 0
   return purchaseRadii.value.length
 }
 
@@ -1299,8 +1304,8 @@ async function executeQuery(event) {
             radius: r,
             radii: [r],
             // 请求全部23个服务（1002 上网标签分布：结果框不展示，但报表导出需要）
-            // v1.13.526：历史库存月只含 1001（后端硬校验 history_only_1001），自动收窄
-            services: isHistoryMonth.value ? ['1001'] : STORE_SERVICE_CODES,
+            // v1.13.529：历史月放开多码（后端按该点该月存档内容裁剪交付范围），前端照常请求全部服务
+            services: STORE_SERVICE_CODES,
             cityMonth: queryForm.value.cityMonth,
             quotaUsed: 1,
             storeName: storeInfo.value.name,

@@ -1,19 +1,31 @@
 /**
- * 跨月卖历史库存 —— 有货判定（v1.13.526）
+ * 跨月卖历史库存 —— 有货判定 / 可选服务码（v1.13.526 初版；v1.13.529 扩全来源）
  * ----------------------------------------------------------------------------
- * 业主口径（2026-12-25 16:05）：
- *   · 可售来源一期**只认 `legacy_reports`**（旧系统 1001 库存）；purchases / smartsteps_cache 不接入。
+ * 业主口径（2026-12-26 10:16 拍板 B+C）：
+ *   · **三张表都算历史库存**：`legacy_reports`（旧系统报表，仅 1001）+ `purchases`（活跃履历）
+ *     + `smartsteps_cache`（结果缓存）；窗口外月份在该点位/半径 1km 内只要有其一有货，即可选。
+ *   · **历史月放开多码**：不再限制只卖 1001 —— 按该点该月附近「存档内容」交付，能给的码都给
+ *     （legacy 只有 1001，现网购买档案有 14/22 码，见 historyServicePlanNear）。
  *   · 历史月选项**只在「当前圆（点位 + 半径）确有库存」时才出现**（无货不显示、不让选）。
- *   · 判定口径与成交一致：同 radius、同 city_month、距离 ≤ 1km（覆盖几何容差严格命中与 1km 候补确认）。
+ *   · **已购买过的库存不再对本人显示**：`viewerOwnsHistoryRow` 判定的归属行（本人；或 zensho 系
+ *     账号之间互认）一律不计入可售库存（/months 不列、/query 与 /population 兜底不放行）。
  *   · 历史月绝不调上游；未命中（兜底）回 `history_no_inventory`，0 扣费。
  *
  * 本模块只做查询/判定（不扣费、不调上游、不读 req）。
  */
-import { CONFIRM_SCAN_M, metersBetween } from './nearbyReuse.js'
+import {
+  CONFIRM_SCAN_M,
+  metersBetween,
+  viewerOwnsHistoryRow,
+  extractServiceData,
+  serviceCodesOf
+} from './nearbyReuse.js'
 import { cityMonthLabel, normalizeCityMonth } from './unicomMonth.js'
+import { radiusIncludes } from './reuseKey.js'
+import { excludeDistrictSql } from './purchaseScope.js'
 
-/** 历史库存只含「人口数量及基础属性」一个服务码（legacy 数据本身只有 1001） */
-export const HISTORY_ONLY_CODES = Object.freeze(['1001'])
+/** 历史库存来源（v1.13.529 起三张表全开；B+C 口径） */
+export const HISTORY_SOURCES = Object.freeze(['legacy', 'purchases', 'cache'])
 
 /** 有货判定扫描半径：与 1km 候补确认同口径（严格命中 + 候补可成交都算「有货」） */
 export const HISTORY_SCAN_M = CONFIRM_SCAN_M
@@ -35,61 +47,176 @@ export function normalizeRadii(input) {
 }
 
 /**
- * 该月是否存在「有坐标的 legacy 行」（即是否属于历史库存月）。
+ * 该月是否存在「历史库存」（三张表任一：legacy / purchases(active，非商圈) / smartsteps_cache）。
  * 注意：这只回答「这个月是不是库存月」，**不回答该点附近有没有货**（后者用 hasHistoryInventoryNear）。
  * @param {object} db
  * @param {string} month YYYYMM / YYYY-MM
  * @returns {boolean}
  */
-export function isLegacyInventoryMonth(db, month) {
+export function isHistoryInventoryMonth(db, month) {
   const m = normalizeCityMonth(month)
   if (!m) return false
   try {
-    const row = db.prepare(`
+    const legacy = db.prepare(`
       SELECT 1 AS x FROM legacy_reports
        WHERE city_month = ? AND center_lng IS NOT NULL AND center_lat IS NOT NULL
        LIMIT 1
     `).get(m)
-    return !!row
+    if (legacy) return true
+    const pur = db.prepare(`
+      SELECT 1 AS x FROM purchases
+       WHERE city_month = ? AND status = 'active' AND result_data IS NOT NULL
+         AND center_lng IS NOT NULL AND center_lat IS NOT NULL
+         AND ${excludeDistrictSql('')}
+       LIMIT 1
+    `).get(m)
+    if (pur) return true
+    const cache = db.prepare(`
+      SELECT 1 AS x FROM smartsteps_cache
+       WHERE city_month = ? AND result_data IS NOT NULL
+       LIMIT 1
+    `).get(m)
+    return !!cache
   } catch (e) {
     console.error('[historyInventory] 判定库存月失败:', e.message)
     return false
   }
 }
 
+/** 兼容 v1.13.526 旧导入名（语义已扩为三张表） */
+export const isLegacyInventoryMonth = isHistoryInventoryMonth
+
 /**
- * 该点位 + 该批半径附近（同半径、≤1km）有 legacy 库存的月份集合。
+ * 收集当前圆（点位 + 半径）1km 内、同月（可选）的所有历史库存行（三张表）。
+ *   · 已归属当前账号的库存行（`viewerOwnsHistoryRow`）直接跳过 —— 不参与「有货」判定、不对外卖；
+ *   · `needCodes=true` 时解析 result_data 取出该行包含的服务码（用于历史月交付范围裁剪）。
+ *
+ * @returns {Array<{table:'legacy'|'purchases'|'cache', id:number, month:string, distanceMeters:number, codes:Set<string>|null}>}
+ */
+function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = null, needCodes = false } = {}) {
+  const x = Number(lng)
+  const y = Number(lat)
+  const r = Number(radius)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return []
+  if (!Number.isFinite(r) || r <= 0) return []
+  const month = cityMonth ? normalizeCityMonth(cityMonth) : ''
+  const box = scanBox(x, y, HISTORY_SCAN_M)
+  const out = []
+
+  // ① legacy_reports（旧系统报表，只有 1001）
+  try {
+    const rows = db.prepare(`
+      SELECT id, city_month, center_lng, center_lat, radius, source_user, data
+        FROM legacy_reports
+       WHERE center_lng IS NOT NULL AND center_lat IS NOT NULL
+         AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
+         ${month ? 'AND city_month = ?' : 'AND radius = ?'}
+    `).all(...(month
+      ? [box.latMin, box.latMax, box.lngMin, box.lngMax, month]
+      : [box.latMin, box.latMax, box.lngMin, box.lngMax, r])) || []
+    for (const row of rows) {
+      if (Number(row.radius) !== r) continue
+      if (month && normalizeCityMonth(row.city_month) !== month) continue
+      const d = metersBetween(x, y, row.center_lng, row.center_lat)
+      if (!(d <= HISTORY_SCAN_M)) continue
+      if (viewer && viewerOwnsHistoryRow({ table: 'legacy', source_user: row.source_user }, viewer)) continue
+      let codes = null
+      if (needCodes) {
+        const data = extractServiceData(row.data)
+        codes = data ? serviceCodesOf(data) : new Set()
+      }
+      out.push({ table: 'legacy', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes })
+    }
+  } catch (e) {
+    console.error('[historyInventory] 查询 legacy 库存失败:', e.message)
+  }
+
+  // ② purchases（活跃履历；半径是 JSON 数组，逐行用 radiusIncludes 判）
+  try {
+    const rows = db.prepare(`
+      SELECT p.id, p.user_id, p.city_month, p.center_lng, p.center_lat, p.radius, p.result_data,
+             u.username AS owner_username
+        FROM purchases p LEFT JOIN users u ON u.id = p.user_id
+       WHERE p.status = 'active' AND p.result_data IS NOT NULL
+         AND p.center_lng IS NOT NULL AND p.center_lat IS NOT NULL
+         AND ${excludeDistrictSql('p')}
+         AND p.center_lat BETWEEN ? AND ? AND p.center_lng BETWEEN ? AND ?
+         ${month ? 'AND p.city_month = ?' : ''}
+    `).all(...(month
+      ? [box.latMin, box.latMax, box.lngMin, box.lngMax, month]
+      : [box.latMin, box.latMax, box.lngMin, box.lngMax])) || []
+    for (const row of rows) {
+      if (!radiusIncludes(row.radius, r)) continue
+      const d = metersBetween(x, y, row.center_lng, row.center_lat)
+      if (!(d <= HISTORY_SCAN_M)) continue
+      if (viewer && viewerOwnsHistoryRow({
+        table: 'purchases', owner_id: row.user_id, owner_username: row.owner_username
+      }, viewer)) continue
+      let codes = null
+      if (needCodes) {
+        const data = extractServiceData(row.result_data)
+        codes = data ? serviceCodesOf(data) : new Set()
+      }
+      out.push({ table: 'purchases', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes })
+    }
+  } catch (e) {
+    console.error('[historyInventory] 查询 purchases 库存失败:', e.message)
+  }
+
+  // ③ smartsteps_cache（结果缓存；可能含 user_id=0 的转售遗留行）
+  try {
+    const rows = db.prepare(`
+      SELECT c.id, c.user_id, c.city_month, c.center_lng, c.center_lat, c.radius, c.result_data,
+             u.username AS owner_username
+        FROM smartsteps_cache c LEFT JOIN users u ON u.id = c.user_id
+       WHERE c.radius = ?
+         AND c.center_lng IS NOT NULL AND c.center_lat IS NOT NULL
+         AND c.center_lat BETWEEN ? AND ? AND c.center_lng BETWEEN ? AND ?
+         ${month ? 'AND c.city_month = ?' : ''}
+    `).all(...(month
+      ? [r, box.latMin, box.latMax, box.lngMin, box.lngMax, month]
+      : [r, box.latMin, box.latMax, box.lngMin, box.lngMax])) || []
+    for (const row of rows) {
+      if (month && normalizeCityMonth(row.city_month) !== month) continue
+      const d = metersBetween(x, y, row.center_lng, row.center_lat)
+      if (!(d <= HISTORY_SCAN_M)) continue
+      if (viewer && viewerOwnsHistoryRow({
+        table: 'cache', owner_id: row.user_id, owner_username: row.owner_username
+      }, viewer)) continue
+      let codes = null
+      if (needCodes) {
+        const data = extractServiceData(row.result_data)
+        codes = data ? serviceCodesOf(data) : new Set()
+      }
+      out.push({ table: 'cache', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes })
+    }
+  } catch (e) {
+    console.error('[historyInventory] 查询 cache 库存失败:', e.message)
+  }
+
+  return out
+}
+
+/**
+ * 该点位 + 该批半径附近（同半径、≤1km）有历史库存的月份集合（三张表并集；
+ * 已归属当前账号的库存行不计入 —— 已买过的不再显示让其选择）。
  * @param {object} db
- * @param {{lng:number, lat:number, radii:number[]|string}} opts
+ * @param {{lng:number, lat:number, radii:number[]|string, viewer?:{id?:number, username?:string}}} opts
  * @returns {Array<{value:string, label:string, radii:number[]}>} 按月倒序；无货返回 []
  */
 export function historyMonthsNear(db, opts = {}) {
   const x = Number(opts.lng)
   const y = Number(opts.lat)
   const radii = normalizeRadii(opts.radii)
+  const viewer = opts.viewer || null
   if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0) || !radii.length) return []
 
-  const box = scanBox(x, y, HISTORY_SCAN_M)
   const byMonth = new Map()
   for (const radius of radii) {
-    let rows = []
-    try {
-      rows = db.prepare(`
-        SELECT city_month, center_lng, center_lat, radius
-          FROM legacy_reports
-         WHERE radius = ? AND city_month IS NOT NULL
-           AND center_lng IS NOT NULL AND center_lat IS NOT NULL
-           AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
-      `).all(radius, box.latMin, box.latMax, box.lngMin, box.lngMax) || []
-    } catch (e) {
-      console.error('[historyInventory] 查询附近库存月份失败:', e.message)
-      continue
-    }
+    const rows = collectHistoryRows(db, { lng: x, lat: y, radius, viewer, needCodes: false })
     for (const row of rows) {
-      if (Number(row.radius) !== radius) continue
-      const d = metersBetween(x, y, row.center_lng, row.center_lat)
-      if (!(d <= HISTORY_SCAN_M)) continue
-      const m = String(row.city_month)
+      const m = normalizeCityMonth(row.month) || String(row.month)
+      if (!m) continue
       if (!byMonth.has(m)) byMonth.set(m, new Set())
       byMonth.get(m).add(radius)
     }
@@ -104,35 +231,60 @@ export function historyMonthsNear(db, opts = {}) {
 }
 
 /**
- * 该点位 + 该半径 + 该月附近（≤1km）是否有 legacy 库存（单月判定，比 historyMonthsNear 更省）。
+ * 该点位 + 该半径 + 该月附近（≤1km）是否有可售历史库存（三张表任一行，排除已归属当前账号的行）。
  * @param {object} db
- * @param {{lng:number, lat:number, radius:number, cityMonth:string}} opts
+ * @param {{lng:number, lat:number, radius:number, cityMonth:string, viewer?:{id?:number, username?:string}}} opts
  * @returns {boolean}
  */
 export function hasHistoryInventoryNear(db, opts = {}) {
-  const x = Number(opts.lng)
-  const y = Number(opts.lat)
-  const radius = Number(opts.radius)
   const month = normalizeCityMonth(opts.cityMonth)
-  if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return false
-  if (!Number.isFinite(radius) || radius <= 0 || !month) return false
-  try {
-    const box = scanBox(x, y, HISTORY_SCAN_M)
-    const rows = db.prepare(`
-      SELECT center_lng, center_lat, radius
-        FROM legacy_reports
-       WHERE city_month = ? AND radius = ?
-         AND center_lng IS NOT NULL AND center_lat IS NOT NULL
-         AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
-    `).all(month, radius, box.latMin, box.latMax, box.lngMin, box.lngMax) || []
-    for (const row of rows) {
-      if (Number(row.radius) !== radius) continue
-      const d = metersBetween(x, y, row.center_lng, row.center_lat)
-      if (d <= HISTORY_SCAN_M) return true
-    }
-    return false
-  } catch (e) {
-    console.error('[historyInventory] 判定附近库存失败:', e.message)
-    return false
+  if (!month) return false
+  const rows = collectHistoryRows(db, {
+    lng: opts.lng,
+    lat: opts.lat,
+    radius: opts.radius,
+    cityMonth: month,
+    viewer: opts.viewer || null,
+    needCodes: false
+  })
+  return rows.length > 0
+}
+
+/**
+ * 历史月「可交付服务码」—— 取当前圆该月附近**最合适的一条存档**所含的服务码集合：
+ *   命中请求服务码最多的优先（同等时距离近者优先）。
+ * 调用方拿它与本次请求的 services 求交集：交集非空 ⇒ 按交集去匹配/交付；交集为空 ⇒ 该点该月
+ * 没有用户要的服务（`history_no_service`，0 扣费、0 上游）。
+ * 这样 legacy（只有 1001）与现网购买档案（14/22 码）可在同一套历史月流程里共存：
+ *   · 附近只有 legacy ⇒ 可交付 ['1001']；
+ *   · 附近有 14 码购买档案 ⇒ 交付其中的 14 码；
+ *   · 两者都有、用户请求全码 ⇒ 取覆盖更多的购买档案。
+ *
+ * @param {object} db
+ * @param {{lng:number, lat:number, radius:number, cityMonth:string, viewer?:object, wantCodes?:string[]}} opts
+ * @returns {{codes:string[], totalRows:number, table:string|null}}
+ */
+export function historyServicePlanNear(db, opts = {}) {
+  const month = normalizeCityMonth(opts.cityMonth)
+  if (!month) return { codes: [], totalRows: 0, table: null }
+  const want = Array.from(new Set((opts.wantCodes || []).map(String).filter(Boolean)))
+  const rows = collectHistoryRows(db, {
+    lng: opts.lng,
+    lat: opts.lat,
+    radius: opts.radius,
+    cityMonth: month,
+    viewer: opts.viewer || null,
+    needCodes: true
+  })
+  if (!rows.length) return { codes: [], totalRows: 0, table: null }
+
+  let best = null
+  for (const row of rows) {
+    const codes = row.codes ? Array.from(row.codes) : []
+    const hit = want.length ? want.filter((c) => row.codes && row.codes.has(c)).length : codes.length
+    if (!best) { best = { row, codes, hit }; continue }
+    if (hit > best.hit) { best = { row, codes, hit }; continue }
+    if (hit === best.hit && row.distanceMeters < best.row.distanceMeters - 1e-6) best = { row, codes, hit }
   }
+  return { codes: best ? best.codes : [], totalRows: rows.length, table: best?.row?.table || null }
 }

@@ -349,10 +349,11 @@ describe('C5. 源码守卫（防口径回退）', () => {
     expect(block).toContain('findNearbyReuseDetailed(')
     expect(block).toContain('skipPool: true')
     expect(block).toContain('chargeAndRecord(')
-    expect(block).toContain('quotaUsed: 1')
+    // v1.13.529：仅 admin 测试历史库存时免配额（其余照扣 1 次）
+    expect(block).toContain('quotaUsed: adminFree ? 0 : 1')
     // 探针分支不许直出人口数字：probeOnly 返回块必须在取数/扣费之前，且只能 population: null
     const probeAt = block.indexOf('if (probeOnly)')
-    const chargeAt = block.indexOf('const gate = checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })')
+    const chargeAt = block.indexOf('checkQuota(db, user?.id, 1, { role: user?.role, skipPool: true })')
     expect(probeAt).toBeGreaterThan(-1)
     expect(chargeAt).toBeGreaterThan(probeAt)
     const probePart = block.slice(probeAt, chargeAt)
