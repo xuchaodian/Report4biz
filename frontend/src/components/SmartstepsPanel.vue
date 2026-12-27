@@ -97,6 +97,12 @@
             <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
               已选历史库存月份：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
             </div>
+            <!-- v1.13.530：附近其它半径档另有历史库存的提示（历史月按同半径严格匹配） -->
+            <div v-if="otherRadiusOffers.length" class="history-offer-hint" style="color: var(--text-secondary); font-size: 12px; margin-top: 4px; line-height: 1.6;">
+              附近其它半径档另有历史库存：
+              <span v-for="(m, idx) in otherRadiusOffers" :key="m.value">{{ idx ? '；' : '' }}{{ m.label }}（{{ formatOfferRadii(m.radii) }}档）</span>
+              —— 将对应半径框填为该数值即可选择购买（其它不需要的半径请填 0）。
+            </div>
           </el-form-item>
         </el-form>
         <div class="query-info">
@@ -215,7 +221,7 @@ import axios from 'axios'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useUserStore } from '@/stores/user'
-import { fetchAvailableMonths, fetchHistoryMonths } from '@/utils/smartstepsMonths'
+import { fetchAvailableMonths, fetchHistoryMonths, fetchHistoryOffers } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
@@ -298,7 +304,24 @@ const availableMonths = ref([])
 // v1.13.526：历史库存月（只认 legacy_reports）—— 只列当前点 + 所填半径 1km 内确有货的月；
 //   无货 ⇒ 空数组 ⇒ 下拉里没有历史分组，用户选不到无货月。
 const historyMonths = ref([])
+// v1.13.530：该点附近任意半径档可售的历史月（仅用于提示当前半径选不到的月份）
+const historyOffers = ref([])
 const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+const otherRadiusOffers = computed(() => {
+  const known = new Set([
+    ...(availableMonths.value || []).map(m => m.value),
+    ...historyMonths.value.map(m => m.value)
+  ])
+  // 只提示「半径框能填出来」的档位（输入框 min 0.32 / max 5 公里；300 米等档既填不了也过不了面积校验）
+  const usableRadii = (radii) => (radii || [])
+    .map(Number)
+    .filter(n => Number.isFinite(n) && n >= 320 && n <= 5000)
+  return (historyOffers.value || [])
+    .filter(m => m && m.value && !known.has(m.value))
+    .map(m => ({ ...m, radii: usableRadii(m.radii) }))
+    .filter(m => m.radii.length)
+})
+const formatOfferRadii = (radii) => (radii || []).map(r => String(+(Number(r) / 1000).toFixed(2))).join(' / ')
 // v1.13.529：仅 admin 账号测试历史库存时免扣配额（后端同口径校验）
 const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)
 
@@ -310,13 +333,18 @@ async function refreshHistoryMonths() {
   const radii = getRadiiInMeters()
   if (!c || !radii.length) {
     historyMonths.value = []
+    historyOffers.value = []
     return
   }
-  const list = await fetchHistoryMonths({ lng: c.lng, lat: c.lat, radii })
+  const [list, offers] = await Promise.all([
+    fetchHistoryMonths({ lng: c.lng, lat: c.lat, radii }),
+    fetchHistoryOffers({ lng: c.lng, lat: c.lat })
+  ])
   if (seq !== historyMonthReqSeq) return
   const current = queryForm.value.cityMonth
   const stillAvailable = list.some(m => m.value === current) || availableMonths.value.some(m => m.value === current)
   historyMonths.value = list
+  historyOffers.value = offers
   if (current && !stillAvailable) {
     queryForm.value.cityMonth = availableMonths.value[0]?.value || ''
   }

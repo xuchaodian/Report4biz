@@ -91,4 +91,39 @@ export async function fetchHistoryMonths({ lng, lat, radii } = {}) {
   }
 }
 
+/**
+ * 拉取「该点位附近任意半径档的历史库存」（v1.13.530，仅用于提示）
+ * - 解决：历史月严格按同半径匹配，而门店/圈选默认半径是 0.5/1/1.5/2 公里；
+ *   若某月库存只在 4 公里档（如浦江生活广场 2026-06），用户看不到选项、也不知道原因。
+ * - 与 fetchHistoryMonths 不同：不传 radii，后端返回该点 1km 内所有半径档的可售历史月及 radii 列表；
+ *   前端仅对「当前半径下选不到」的月份展示提示，绝不改变同半径成交规则。
+ * - 失败静默降级为 []。
+ * @param {{lng:number, lat:number}} opts
+ * @returns {Promise<Array<{value:string, label:string, radii:number[]}>>}
+ */
+export async function fetchHistoryOffers({ lng, lat } = {}) {
+  try {
+    const x = Number(lng)
+    const y = Number(lat)
+    if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return []
+    const res = await api.get('/smartsteps/months', { params: { lng: x, lat: y, withOffers: 1 } })
+    const seen = new Set()
+    const out = []
+    for (const raw of res?.historyOffers || []) {
+      const it = toMonthItem(raw?.value ?? raw)
+      if (!it || seen.has(it.value)) continue
+      seen.add(it.value)
+      const radii = (Array.isArray(raw?.radii) ? raw.radii : [])
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n > 0)
+      out.push({ ...it, radii })
+    }
+    out.sort((a, b) => String(b.value).localeCompare(String(a.value)))
+    return out
+  } catch (e) {
+    console.warn('获取附近历史库存档位失败:', e?.message || e)
+    return []
+  }
+}
+
 export default fetchAvailableMonths

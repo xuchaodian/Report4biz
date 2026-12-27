@@ -574,3 +574,66 @@ describe('G. 前端守卫：历史月只在有货时出现、放开多码、admi
     expect(batch).not.toContain('fetchHistoryMonths')
   })
 })
+
+describe('H. v1.13.530：任意半径档历史库存提示（historyOffers / withOffers）', () => {
+  it('historyOffersNear：不看当前半径，聚合该点 1km 内各月可用半径；>1km 不算', () => {
+    insertLegacy({ month: '202606', radius: 4000 })
+    insertPurchase({ userId: A, month: '202607', radius: 1000, codes: ['1001'] })
+    // 同一月的其它半径行也计入（legacy 1000）
+    insertLegacy({ month: '202606', radius: 1000 })
+    insertCache({ userId: A, month: '202608', radius: 500 })
+    insertLegacy({ month: '202512', radius: 2000, lat: latAt(1500) }) // 1.5km 外
+    const offers = hi.historyOffersNear(db, { lng: PT.lng, lat: PT.lat })
+    expect(offers.map((o) => o.value)).toEqual(['202608', '202607', '202606'])
+    expect(offers.find((o) => o.value === '202606').radii).toEqual([1000, 4000])
+    expect(offers.find((o) => o.value === '202607').radii).toEqual([1000])
+    expect(offers.find((o) => o.value === '202608').radii).toEqual([500])
+    expect(offers.find((o) => o.value === '202606').label).toBe('2026年6月')
+    expect(offers.find((o) => o.value === '202512')).toBeUndefined()
+  })
+
+  it('/months?withOffers=1：当前半径选不到 4 公里档 202606 时，historyOffers 返回可提示档位；不带参数不回该字段', async () => {
+    insertLegacy({ month: '202606', radius: 4000 })
+    const r = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=500,1000,1500,2000&withOffers=1`, tokenB)
+    expect(r.status).toBe(200)
+    expect(r.body.historyMonths).toEqual([])
+    expect(r.body.historyOffers).toEqual([{ value: '202606', label: '2026年6月', radii: [4000] }])
+    // 当前半径命中时 historyMonths 照旧出现，offers 也照旧返回（前端自己按可选集合去重）
+    const r2 = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=4000&withOffers=1`, tokenB)
+    expect(r2.body.historyMonths.map((m) => m.value)).toEqual(['202606'])
+    expect(r2.body.historyMonths[0].radii).toEqual([4000])
+    // 不带 withOffers ⇒ 响应不出现 historyOffers（老调用方无感）
+    const r3 = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&radii=500`, tokenB)
+    expect('historyOffers' in r3.body).toBe(false)
+  })
+
+  it('/months?withOffers=1：已归属当前账号的库存不提示（本人 / zensho 互认），别人仍可见', async () => {
+    insertLegacy({ month: '202606', radius: 4000, sourceUser: 'zensho_hinv_01' })
+    const rz = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&withOffers=1`, tokenZen1)
+    expect(rz.body.historyOffers).toEqual([])
+    const rb = await get(`/api/smartsteps/months?lng=${PT.lng}&lat=${PT.lat}&withOffers=1`, tokenB)
+    expect(rb.body.historyOffers).toEqual([{ value: '202606', label: '2026年6月', radii: [4000] }])
+  })
+
+  it('源码守卫：historyOffersNear 已导出、路由 withOffers 透传、前端两个入口展示提示文案', () => {
+    const inv = readFile('backend/src/utils/historyInventory.js')
+    const route = readFile('backend/src/routes/smartsteps.js')
+    const util = readFile('frontend/src/utils/smartstepsMonths.js')
+    const panel = readFile('frontend/src/components/SmartstepsPanel.vue')
+    const store = readFile('frontend/src/components/StoreSmartstepsDialog.vue')
+    expect(inv).toContain('export function historyOffersNear')
+    expect(inv).toContain('anyRadius: true')
+    expect(route).toContain("const withOffers = String(req.query.withOffers ?? '') === '1'")
+    expect(route).toContain('historyOffers = historyOffersNear(getDb()')
+    expect(route).toContain("...(withOffers ? { historyOffers } : {})")
+    expect(util).toContain('export async function fetchHistoryOffers')
+    expect(util).toContain('params: { lng: x, lat: y, withOffers: 1 }')
+    for (const src of [panel, store]) {
+      expect(src).toContain('const otherRadiusOffers = computed')
+      expect(src).toContain('const formatOfferRadii = (radii)')
+      expect(src).toContain('附近其它半径档另有历史库存')
+      expect(src).toContain('将对应半径框填为该数值即可选择购买')
+      expect(src).toContain('historyOffers.value = offers')
+    }
+  })
+})

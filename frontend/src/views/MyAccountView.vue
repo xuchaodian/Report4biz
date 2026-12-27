@@ -251,10 +251,31 @@
           <el-option label="一般候选" value="一般候选" />
           <el-option label="报告取数" value="报告取数" />
         </el-select>
-        <el-select v-model="filterCity" placeholder="城市" aria-label="按城市筛选" style="width: 120px" clearable @change="handleFilterChange">
+        <!-- v1.13.530：城市/区县支持手动输入（filterable + allow-create）；区县选项随所选城市联动收窄 -->
+        <el-select
+          v-model="filterCity"
+          placeholder="城市（可输入）"
+          aria-label="按城市筛选"
+          style="width: 130px"
+          clearable
+          filterable
+          allow-create
+          default-first-option
+          @change="handleCityFilterChange"
+        >
           <el-option v-for="city in cityOptions" :key="city" :label="city" :value="city" />
         </el-select>
-        <el-select v-model="filterDistrict" placeholder="区县" aria-label="按区县筛选" style="width: 120px" clearable @change="handleFilterChange">
+        <el-select
+          v-model="filterDistrict"
+          placeholder="区县（可输入）"
+          aria-label="按区县筛选"
+          style="width: 130px"
+          clearable
+          filterable
+          allow-create
+          default-first-option
+          @change="handleFilterChange"
+        >
           <el-option v-for="d in districtOptions" :key="d" :label="d" :value="d" />
         </el-select>
         <el-select v-model="filterRadius" placeholder="半径" aria-label="按半径筛选" style="width: 120px" clearable @change="handleFilterChange">
@@ -1120,7 +1141,23 @@ const historyTruncated = ref(false)
 // 筛选选项（从历史数据中提取）
 const storeTypeOptions = ['已开业', '重点候选', '一般候选']
 const cityOptions = computed(() => [...new Set(historyList.value.map(h => h.city).filter(Boolean))])
-const districtOptions = computed(() => [...new Set(historyList.value.map(h => h.district).filter(Boolean))])
+// v1.13.530：城市/区县筛选支持手动输入 —— 与购物中心筛选（v1.13.485）同口径：
+//   输入值恰好等于候选里已有的名称 ⇒ 精确匹配（「城区」不会误带「宿城区」）；否则按包含匹配（「上海」命中「上海市」）。
+const matchOptionFilter = (value, query, options) => {
+  const q = String(query ?? '').trim()
+  if (!q) return true
+  const v = String(value ?? '').trim()
+  if (!v) return false
+  const exact = (options || []).some(o => String(o).trim() === q)
+  return exact ? v === q : v.toLowerCase().includes(q.toLowerCase())
+}
+// 区县候选随所选城市联动（未选城市＝全部区县；手输简写同样收窄）
+const districtOptions = computed(() => {
+  const rows = filterCity.value
+    ? historyList.value.filter(h => matchOptionFilter(h.city, filterCity.value, cityOptions.value))
+    : historyList.value
+  return [...new Set(rows.map(h => h.district).filter(Boolean))]
+})
 const radiusOptions = computed(() => [...new Set(historyList.value.map(h => h.radius_display || h.radius).filter(Boolean))])
 const cityMonthOptions = computed(() => [...new Set(historyList.value.map(h => h.city_month).filter(Boolean))])
 
@@ -1141,12 +1178,12 @@ const filteredHistoryList = computed(() => {
     if (filterStoreType.value && (h.store_type_label || h.store_type) !== filterStoreType.value) {
       return false
     }
-    // 城市
-    if (filterCity.value && h.city !== filterCity.value) {
+    // 城市（v1.13.530：支持手输简写/全称，口径见 matchOptionFilter）
+    if (!matchOptionFilter(h.city, filterCity.value, cityOptions.value)) {
       return false
     }
-    // 区县
-    if (filterDistrict.value && h.district !== filterDistrict.value) {
+    // 区县（v1.13.530：同上；候选已随城市联动）
+    if (!matchOptionFilter(h.district, filterDistrict.value, districtOptions.value)) {
       return false
     }
     // 半径
@@ -1176,6 +1213,19 @@ const pageHistoryList = computed(() => {
 // 筛选变化时重置页码
 const handleFilterChange = () => {
   historyPage.value = 1
+}
+
+// v1.13.530：换城市后，原区县若在新城市下无任何匹配行则清空（联动）
+const handleCityFilterChange = () => {
+  const d = String(filterDistrict.value ?? '').trim()
+  if (d) {
+    const stillValid = historyList.value.some(h =>
+      matchOptionFilter(h.city, filterCity.value, cityOptions.value) &&
+      matchOptionFilter(h.district, d, districtOptions.value)
+    )
+    if (!stillValid) filterDistrict.value = ''
+  }
+  handleFilterChange()
 }
 
 // 重置筛选

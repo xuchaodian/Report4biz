@@ -88,6 +88,12 @@
         <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
           已选历史库存月份：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
         </div>
+        <!-- v1.13.530：附近其它半径档另有历史库存的提示（历史月按同半径严格匹配，当前半径选不到时告知怎么选） -->
+        <div v-if="otherRadiusOffers.length" class="history-offer-hint" style="color: var(--text-secondary); font-size: 12px; margin-top: 4px; line-height: 1.6;">
+          附近其它半径档另有历史库存：
+          <span v-for="(m, idx) in otherRadiusOffers" :key="m.value">{{ idx ? '；' : '' }}{{ m.label }}（{{ formatOfferRadii(m.radii) }}档）</span>
+          —— 将对应半径框填为该数值即可选择购买（其它不需要的半径请填 0）。
+        </div>
       </el-form-item>
     </el-form>
 
@@ -363,7 +369,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import { useUserStore } from '@/stores/user'
 import { requireVip } from '@/utils/vipGate'
 import axios from 'axios'
-import { fetchAvailableMonths, fetchHistoryMonths } from '@/utils/smartstepsMonths'
+import { fetchAvailableMonths, fetchHistoryMonths, fetchHistoryOffers } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
 // v1.13.517：purchases.created_at 是 SQLite UTC 字符串，统一走共享工具转本地（⛔ 直接 new Date 会早 8 小时）
 import { formatUtcDateTime } from '@/utils/datetime.js'
@@ -455,7 +461,25 @@ watch(
 const availableMonths = ref([])
 // v1.13.526：历史库存月（只认 legacy_reports）—— 只列该门店坐标 + 当前半径 1km 内确有货的月
 const historyMonths = ref([])
+// v1.13.530：该点附近任意半径档可售的历史月（仅用于提示当前半径选不到的月份）
+const historyOffers = ref([])
 const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+// 当前可选月/当前半径历史月都选不到的月份 ⇒ 展示「其它半径档另有库存」提示
+const otherRadiusOffers = computed(() => {
+  const known = new Set([
+    ...(availableMonths.value || []).map(m => m.value),
+    ...historyMonths.value.map(m => m.value)
+  ])
+  // 只提示「半径框能填出来」的档位（输入框 min 0.32 / max 5 公里；300 米等档既填不了也过不了面积校验）
+  const usableRadii = (radii) => (radii || [])
+    .map(Number)
+    .filter(n => Number.isFinite(n) && n >= 320 && n <= 5000)
+  return (historyOffers.value || [])
+    .filter(m => m && m.value && !known.has(m.value))
+    .map(m => ({ ...m, radii: usableRadii(m.radii) }))
+    .filter(m => m.radii.length)
+})
+const formatOfferRadii = (radii) => (radii || []).map(r => String(+(Number(r) / 1000).toFixed(2))).join(' / ')
 // v1.13.529：仅 admin 账号测试历史库存时免扣配额（后端同口径校验）
 const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)
 
@@ -468,13 +492,18 @@ async function refreshHistoryMonths() {
   const radii = getRadiiInMeters()
   if (!Number.isFinite(lng) || !Number.isFinite(lat) || !lng || !lat || !radii.length) {
     historyMonths.value = []
+    historyOffers.value = []
     return
   }
-  const list = await fetchHistoryMonths({ lng, lat, radii })
+  const [list, offers] = await Promise.all([
+    fetchHistoryMonths({ lng, lat, radii }),
+    fetchHistoryOffers({ lng, lat })
+  ])
   if (seq !== historyMonthReqSeq) return
   const current = queryForm.value.cityMonth
   const stillAvailable = list.some(m => m.value === current) || availableMonths.value.some(m => m.value === current)
   historyMonths.value = list
+  historyOffers.value = offers
   if (current && !stillAvailable) {
     queryForm.value.cityMonth = availableMonths.value[0]?.value || ''
   }

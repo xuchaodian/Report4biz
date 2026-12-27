@@ -18,6 +18,7 @@ import { findNearbyReuseDetailed } from '../utils/nearbyReuse.js'
 // v1.13.526：跨月卖历史库存（只认 legacy_reports）—— 有货判定/月份选项/历史月兜底
 import {
   historyMonthsNear,
+  historyOffersNear,
   isHistoryInventoryMonth,
   hasHistoryInventoryNear,
   historyServicePlanNear,
@@ -332,20 +333,36 @@ router.get('/months', authenticate, async (req, res) => {
     //    且**只列该点该半径 1km 内确有货、且不在上游可选月里的月份**（无货不出现、不让选）。
     //    不传点位（如选址精算）⇒ 恒为 []，不影响现有调用方。
     let historyMonths = []
+    let historyOffers = []
+    const withOffers = String(req.query.withOffers ?? '') === '1' || String(req.query.withOffers ?? '') === 'true'
     const lng = Number(req.query.lng)
     const lat = Number(req.query.lat)
     const radii = normalizeRadii(req.query.radii ?? req.query.radius ?? '')
-    if (Number.isFinite(lng) && Number.isFinite(lat) && (lng !== 0 || lat !== 0) && radii.length) {
+    const pointOk = Number.isFinite(lng) && Number.isFinite(lat) && (lng !== 0 || lat !== 0)
+    if (pointOk && (radii.length || withOffers)) {
       try {
         const live = new Set(r.months.map((m) => m.value))
         // v1.13.529：三张表并集 + 排除当前账号已购买过的库存（zensho 系互认）
-        historyMonths = historyMonthsNear(getDb(), { lng, lat, radii, viewer: historyViewerOf(req) })
-          .filter((m) => !live.has(m.value))
+        if (radii.length) {
+          historyMonths = historyMonthsNear(getDb(), { lng, lat, radii, viewer: historyViewerOf(req) })
+            .filter((m) => !live.has(m.value))
+        }
+        // v1.13.530：withOffers=1 时附带「任意半径档」的附近历史库存（仅用于提示，不改变同半径成交）
+        if (withOffers) {
+          historyOffers = historyOffersNear(getDb(), { lng, lat, viewer: historyViewerOf(req) })
+            .filter((m) => !live.has(m.value))
+        }
       } catch (e) {
         console.error('查询历史库存月份失败:', e.message)
       }
     }
-    res.json({ months: r.months, raw: r.raw, cached: r.cached, historyMonths })
+    res.json({
+      months: r.months,
+      raw: r.raw,
+      cached: r.cached,
+      historyMonths,
+      ...(withOffers ? { historyOffers } : {})
+    })
   } catch (error) {
     console.error('获取数据月份失败:', error)
     res.status(500).json({ message: error.message })

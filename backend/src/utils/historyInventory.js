@@ -21,7 +21,7 @@ import {
   serviceCodesOf
 } from './nearbyReuse.js'
 import { cityMonthLabel, normalizeCityMonth } from './unicomMonth.js'
-import { radiusIncludes } from './reuseKey.js'
+import { parseRadii } from './reuseKey.js'
 import { excludeDistrictSql } from './purchaseScope.js'
 
 /** 历史库存来源（v1.13.529 起三张表全开；B+C 口径） */
@@ -93,12 +93,12 @@ export const isLegacyInventoryMonth = isHistoryInventoryMonth
  *
  * @returns {Array<{table:'legacy'|'purchases'|'cache', id:number, month:string, distanceMeters:number, codes:Set<string>|null}>}
  */
-function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = null, needCodes = false } = {}) {
+function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth = '', viewer = null, needCodes = false } = {}) {
   const x = Number(lng)
   const y = Number(lat)
   const r = Number(radius)
   if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return []
-  if (!Number.isFinite(r) || r <= 0) return []
+  if (!anyRadius && (!Number.isFinite(r) || r <= 0)) return []
   const month = cityMonth ? normalizeCityMonth(cityMonth) : ''
   const box = scanBox(x, y, HISTORY_SCAN_M)
   const out = []
@@ -110,12 +110,15 @@ function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = nul
         FROM legacy_reports
        WHERE center_lng IS NOT NULL AND center_lat IS NOT NULL
          AND center_lat BETWEEN ? AND ? AND center_lng BETWEEN ? AND ?
-         ${month ? 'AND city_month = ?' : 'AND radius = ?'}
+         ${month ? 'AND city_month = ?' : (anyRadius ? '' : 'AND radius = ?')}
     `).all(...(month
       ? [box.latMin, box.latMax, box.lngMin, box.lngMax, month]
-      : [box.latMin, box.latMax, box.lngMin, box.lngMax, r])) || []
+      : (anyRadius ? [box.latMin, box.latMax, box.lngMin, box.lngMax]
+        : [box.latMin, box.latMax, box.lngMin, box.lngMax, r]))) || []
     for (const row of rows) {
-      if (Number(row.radius) !== r) continue
+      const rowRadius = Number(row.radius)
+      if (!anyRadius && rowRadius !== r) continue
+      if (!Number.isFinite(rowRadius) || rowRadius <= 0) continue
       if (month && normalizeCityMonth(row.city_month) !== month) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
       if (!(d <= HISTORY_SCAN_M)) continue
@@ -125,7 +128,7 @@ function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = nul
         const data = extractServiceData(row.data)
         codes = data ? serviceCodesOf(data) : new Set()
       }
-      out.push({ table: 'legacy', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes })
+      out.push({ table: 'legacy', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes, radii: [rowRadius] })
     }
   } catch (e) {
     console.error('[historyInventory] 查询 legacy 库存失败:', e.message)
@@ -146,7 +149,9 @@ function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = nul
       ? [box.latMin, box.latMax, box.lngMin, box.lngMax, month]
       : [box.latMin, box.latMax, box.lngMin, box.lngMax])) || []
     for (const row of rows) {
-      if (!radiusIncludes(row.radius, r)) continue
+      const rowRadii = parseRadii(row.radius)
+      if (!rowRadii.length) continue
+      if (!anyRadius && !rowRadii.includes(r)) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
       if (!(d <= HISTORY_SCAN_M)) continue
       if (viewer && viewerOwnsHistoryRow({
@@ -157,7 +162,7 @@ function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = nul
         const data = extractServiceData(row.result_data)
         codes = data ? serviceCodesOf(data) : new Set()
       }
-      out.push({ table: 'purchases', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes })
+      out.push({ table: 'purchases', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes, radii: rowRadii })
     }
   } catch (e) {
     console.error('[historyInventory] 查询 purchases 库存失败:', e.message)
@@ -169,14 +174,19 @@ function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = nul
       SELECT c.id, c.user_id, c.city_month, c.center_lng, c.center_lat, c.radius, c.result_data,
              u.username AS owner_username
         FROM smartsteps_cache c LEFT JOIN users u ON u.id = c.user_id
-       WHERE c.radius = ?
-         AND c.center_lng IS NOT NULL AND c.center_lat IS NOT NULL
+       WHERE ${anyRadius ? '' : 'c.radius = ? AND '}c.center_lng IS NOT NULL AND c.center_lat IS NOT NULL
          AND c.center_lat BETWEEN ? AND ? AND c.center_lng BETWEEN ? AND ?
          ${month ? 'AND c.city_month = ?' : ''}
-    `).all(...(month
-      ? [r, box.latMin, box.latMax, box.lngMin, box.lngMax, month]
-      : [r, box.latMin, box.latMax, box.lngMin, box.lngMax])) || []
+    `).all(...([
+      ...(anyRadius ? [] : [r]),
+      ...(month
+        ? [box.latMin, box.latMax, box.lngMin, box.lngMax, month]
+        : [box.latMin, box.latMax, box.lngMin, box.lngMax])
+    ])) || []
     for (const row of rows) {
+      const rowRadius = Number(row.radius)
+      if (!Number.isFinite(rowRadius) || rowRadius <= 0) continue
+      if (!anyRadius && rowRadius !== r) continue
       if (month && normalizeCityMonth(row.city_month) !== month) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
       if (!(d <= HISTORY_SCAN_M)) continue
@@ -188,7 +198,7 @@ function collectHistoryRows(db, { lng, lat, radius, cityMonth = '', viewer = nul
         const data = extractServiceData(row.result_data)
         codes = data ? serviceCodesOf(data) : new Set()
       }
-      out.push({ table: 'cache', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes })
+      out.push({ table: 'cache', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes, radii: [rowRadius] })
     }
   } catch (e) {
     console.error('[historyInventory] 查询 cache 库存失败:', e.message)
@@ -222,6 +232,45 @@ export function historyMonthsNear(db, opts = {}) {
     }
   }
   return [...byMonth.entries()]
+    .sort((a, b) => String(b[0]).localeCompare(String(a[0])))
+    .map(([value, set]) => ({
+      value,
+      label: cityMonthLabel(value),
+      radii: [...set].sort((a, b) => a - b)
+    }))
+}
+
+/**
+ * 该点位 1km 内「所有半径档」的历史库存月份（v1.13.530，供前端提示「其它半径档另有库存」）。
+ *   · 不看当前填的半径 —— 返回该点附近任意半径档可售的历史月及其可用半径列表；
+ *   · 同样跳过 `viewerOwnsHistoryRow` 的归属行（已买过的不提示）；
+ *   · 调用方自行按 live 月/当前可选月过滤后展示，绝不改变同半径严格匹配的成交规则。
+ * @param {object} db
+ * @param {{lng:number, lat:number, viewer?:{id?:number, username?:string}}} opts
+ * @returns {Array<{value:string, label:string, radii:number[]}>} 按月倒序；无货返回 []
+ */
+export function historyOffersNear(db, opts = {}) {
+  const x = Number(opts.lng)
+  const y = Number(opts.lat)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return []
+  const rows = collectHistoryRows(db, {
+    lng: x,
+    lat: y,
+    anyRadius: true,
+    viewer: opts.viewer || null,
+    needCodes: false
+  })
+  const byMonth = new Map()
+  for (const row of rows) {
+    const m = normalizeCityMonth(row.month) || String(row.month)
+    if (!m) continue
+    if (!byMonth.has(m)) byMonth.set(m, new Set())
+    for (const r of row.radii || []) {
+      if (Number.isFinite(r) && r > 0) byMonth.get(m).add(r)
+    }
+  }
+  return [...byMonth.entries()]
+    .filter(([, set]) => set.size > 0)
     .sort((a, b) => String(b[0]).localeCompare(String(a[0])))
     .map(([value, set]) => ({
       value,
