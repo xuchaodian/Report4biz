@@ -77,33 +77,36 @@
             />
           </el-form-item>
           <el-form-item label="数据年月">
-            <el-select v-model="queryForm.cityMonth" placeholder="选择月份" style="width: 100%;">
+            <!-- v1.13.531：数据年月只列联通实测现行月；过往（历史库存）月改由下方独立「过往年月」下拉选择 -->
+            <el-select v-model="queryForm.cityMonth" placeholder="选择月份（不购买可清空）" style="width: 100%;" clearable>
               <el-option
                 v-for="month in availableMonths"
                 :key="month.value"
                 :label="month.label"
                 :value="month.value"
               />
-              <!-- v1.13.526：历史库存月只在「该点该半径确有货」时才出现（无货不显示、不让选） -->
-              <el-option-group v-if="historyMonths.length" label="历史库存（同价 1 次/圆）">
-                <el-option
-                  v-for="month in historyMonths"
-                  :key="month.value"
-                  :label="month.label + '（历史库存）'"
-                  :value="month.value"
-                />
-              </el-option-group>
+            </el-select>
+          </el-form-item>
+          <!-- v1.13.531：过往年月单独下拉（仅该点该半径确有库存时显示）；可与数据年月同时选，一次下单买两个月 -->
+          <el-form-item v-if="historyMonths.length" label="过往年月">
+            <el-select v-model="queryForm.pastMonth" placeholder="选择过往年月（不买可留空）" style="width: 100%;" clearable>
+              <el-option
+                v-for="month in historyMonths"
+                :key="month.value"
+                :label="month.label"
+                :value="month.value"
+              />
             </el-select>
             <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
-              已选历史库存月份：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
-            </div>
-            <!-- v1.13.530：附近其它半径档另有历史库存的提示（历史月按同半径严格匹配） -->
-            <div v-if="otherRadiusOffers.length" class="history-offer-hint" style="color: var(--text-secondary); font-size: 12px; margin-top: 4px; line-height: 1.6;">
-              附近其它半径档另有历史库存：
-              <span v-for="(m, idx) in otherRadiusOffers" :key="m.value">{{ idx ? '；' : '' }}{{ m.label }}（{{ formatOfferRadii(m.radii) }}档）</span>
-              —— 将对应半径框填为该数值即可选择购买（其它不需要的半径请填 0）。
+              已选过往年月：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
             </div>
           </el-form-item>
+          <!-- v1.13.530：附近其它半径档另有历史库存的提示（历史月按同半径严格匹配） -->
+          <div v-if="otherRadiusOffers.length" class="history-offer-hint" style="color: var(--text-secondary); font-size: 12px; margin: 0 0 12px 0; line-height: 1.6;">
+            附近其它半径档另有历史库存：
+            <span v-for="(m, idx) in otherRadiusOffers" :key="m.value">{{ idx ? '；' : '' }}{{ m.label }}（{{ formatOfferRadii(m.radii) }}档）</span>
+            —— 将对应半径框填为该数值即可选择购买（其它不需要的半径请填 0）。
+          </div>
         </el-form>
         <div class="query-info">
           <span>单位: 公里 ｜ 半径范围: 0.32~5 公里 ｜ 数据月份以联通已产出月份为准（通常滞后1~2个月）</span>
@@ -139,13 +142,13 @@
         </el-button>
         <!-- 禁用原因提示 -->
         <div class="purchase-hint" v-if="!canPurchase && !isLoading">
-          <span v-if="quotaInfo && quotaInfo.available <= 0 && !isHistoryAdminFree" style="color: #f56c6c;">{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</span>
+          <span v-if="quotaInfo && getQuotaToUse() > 0 && quotaInfo.available <= 0" style="color: #f56c6c;">{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</span>
           <span v-else-if="!circleCenter">请先选择位置</span>
           <span v-else-if="!hasRadius">请设置至少一个半径</span>
           <!-- v1.13.410：次数够 1 次但不够买满当前圆数时，按钮会被 canPurchase **静默置灰**
                ⇒ 必须说清「差几次、怎么减」，否则用户只看到一个灰按钮无从下手。 -->
-          <span v-else-if="quotaInfo && quotaInfo.available < getQuotaToUse()">本次需扣 {{ getQuotaToUse() }} 次（每个半径 1 次），当前只剩 {{ quotaInfo.available }} 次 —— 请减少半径框，或<el-button type="primary" link size="small" @click="onQuotaShortage">补充次数</el-button></span>
-          <span v-else>请选择数据年月</span>
+          <span v-else-if="quotaInfo && quotaInfo.available < getQuotaToUse()">本次需扣 {{ getQuotaToUse() }} 次（{{ quotaNeedDetail }}），当前只剩 {{ quotaInfo.available }} 次 —— 请减少半径框，或<el-button type="primary" link size="small" @click="onQuotaShortage">补充次数</el-button></span>
+          <span v-else>请选择数据年月或过往年月</span>
         </div>
       </div>
 
@@ -155,14 +158,25 @@
           <span class="result-title"><AppIcon class="icon-text"><DataAnalysis /></AppIcon>查询结果</span>
           <button class="clear-result" @click="clearResults">清除</button>
         </div>
+        <!-- v1.13.531：同时买了数据年月与过往年月时，先按月份切换（每月各有自己的圆/结果） -->
+        <div v-if="resultMonthOptions.length > 1" class="result-radius-bar">
+          <span class="result-radius-label">数据年月：</span>
+          <el-radio-group v-model="activeMonth" size="small" @change="onResultMonthChange">
+            <el-radio-button
+              v-for="opt in resultMonthOptions"
+              :key="opt.month"
+              :value="opt.month"
+            >{{ opt.label }}</el-radio-button>
+          </el-radio-group>
+        </div>
         <!-- v1.13.410：多个圆时按半径切换 —— 一个圆 = 一次请求 = 一份数据，
              上游一次只受理一个 radius，不能把 4 份结果混在一张表里。 -->
         <div v-if="queryResults.length > 1" class="result-radius-bar">
           <span class="result-radius-label">查询半径：</span>
           <el-radio-group v-model="activeRadius" size="small">
             <el-radio-button
-              v-for="item in queryResults"
-              :key="item.radius"
+              v-for="item in resultRadiusOptions"
+              :key="item.month + '|' + item.radius"
               :value="item.radius"
             >{{ (item.radius / 1000).toFixed(2) }} 公里{{ item.ok ? '' : '（未取到）' }}</el-radio-button>
           </el-radio-group>
@@ -194,10 +208,11 @@
           <li><strong>门店类型:</strong> {{ queryForm.storeType || '-' }}</li>
           <li><strong>圆心位置:</strong> {{ circleCenter?.lat.toFixed(6) }}, {{ circleCenter?.lng.toFixed(6) }}</li>
           <li><strong>查询半径:</strong> {{ radiiConfirmText }}</li>
-          <li><strong>数据年月:</strong> {{ selectedMonthLabel }}</li>
+          <li><strong>数据年月:</strong> {{ liveMonthConfirmLabel }}</li>
+          <li v-if="historyMonths.length"><strong>过往年月:</strong> {{ historyMonthConfirmLabel }}</li>
           <li v-if="isHistoryMonth" class="confirm-note"><strong>历史库存:</strong> 该月为历史存档数据（内容与可提供项目以该月存档为准），按 1 次配额/圆计费。</li>
           <li v-if="isHistoryAdminFree" class="confirm-note"><strong>管理员测试:</strong> 历史库存本次不扣除配额。</li>
-          <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次</li>
+          <li><strong>本次扣除:</strong> {{ getQuotaToUse() }}次<span v-if="quotaBreakdown">（{{ quotaBreakdown }}）</span></li>
           <li><strong>扣除后剩余:</strong> {{ getRemainingAfterUse() }}次</li>
           <li class="confirm-note">同点位、同半径、同月份、同批服务项，此前<strong>自己</strong>查过会命中缓存：不扣配额、不新增履历；命中<strong>别人</strong>的同参数历史数据仍按 1 次计费（只是不必再等联通取数）。</li>
         </ul>
@@ -250,6 +265,8 @@ const isLoading = ref(false)
 // v1.13.410：一个圆一份结果（原来单条 queryResult 只能装一档）→ 与「填几个买几个」配套
 const queryResults = ref([])
 const activeRadius = ref(0)
+/** v1.13.531：结果区当前选中的月份（月+半径一起定位；同时买两个月时用） */
+const activeMonth = ref('')
 const purchaseProgress = ref('')
 const showConfirmDialog = ref(false)
 
@@ -281,7 +298,9 @@ const queryForm = ref({
   radius2: panelRadii.radius2,
   radius3: panelRadii.radius3,
   radius4: panelRadii.radius4,
-  cityMonth: ''
+  // v1.13.531：数据年月 = 联通现行月（可清空）；过往年月 = 历史库存月（独立下拉，可清空）
+  cityMonth: '',
+  pastMonth: ''
 })
 
 // 半径值变化时自动保存到 localStorage
@@ -299,14 +318,18 @@ watch(
   () => { refreshHistoryMonths() }
 )
 
-// 可选月份（最近两个月，联通实测）
+// 可选月份（最近两个月，联通实测）——「数据年月」下拉只列这些现行月
 const availableMonths = ref([])
-// v1.13.526：历史库存月（只认 legacy_reports）—— 只列当前点 + 所填半径 1km 内确有货的月；
-//   无货 ⇒ 空数组 ⇒ 下拉里没有历史分组，用户选不到无货月。
+// v1.13.526：历史库存月（v1.13.529 起三表全开）—— 只列当前点 + 所填半径 1km 内确有货的月；
+//   无货 ⇒ 空数组 ⇒ 不显示「过往年月」下拉，用户选不到无货月。
 const historyMonths = ref([])
 // v1.13.530：该点附近任意半径档可售的历史月（仅用于提示当前半径选不到的月份）
 const historyOffers = ref([])
-const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.cityMonth))
+// v1.13.531：数据年月与过往年月分离（各自一个下拉）：
+//   · 数据年月只列现行月、默认最新月；过往年月只在有库存时出现、默认空；
+//   · 两者可同时选择 ⇒ 一次下单把两个月的圆都买下来（见下方 purchaseTargets / getQuotaToUse）
+const isLiveMonthSelected = computed(() => availableMonths.value.some(m => m.value === queryForm.value.cityMonth))
+const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.pastMonth))
 const otherRadiusOffers = computed(() => {
   const known = new Set([
     ...(availableMonths.value || []).map(m => m.value),
@@ -341,12 +364,16 @@ async function refreshHistoryMonths() {
     fetchHistoryOffers({ lng: c.lng, lat: c.lat })
   ])
   if (seq !== historyMonthReqSeq) return
-  const current = queryForm.value.cityMonth
-  const stillAvailable = list.some(m => m.value === current) || availableMonths.value.some(m => m.value === current)
   historyMonths.value = list
   historyOffers.value = offers
-  if (current && !stillAvailable) {
-    queryForm.value.cityMonth = availableMonths.value[0]?.value || ''
+  // v1.13.531：过往年月失效（半径/点位变化后不再有货）⇒ 只清空过往年月，不动数据年月
+  if (queryForm.value.pastMonth && !list.some(m => m.value === queryForm.value.pastMonth)) {
+    queryForm.value.pastMonth = ''
+  }
+  // 数据年月失效才回落最新月；用户手动清空（空串）时不自动回填
+  if (queryForm.value.cityMonth && availableMonths.value.length
+    && !availableMonths.value.some(m => m.value === queryForm.value.cityMonth)) {
+    queryForm.value.cityMonth = availableMonths.value[0].value
   }
 }
 
@@ -390,10 +417,30 @@ function getRadiiInMeters() {
  *   ⇒ 实际扣费 ≤ 框数；与 `/population` 的「缓存照扣 1 次」口径**有意不同**，⛔ 不要统一。
  */
 function getQuotaToUse() {
-  // v1.13.529：admin 测试历史库存免配额（按 0 次校验与展示）
-  if (isHistoryAdminFree.value) return 0
-  return getRadiiInMeters().length
+  // v1.13.531：数据年月每个圆 1 次 + 过往年月每个圆 1 次（可同时买两个月）；
+  //   v1.13.529：admin 测试历史库存时**过往年月部分**免配额（数据年月部分照扣）
+  const perMonth = getRadiiInMeters().length
+  const live = isLiveMonthSelected.value ? perMonth : 0
+  const past = isHistoryMonth.value ? (isHistoryAdminFree.value ? 0 : perMonth) : 0
+  return live + past
 }
+
+// 确认框计费明细：把「哪个月扣几次」写清楚，避免两个月一起买时次数对不上
+const quotaBreakdown = computed(() => {
+  const n = getRadiiInMeters().length
+  const parts = []
+  if (isLiveMonthSelected.value) parts.push(`数据年月 ${n} 个圆 × 1 次`)
+  if (isHistoryMonth.value) parts.push(`过往年月 ${n} 个圆 × ${isHistoryAdminFree.value ? 0 : 1} 次`)
+  return parts.join(' + ')
+})
+const quotaNeedDetail = computed(() => {
+  if (isLiveMonthSelected.value && isHistoryMonth.value) {
+    return isHistoryAdminFree.value
+      ? '数据年月每个半径 1 次，过往年月每个半径 0 次（管理员测试）'
+      : '每个半径在两个月各 1 次'
+  }
+  return '每个半径 1 次'
+})
 
 // 计算扣除后剩余次数
 function getRemainingAfterUse() {
@@ -408,22 +455,59 @@ const radiiConfirmText = computed(() => {
   return `${list.map(m => (m / 1000).toFixed(2)).join('、')} 公里（共 ${list.length} 个圆）`
 })
 
-// 当前查看的圆（多个圆时用 radio 切换）
-const activeResult = computed(
-  () => queryResults.value.find(r => r.radius === activeRadius.value) || queryResults.value[0] || null
-)
+// 当前查看的圆（多个圆时用 radio 切换；v1.13.531：先按月份过滤）
+const activeResult = computed(() => {
+  const inMonth = queryResults.value.filter(r => !activeMonth.value || (r.month || '') === activeMonth.value)
+  return inMonth.find(r => r.radius === activeRadius.value) || inMonth[0] || queryResults.value[0] || null
+})
+/** 结果里出现的月份（数据年月 / 过往年月各自一项，用于切换条） */
+const resultMonthOptions = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const item of queryResults.value) {
+    const month = item.month || ''
+    if (seen.has(month)) continue
+    seen.add(month)
+    out.push({
+      month,
+      label: item.isHistory ? `${item.monthLabel || month}（历史库存）` : (item.monthLabel || month)
+    })
+  }
+  return out
+})
+/** 当前月份下的半径列表（一个圆一项） */
+const resultRadiusOptions = computed(() => (
+  queryResults.value.filter(item => !activeMonth.value || (item.month || '') === activeMonth.value)
+))
+function onResultMonthChange(month) {
+  // 不同 Element Plus 版本 change 事件可能只带值也可能需回读 v-model：兜底用 activeMonth
+  const target = month || activeMonth.value
+  const first = queryResults.value.find(item => (item.month || '') === target)
+  if (first) activeRadius.value = first.radius
+}
 
 function clearResults() {
   queryResults.value = []
   activeRadius.value = 0
+  activeMonth.value = ''
 }
 
-// 选中的月份标签
-const selectedMonthLabel = computed(() => {
-  const month = availableMonths.value.find(m => m.value === queryForm.value.cityMonth)
-    || historyMonths.value.find(m => m.value === queryForm.value.cityMonth)
-  if (!month) return ''
-  return isHistoryMonth.value ? `${month.label}（历史库存）` : month.label
+// v1.13.531：确认框月份展示与购买目标（数据年月在前、过往年月在后）
+const liveMonthLabel = computed(() => availableMonths.value.find(m => m.value === queryForm.value.cityMonth)?.label || '')
+const historyMonthLabel = computed(() => historyMonths.value.find(m => m.value === queryForm.value.pastMonth)?.label || '')
+const liveMonthConfirmLabel = computed(() => liveMonthLabel.value || '不购买')
+const historyMonthConfirmLabel = computed(() => (historyMonthLabel.value ? `${historyMonthLabel.value}（历史库存）` : '不购买'))
+const purchaseTargets = computed(() => {
+  const out = []
+  if (isLiveMonthSelected.value) {
+    const m = availableMonths.value.find(x => x.value === queryForm.value.cityMonth)
+    if (m) out.push({ month: m.value, label: m.label, isHistory: false })
+  }
+  if (isHistoryMonth.value) {
+    const m = historyMonths.value.find(x => x.value === queryForm.value.pastMonth)
+    if (m) out.push({ month: m.value, label: m.label, isHistory: true })
+  }
+  return out
 })
 
 // 是否有有效半径
@@ -433,7 +517,7 @@ const hasRadius = computed(() => getRadiiInMeters().length > 0)
 //   ⚠️ 配额要够「填了几个圆」而不是够 1 次：否则前几个买完、后面几个在循环里被闸门拒掉，
 //   用户拿到一半数据、心里没底 —— 宁可下单前拦住，让他先清框或去补额度。
 const canPurchase = computed(() => {
-  return !!(circleCenter.value && hasRadius.value && queryForm.value.cityMonth)
+  return !!(circleCenter.value && hasRadius.value && (isLiveMonthSelected.value || isHistoryMonth.value))
     && (quotaInfo.value?.available ?? 0) >= getQuotaToUse()
 })
 
@@ -530,7 +614,7 @@ function showMarker(latlng) {
 // 确认购买
 function confirmPurchase() {
   if (!canPurchase.value) {
-    ElMessage.warning('请先选择圆心位置和至少一个半径')
+    ElMessage.warning('请先选择圆心位置、至少一个半径，并选择数据年月或过往年月')
     return
   }
   showConfirmDialog.value = true
@@ -541,7 +625,7 @@ function onQuotaShortage() {
   requireQuota(QUOTA_REASON.OWN, { own: quotaInfo.value?.available ?? 0, need: getQuotaToUse() || 1 })
 }
 
-// 执行购买并查询（v1.13.410：填几个半径就逐圆买几次，一圆 = 一次请求 = 一行履历 = 1 次配额）
+// 执行购买并查询（v1.13.410：逐圆下单；v1.13.531：数据年月与过往年月可同时选，一次把两个月的圆都买下来）
 async function executePurchase() {
   if (!circleCenter.value) return
 
@@ -549,16 +633,19 @@ async function executePurchase() {
   isLoading.value = true
   queryResults.value = []
   activeRadius.value = 0
+  activeMonth.value = ''
   purchaseProgress.value = ''
 
   const radii = getRadiiInMeters()
+  // v1.13.531：购买目标 = 每个所选月份 × 每个半径 = 一次请求 = 一行履历 = 1 次配额
+  const targets = purchaseTargets.value
 
   try {
     // 刷新最新配额
     await loadQuota()
 
-    // 配额闸门：需要够买满「填了几个圆」，不够就整体拦下并引导 —— 不半途而废
-    // v1.13.529：admin 测试历史库存时需扣 0 次（getQuotaToUse()=0）
+    // 配额闸门：需要够买满本次全部圆（含两个月份），不够就整体拦下并引导 —— 不半途而废
+    // v1.13.529：admin 测试历史库存时过往年月部分免扣（getQuotaToUse() 已扣除该部分）
     if ((quotaInfo.value?.available ?? 0) < getQuotaToUse()) {
       await requireQuota(QUOTA_REASON.OWN, { own: quotaInfo.value?.available ?? 0, need: getQuotaToUse() || 1 })
       isLoading.value = false
@@ -566,99 +653,118 @@ async function executePurchase() {
     }
 
     /**
-     * 🔴 逐圆下单。上游 getData 一次只受理一个 `radius`，所以「一次买 4 个圆」=
-     *   连发 4 次 `POST /api/smartsteps/query`，每次落一行 purchases、扣 1 次
-     *   （与 `BatchSmartstepsDialog` 的「门店×半径」、门店弹窗的「单店×半径」同一套路）。
-     * ⚠️ 不复用后端一次循环：那会让超时/部分失败的责任落到服务端；这里只负责
-     *   「失败也要说清楚是哪个圆」。
+     * 🔴 逐圆下单（v1.13.410），v1.13.531 起月份也参与：
+     *   · 只选数据年月 ⇒ 与原来一致，每个半径 1 次；
+     *   · 只选过往年月 ⇒ 只买过往月（非 admin 每圆 1 次；admin 测试 0 次）；
+     *   · 两个都选 ⇒ 先买完数据年月的全部圆、再买过往年月的全部圆，各自落履历。
+     *   上游 getData 一次只受理一个 radius + 一个 cityMonth ⇒ 一个圆一次 POST /query。
      */
+    const plan = []
+    for (const target of targets) {
+      for (const r of radii) plan.push({ target, radius: r })
+    }
     const items = []
     let quotaBlocked = ''
-    for (let i = 0; i < radii.length; i++) {
-      const r = radii[i]
-      purchaseProgress.value = `购买中 ${i + 1}/${radii.length}（${(r / 1000).toFixed(2)} 公里）`
-      try {
-        // v1.13.521：改走 postSmartstepsQuery —— 附近 1km 有存档时先弹确认框（不扣费），
-        //   确认后自动带 acceptNearReuse 重发；用户取消返回 cancelled:true（本圆未购买）
-        const res = await postSmartstepsQuery({
-          centerLng: circleCenter.value.lng,
-          centerLat: circleCenter.value.lat,
-          radius: r,        // 一个圆一次：本轮只查这一档
-          radii: [r],       // 留痕用；后端记录口径 = 扣费口径 = 这一档
-          // v1.13.529：历史月放开多码（后端按该点该月存档内容裁剪交付范围），前端照常请求全部服务
-          services: ALL_SERVICES,
-          cityMonth: queryForm.value.cityMonth,
-          quotaUsed: 1,     // 服务端自行计量，这里只是声明
-          storeName: queryForm.value.storeName,
-          storeType: queryForm.value.storeType
-        })
-        const d = res.data || {}
-        if (d.cancelled) {
-          // v1.13.521：用户在「附近有存档」确认框点了取消 ⇒ 本圆不购买、不扣费
-          items.push({ radius: r, ok: false, res: null, cancelled: true, error: '' })
-          continue
-        }
-        // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态用 utils/smartstepsResult.js 判定。
-        //   旧写法 `ok: !d.refunded` 把「上游失败」（也是 refunded:true）算成「无数据」，
-        //   提示会变成"所选月份暂无数据" —— 把技术故障说成业务结论。
-        const cls = classifyQueryResponse(d)
-        items.push({ radius: r, ok: cls.ok, res: d, error: cls.detail })
-      } catch (e) {
-        const code = e.response?.data?.code
-        // 🔴 v1.13.459 / 460：断线（无 response）与网关错误（502/503/504）**都不等于购买失败**。
-        //   后端可能已提交事务并扣费（458 事故就是 499 之后 15 秒才落库）。
-        //   ⇒ 先**只读回查** own 的履历；命中按成功渲染，查不到才说「结果未知」。
-        //   ⛔ 绝不再发 POST /query —— 那是二次下单。
-        if (isUncertainPurchaseError(e)) {
-          purchaseProgress.value = recoveryProgressText()
-          const rec = await attemptRecovery({
-            radius: r,
-            cityMonth: queryForm.value.cityMonth,
+    for (const target of targets) {
+      const targetLabel = target.isHistory ? `${target.label}（历史库存）` : target.label
+      for (let i = 0; i < radii.length; i++) {
+        const r = radii[i]
+        purchaseProgress.value = `购买中 ${items.length + 1}/${plan.length}（${targetLabel} · ${(r / 1000).toFixed(2)} 公里）`
+        try {
+          // v1.13.521：改走 postSmartstepsQuery —— 附近 1km 有存档时先弹确认框（不扣费），
+          //   确认后自动带 acceptNearReuse 重发；用户取消返回 cancelled:true（本圆未购买）
+          const res = await postSmartstepsQuery({
+            centerLng: circleCenter.value.lng,
+            centerLat: circleCenter.value.lat,
+            radius: r,        // 一个圆一次：本轮只查这一档
+            radii: [r],       // 留痕用；后端记录口径 = 扣费口径 = 这一档
+            // v1.13.529：历史月放开多码（后端按该点该月存档内容裁剪交付范围），前端照常请求全部服务
+            services: ALL_SERVICES,
+            // v1.13.531：按当前目标的月份下单（数据年月 / 过往年月）
+            cityMonth: target.month,
+            quotaUsed: 1,     // 服务端自行计量，这里只是声明
             storeName: queryForm.value.storeName,
-            fetchList: async () => (await axios.get('/api/purchase/history')).data?.purchases || [],
-            fetchDetail: async (id) => (await axios.get(`/api/purchase/${id}`)).data
+            storeType: queryForm.value.storeType
           })
-          if (rec) {
-            // 🔴 v1.13.460：`rec.data` 是 `GET /purchase/:id` 的**履历行**（真正的结果在
-            //   `result_data` 里），而模板读的是 `res.data`。直接 `res: rec.data` 会变成
-            //   「提示购买完成，结果区却写『暂无数据』」= 假成功。
-            //   必须重新组装成 /query 的返回形状：data（渲染）、purchaseId（导出/跳履历）、
-            //   fromCache:false（这是已购单，⛔ 不能显示「命中缓存未扣费」）。
-            items.push({
-              radius: r,
-              ok: true,
-              recovered: true,
-              res: {
-                data: rec.data?.result_data,
-                quotaUsed: rec.data?.quota_used,
-                purchaseId: rec.data?.id ?? rec.purchaseId,
-                fromCache: false,
-                recovered: true
-              }
-            })
+          const d = res.data || {}
+          if (d.cancelled) {
+            // v1.13.521：用户在「附近有存档」确认框点了取消 ⇒ 本圆不购买、不扣费
+            items.push({ month: target.month, monthLabel: target.label, isHistory: target.isHistory, radius: r, ok: false, res: null, cancelled: true, error: '' })
             continue
           }
-          // undefined 态：error 留空串，否则会被 summarizeQueryItems 记成 failCount（重复计数）
-          items.push({ radius: r, ok: false, res: null, uncertain: true, error: '' })
-          continue
+          // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态用 utils/smartstepsResult.js 判定。
+          //   旧写法 `ok: !d.refunded` 把「上游失败」（也是 refunded:true）算成「无数据」，
+          //   提示会变成"所选月份暂无数据" —— 把技术故障说成业务结论。
+          const cls = classifyQueryResponse(d)
+          items.push({ month: target.month, monthLabel: target.label, isHistory: target.isHistory, radius: r, ok: cls.ok, res: d, error: cls.detail })
+        } catch (e) {
+          const code = e.response?.data?.code
+          // 🔴 v1.13.459 / 460：断线（无 response）与网关错误（502/503/504）**都不等于购买失败**。
+          //   后端可能已提交事务并扣费（458 事故就是 499 之后 15 秒才落库）。
+          //   ⇒ 先**只读回查** own 的履历；命中按成功渲染，查不到才说「结果未知」。
+          //   ⛔ 绝不再发 POST /query —— 那是二次下单。
+          if (isUncertainPurchaseError(e)) {
+            purchaseProgress.value = recoveryProgressText()
+            const rec = await attemptRecovery({
+              radius: r,
+              cityMonth: target.month,
+              storeName: queryForm.value.storeName,
+              fetchList: async () => (await axios.get('/api/purchase/history')).data?.purchases || [],
+              fetchDetail: async (id) => (await axios.get(`/api/purchase/${id}`)).data
+            })
+            if (rec) {
+              // 🔴 v1.13.460：`rec.data` 是 `GET /purchase/:id` 的**履历行**（真正的结果在
+              //   `result_data` 里），而模板读的是 `res.data`。直接 `res: rec.data` 会变成
+              //   「提示购买完成，结果区却写『暂无数据』」= 假成功。
+              //   必须重新组装成 /query 的返回形状：data（渲染）、purchaseId（导出/跳履历）、
+              //   fromCache:false（这是已购单，⛔ 不能显示「命中缓存未扣费」）。
+              items.push({
+                month: target.month, monthLabel: target.label, isHistory: target.isHistory,
+                radius: r,
+                ok: true,
+                recovered: true,
+                res: {
+                  data: rec.data?.result_data,
+                  quotaUsed: rec.data?.quota_used,
+                  purchaseId: rec.data?.id ?? rec.purchaseId,
+                  fromCache: false,
+                  recovered: true
+                }
+              })
+              continue
+            }
+            // undefined 态：error 留空串，否则会被 summarizeQueryItems 记成 failCount（重复计数）
+            items.push({ month: target.month, monthLabel: target.label, isHistory: target.isHistory, radius: r, ok: false, res: null, uncertain: true, error: '' })
+            continue
+          }
+          items.push({
+            month: target.month, monthLabel: target.label, isHistory: target.isHistory,
+            radius: r,
+            ok: false,
+            res: null,
+            error: e.response?.data?.message || e.message || '请求失败'
+          })
+          // 配额被闸门拒掉 ⇒ 后面的圆再请求也是同样结果，直接停手并引导补额度
+          if (code === QUOTA_REASON.OWN || code === QUOTA_REASON.POOL) { quotaBlocked = code; break }
         }
-        items.push({
-          radius: r,
-          ok: false,
-          res: null,
-          error: e.response?.data?.message || e.message || '请求失败'
-        })
-        // 配额被闸门拒掉 ⇒ 后面的圆再请求也是同样结果，直接停手并引导补额度
-        if (code === QUOTA_REASON.OWN || code === QUOTA_REASON.POOL) { quotaBlocked = code; break }
       }
+      if (quotaBlocked) break
     }
-    // 中途停手时，剩下的圆必须显式标成「未购买」——⛔ 静默少买比报错更难查
-    for (const r of radii.slice(items.length)) {
-      items.push({ radius: r, ok: false, res: null, error: '未购买（前面的圆已用完可用次数）' })
+    // 中途停手时，剩下的圆（含另一月份的圆）必须显式标成「未购买」——⛔ 静默少买比报错更难查
+    for (const step of plan.slice(items.length)) {
+      items.push({
+        month: step.target.month, monthLabel: step.target.label, isHistory: step.target.isHistory,
+        radius: step.radius,
+        ok: false,
+        res: null,
+        error: '未购买（前面的圆已用完可用次数）'
+      })
     }
 
     queryResults.value = items
-    activeRadius.value = (items.find(x => x.ok) || items[0])?.radius || 0
+    const firstItem = items.find(x => x.ok) || items[0]
+    activeRadius.value = firstItem?.radius || 0
+    activeMonth.value = firstItem?.month || ''
 
     await loadQuota()
 

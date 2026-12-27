@@ -548,9 +548,13 @@ describe('G. 前端守卫：历史月只在有货时出现、放开多码、admi
     expect(monthsUtil).toContain('return []')
   })
 
-  it('自由圈选 & 门店弹窗：历史分组由 historyMonths.length 控制（无货不显示）', () => {
-    expect(panel).toContain('<el-option-group v-if="historyMonths.length"')
-    expect(store).toContain('<el-option-group v-if="historyMonths.length"')
+  it('自由圈选 & 门店弹窗：过往年月独立下拉由 historyMonths.length 控制（无货不显示）；数据年月不再混入历史月', () => {
+    // v1.13.531：历史月从「数据年月」下拉的 option-group 移到独立的「过往年月」下拉
+    for (const src of [panel, store]) {
+      expect(src).toContain('v-if="historyMonths.length" label="过往年月"')
+      expect(src).toContain('v-model="queryForm.pastMonth"')
+      expect(src).not.toContain('<el-option-group')
+    }
   })
 
   it('历史月放开多码：不再前端收窄为 1001，仍请求全部服务码；并有告知文案', () => {
