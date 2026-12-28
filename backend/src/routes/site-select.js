@@ -38,7 +38,9 @@ import { authenticate, requireAdmin } from '../middleware/auth.js'
 import { fetchPointPopulation } from './smartsteps.js'
 // 🔴 v1.13.457：账期校验走独立 util（⛔ 不从这里引 smartsteps —— 测试会整模块 mock，
 //    命名导出会变成 undefined，校验静默失效）。
-import { checkCityMonth } from '../utils/unicomMonth.js'
+import { checkCityMonth, historyMonthCandidate, cityMonthLabel } from '../utils/unicomMonth.js'
+// v1.13.534：历史库存月（非上游可选月 + 库内有存档）在智能选址里一律拒绝 —— 闸门与 /query 同源
+import { isHistoryInventoryMonth } from '../utils/historyInventory.js'
 // 🔴 复用判据从零依赖工具文件取，⛔ 不从 smartsteps.js 取：
 //    测试会把 smartsteps 整模块 mock 掉，从那里命名导入会变成 undefined ⇒ B 逻辑静默失效。
 import { REUSE_TOL_M, radiusIncludes, parseRadii } from '../utils/reuseKey.js'
@@ -846,6 +848,23 @@ router.post('/rank', authenticate, requireAdmin, async (req, res) => {
         success: false,
         code: 'bad_params',
         errors: [{ field: 'cityMonth', message: monthCheck.message }]
+      })
+    }
+    // 🔴 v1.13.534：历史库存月闸门（与 /query、/population 同源 historyMonthCandidate）。
+    //    · 探测失败 fail-open 时，若月份不在联通实测月列表且是库存月 ⇒ **必须拒绝**：
+    //      否则会被当实时月走 —— ① 同账号 10m 复用不要求同月，会把别的月份数据当该月交付；
+    //      ② 历史月库存只支持门店弹窗 / 自由圈选的按点取数（/query、/population），
+    //      智能选址整批精算不支持（UI 也只列现行月）。
+    //    · 明确拒绝（monthCheck.ok=false）已在上方 400；fail-open 且非库存月保持原放行（不挡活）。
+    const hmGate = historyMonthCandidate(monthCheck, p.cityMonth)
+    if (hmGate.candidate && hmGate.wanted && isHistoryInventoryMonth(getDb(), hmGate.wanted)) {
+      return res.status(400).json({
+        success: false,
+        code: 'bad_params',
+        errors: [{
+          field: 'cityMonth',
+          message: `智能选址不支持历史库存月（${cityMonthLabel(hmGate.wanted)}），请选择当前可选账期`
+        }]
       })
     }
     p.cityMonth = monthCheck.month

@@ -319,10 +319,12 @@ describe('E. 源码守卫（v1.13.533 口径不回退）', () => {
   const reuse = readFile('backend/src/utils/nearbyReuse.js')
 
   it('探测失败闸门：/query 与 /population 共用 historyMonthCandidate 且配置 Key 才强制历史月', () => {
-    expect(route).toContain('function historyMonthCandidate(monthCheck, rawMonth)')
+    // v1.13.534：函数移到 unicomMonth.js（供 site-select 共用；防 smartsteps 被整模块 mock 时静默失效）
+    const umSrc = readFile('backend/src/utils/unicomMonth.js')
+    expect(umSrc).toContain('export function historyMonthCandidate(monthCheck, rawMonth)')
+    expect(umSrc).toContain('return { wanted, candidate: !!SMARTSTEPS_API_KEY }')
     expect(route).toContain('const hmGate = historyMonthCandidate(monthCheck, cityMonth)')
     expect(route).toContain('const hmGate = historyMonthCandidate(monthCheck, body.cityMonth)')
-    expect(route).toContain('return { wanted, candidate: !!SMARTSTEPS_API_KEY }')
   })
 
   it('库存行有效数据 + 单半径：collectHistoryRows 过滤坏行与多半径行，历史月复用传 singleRadiusOnly', () => {

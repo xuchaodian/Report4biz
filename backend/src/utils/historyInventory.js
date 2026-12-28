@@ -3,7 +3,7 @@
  * ----------------------------------------------------------------------------
  * 业主口径（2026-12-26 10:16 拍板 B+C）：
  *   · **三张表都算历史库存**：`legacy_reports`（旧系统报表，仅 1001）+ `purchases`（活跃履历）
- *     + `smartsteps_cache`（结果缓存）；窗口外月份在该点位/半径 1km 内只要有其一有货，即可选。
+ *     + `smartsteps_cache`（结果缓存）；窗口外月份在该点位/半径的几何容差内只要有其一有货，即可选。
  *   · **历史月放开多码**：不再限制只卖 1001 —— 按该点该月附近「存档内容」交付，能给的码都给
  *     （legacy 只有 1001，现网购买档案有 14/22 码，见 historyServicePlanNear）。
  *   · 历史月选项**只在「当前圆（点位 + 半径）确有库存」时才出现**（无货不显示、不让选）。
@@ -17,23 +17,32 @@
  *   · 库存行必须含「有效服务数据」（extractServiceData 可解析，且至少有一个 10xx 服务码）；
  *     错误结果/空结果/非法 JSON 一律不算库存（不显示、不放行）；
  *   · purchases 多半径存档一律跳过（无法确定该行实际取数圆 ⇒ 宁可少认不猜）。
+ *
+ * ── v1.13.534 命中范围收紧为几何容差（业主 2026-12-28 选 A）──
+ *   · 历史库存的「有货 / 可选 / 可交付 / 可成交」**全部只认几何容差**：
+ *     `nearReuseToleranceMeters(row.radius)`（= min(250m, 半径×10%)，如 500m→50m、1km→100m、4km→250m）；
+ *   · ⛔ 不再用 1km 扫描窗口（展示/下拉/成交都用同一容差）；500m 店名锚点、500m AOI/POI 锚点、
+ *     1km 候补确认这三条实时月旧规则**不适用于历史月**（见 nearbyReuse::strictToleranceOnly）；
+ *   · 一致性的理由：若展示按 1km、成交按容差，用户会选到「看得见买不了」的记录；反之亦然。
  */
 import {
-  CONFIRM_SCAN_M,
   metersBetween,
   viewerOwnsHistoryRow,
   extractServiceData,
   serviceCodesOf
 } from './nearbyReuse.js'
 import { cityMonthLabel, normalizeCityMonth } from './unicomMonth.js'
-import { parseRadii } from './reuseKey.js'
+import { parseRadii, nearReuseToleranceMeters, NEAR_REUSE_MAX_TOL_M } from './reuseKey.js'
 import { excludeDistrictSql } from './purchaseScope.js'
 
 /** 历史库存来源（v1.13.529 起三张表全开；B+C 口径） */
 export const HISTORY_SOURCES = Object.freeze(['legacy', 'purchases', 'cache'])
 
-/** 有货判定扫描半径：与 1km 候补确认同口径（严格命中 + 候补可成交都算「有货」） */
-export const HISTORY_SCAN_M = CONFIRM_SCAN_M
+/**
+ * 历史库存可能命中的最大距离（米）—— 各半径档容差的上限（=250m，由 reuseKey 定义）。
+ * ⚠️ v1.13.534 起**不再有固定 1km 扫描窗**：每个候选行按「自身半径的容差」判定（见 collectHistoryRows）。
+ */
+export const HISTORY_SCAN_M = NEAR_REUSE_MAX_TOL_M
 
 /** 粗筛矩形（1° 纬度 ≈ 111.32km；经度按纬度余弦收窄；留 ~1m 余量） */
 function scanBox(lng, lat, dist) {
@@ -92,7 +101,7 @@ export function isHistoryInventoryMonth(db, month) {
 export const isLegacyInventoryMonth = isHistoryInventoryMonth
 
 /**
- * 收集当前圆（点位 + 半径）1km 内、同月（可选）的所有历史库存行（三张表）。
+ * 收集当前圆（点位 + 半径）**几何容差内**（v1.13.534 起；原 1km）、同月（可选）的所有历史库存行（三张表）。
  *   · 已归属当前账号的库存行（`viewerOwnsHistoryRow`）直接跳过 —— 不参与「有货」判定、不对外卖；
  *   · `needCodes=true` 时解析 result_data 取出该行包含的服务码（用于历史月交付范围裁剪）。
  *
@@ -119,7 +128,12 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
   if (!Number.isFinite(x) || !Number.isFinite(y) || (x === 0 && y === 0)) return []
   if (!anyRadius && (!Number.isFinite(r) || r <= 0)) return []
   const month = cityMonth ? normalizeCityMonth(cityMonth) : ''
-  const box = scanBox(x, y, HISTORY_SCAN_M)
+  // v1.13.534：命中范围 = 几何容差（不再 1km 扫描）
+  //   · 固定半径：容差由请求半径决定（行半径与请求半径严格相等）；
+  //   · anyRadius（offers）：每行按自身半径的容差判定，粗筛矩形取容差上限（250m）。
+  const fixedTol = anyRadius ? NEAR_REUSE_MAX_TOL_M : nearReuseToleranceMeters(r)
+  if (!(fixedTol > 0)) return []
+  const box = scanBox(x, y, fixedTol)
   const out = []
 
   // ① legacy_reports（旧系统报表，只有 1001）
@@ -140,7 +154,8 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
       if (!Number.isFinite(rowRadius) || rowRadius <= 0) continue
       if (month && normalizeCityMonth(row.city_month) !== month) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
-      if (!(d <= HISTORY_SCAN_M)) continue
+      // v1.13.534：只认几何容差（≤ min(250m, 半径×10%)）
+      if (!(d <= nearReuseToleranceMeters(rowRadius))) continue
       if (viewer && viewerOwnsHistoryRow({ table: 'legacy', source_user: row.source_user }, viewer)) continue
       const codes = validServiceCodes(row.data)
       if (!codes) continue
@@ -170,7 +185,8 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
       if (rowRadii.length !== 1) continue
       if (!anyRadius && !rowRadii.includes(r)) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
-      if (!(d <= HISTORY_SCAN_M)) continue
+      // v1.13.534：只认几何容差（purchases 已限定单半径 ⇒ rowRadii[0] 即实际取数圆）
+      if (!(d <= nearReuseToleranceMeters(rowRadii[0]))) continue
       if (viewer && viewerOwnsHistoryRow({
         table: 'purchases', owner_id: row.user_id, owner_username: row.owner_username
       }, viewer)) continue
@@ -203,7 +219,8 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
       if (!anyRadius && rowRadius !== r) continue
       if (month && normalizeCityMonth(row.city_month) !== month) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
-      if (!(d <= HISTORY_SCAN_M)) continue
+      // v1.13.534：只认几何容差
+      if (!(d <= nearReuseToleranceMeters(rowRadius))) continue
       if (viewer && viewerOwnsHistoryRow({
         table: 'cache', owner_id: row.user_id, owner_username: row.owner_username
       }, viewer)) continue
@@ -219,7 +236,7 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
 }
 
 /**
- * 该点位 + 该批半径附近（同半径、≤1km）有历史库存的月份集合（三张表并集；
+ * 该点位 + 该批半径附近（同半径、**几何容差内**）有历史库存的月份集合（三张表并集；
  * 已归属当前账号的库存行不计入 —— 已买过的不再显示让其选择）。
  * @param {object} db
  * @param {{lng:number, lat:number, radii:number[]|string, viewer?:{id?:number, username?:string}}} opts
@@ -252,7 +269,7 @@ export function historyMonthsNear(db, opts = {}) {
 }
 
 /**
- * 该点位 1km 内「所有半径档」的历史库存月份（v1.13.530，供前端提示「其它半径档另有库存」）。
+ * 该点位「所有半径档」在其各自几何容差内的历史库存月份（v1.13.530，供前端「过往年月」下拉列库存记录）。
  *   · 不看当前填的半径 —— 返回该点附近任意半径档可售的历史月及其可用半径列表；
  *   · 同样跳过 `viewerOwnsHistoryRow` 的归属行（已买过的不提示）；
  *   · 调用方自行按 live 月/当前可选月过滤后展示，绝不改变同半径严格匹配的成交规则。
@@ -291,7 +308,7 @@ export function historyOffersNear(db, opts = {}) {
 }
 
 /**
- * 该点位 + 该半径 + 该月附近（≤1km）是否有可售历史库存（三张表任一行，排除已归属当前账号的行）。
+ * 该点位 + 该半径 + 该月附近（**几何容差内**）是否有可售历史库存（三张表任一行，排除已归属当前账号的行）。
  * @param {object} db
  * @param {{lng:number, lat:number, radius:number, cityMonth:string, viewer?:{id?:number, username?:string}}} opts
  * @returns {boolean}

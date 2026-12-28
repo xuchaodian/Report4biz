@@ -297,22 +297,22 @@ describe('C. /query 历史月：命中扣 1 次、不扣池、不调上游；多
     expect(Number(rows[0].quota_used)).toBe(1)
   })
 
-  it('1km 候补确认（300m 不同名）：allow ⇒ near_reuse_confirm 0 扣费；accept ⇒ 成交', async () => {
+  it('v1.13.534：超几何容差（半径 500m 容差 50m，300m 外）⇒ 历史月不再走 1km 候补确认，直接 400 history_no_inventory、0 扣费、0 上游', async () => {
     insertLegacy({ month: '202606', radius: 500, lat: latAt(300) })
     const r1 = await post('/api/smartsteps/query', q(PT.lng, latAt(0), 500, { allowNearReuseConfirm: true }), tokenB)
-    expect(r1.status).toBe(200)
-    expect(r1.body.code).toBe('near_reuse_confirm')
-    expect(r1.body.message).toContain('2026年6月')
-    expect(r1.body.quotaUsed).toBe(0)
+    expect(r1.status).toBe(400)
+    expect(r1.body.code).toBe('history_no_inventory')
+    expect(r1.body.quotaUsed === 0 || r1.body.quotaUsed === undefined).toBe(true)
     expect(upstreamCalls).toBe(0)
     expect(allPurchases()).toHaveLength(0)
 
+    // 带 acceptNearReuse 也不得成交（strictToleranceOnly 下 acceptConfirm 无效）
     const r2 = await post('/api/smartsteps/query', q(PT.lng, latAt(0), 500, { acceptNearReuse: true }), tokenB)
-    expect(r2.status).toBe(200)
-    expect(r2.body.success).toBe(true)
-    expect(r2.body.quotaUsed).toBe(1)
+    expect(r2.status).toBe(400)
+    expect(r2.body.code).toBe('history_no_inventory')
     expect(upstreamCalls).toBe(0)
-    expect(allPurchases()[0].reuse_source).toBe('legacy')
+    expect(allPurchases()).toHaveLength(0)
+    expect(poolLeft()).toBe(10)
   })
 
   it('多码存档：A 的 purchases 含 1001+1002，B 历史月请求 1001+1002 ⇒ 200 两个码都交付、reuse_source=near', async () => {
@@ -514,8 +514,10 @@ describe('F. 源码守卫：实时月路径不变 + 历史月全来源/排除已
     expect(src).not.toContain('HISTORY_ONLY_CODES')
   })
 
-  it('历史月传递 excludeViewerOwned: historyMonth（/query 与 fetchPointPopulation 两处）', () => {
-    expect((src.match(/excludeViewerOwned:\s*historyMonth/g) || []).length).toBe(2)
+  it('排除已购库存行对实时月也生效（v1.13.534 两处 excludeViewerOwned: true）；历史月传 strictToleranceOnly', () => {
+    expect((src.match(/excludeViewerOwned:\s*true/g) || []).length).toBe(2)
+    expect((src.match(/strictToleranceOnly:\s*historyMonth/g) || []).length).toBe(2)
+    expect((src.match(/viewer:\s*historyViewer/g) || []).length).toBeGreaterThanOrEqual(2)
   })
 
   it('历史月按存档裁剪交付服务码（historyServicePlanNear）+ admin 免配额分支', () => {

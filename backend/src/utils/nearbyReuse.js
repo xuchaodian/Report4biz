@@ -59,6 +59,15 @@
  *   · legacy 空 `source_user` 对 zensho 系账号视为已购（隐藏/不放行），其他账号照常；
  *   · `singleRadiusOnly`：历史月跳过 purchases 多半径行（无法判定实际取数圆）。
  *
+ * ⚠️ v1.13.534（历史月再收紧，业主 2026-12-28「选 A，一起修」）：
+ *   · `strictToleranceOnly`（历史月专用）：**只认几何容差**（≤近邻容差 nearReuseToleranceMeters）——
+ *     ⛔ 店名锚点（≤500m）、⛔ AOI/POI 锚点（≤500m，也不再发高德请求）、⛔ 1km 候补确认
+ *     （`candidate` 恒 null、`acceptConfirm` 无效）；扫描窗收缩到 tol 本身。
+ *   · 实时月（不传该选项）行为完全不变。
+ *   · `/query` 与 `fetchPointPopulation` 两处对实时月也改传 `excludeViewerOwned:true` +
+ *     `viewer`：本人 / zensho 系互认的库存行在**实时月**同样不得被邻近复用命中
+ *     （否则「已购不卖」只覆盖历史月；实时月会落回上游重新取数，不交付自己的旧存档）。
+ *
  * ⚠️ 本文件不 import 路由；只做纯查询与数据裁剪，便于两个取数入口共用同一份判据。
  */
 import { parseRadii, radiusIncludes, nearReuseToleranceMeters } from './reuseKey.js'
@@ -249,6 +258,7 @@ function toMatch(x, matchType) {
  * @param {object} opts 同 findNearbyReuse
  * @param {boolean} [opts.acceptConfirm]  用户已确认使用 1km 内候补 ⇒ 允许以 matchType:'confirm' 成交
  * @param {boolean} [opts.singleRadiusOnly] 历史月保守口径：purchases 多半径行一律跳过（v1.13.533）
+ * @param {boolean} [opts.strictToleranceOnly] 历史月 v1.13.534：只认几何容差（无店名/AOI-POI/1km 候补）
  * @param {Function} [opts.resolveAnchor] 测试可注入 `(lng,lat)=>Promise<{aoi,poi}|null>`；默认高德
  */
 export async function findNearbyReuseDetailed(db, opts = {}) {
@@ -279,13 +289,16 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
 
   const viewerName = String(opts.storeName ?? '').trim().slice(0, 100)
   const hasName = !!normalizeStoreName(viewerName)
-  const acceptConfirm = opts.acceptConfirm === true
+  // v1.13.534：历史月只认几何容差 ⇒ 忽略确认、扫描窗收缩到 tol、不走店名/AOI-POI 锚点、不出候补
+  const strictTolOnly = opts.strictToleranceOnly === true
+  const acceptConfirm = !strictTolOnly && opts.acceptConfirm === true
   // v1.13.533：历史月只接受单半径存档（多半径行无法判定实际取数圆，宁可跳过不猜）
   const singleRadiusOnly = opts.singleRadiusOnly === true
   const resolveAnchor = typeof opts.resolveAnchor === 'function' ? opts.resolveAnchor : getPlaceAnchor
 
   // v1.13.521：扫描窗一律 1km —— 严格命中只需 ≤tol / ≤500m，1km 内其余候选留给 P1 探针确认
-  const scanDist = Math.max(CONFIRM_SCAN_M, tol)
+  // v1.13.534：历史月（strictTolOnly）扫描窗 = tol，窗口外（容差外）的行完全不参与判定
+  const scanDist = strictTolOnly ? tol : Math.max(CONFIRM_SCAN_M, tol)
 
   // 粗筛矩形：1° 纬度 ≈ 111.32km；经度按纬度余弦收窄；额外留 ~1m 余量
   const box = (dist) => {
@@ -353,9 +366,10 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
       if (excludeOwned && viewer && viewerOwnsHistoryRow(
         { table: 'purchases', owner_id: row.user_id, owner_username: row.owner_username }, viewer)) continue
       // v1.13.520：几何容差内 → nearby；超容差再看「同名门店锚点」（≤500m + 相似度 ≥0.45）
+      // v1.13.534：历史月（strictTolOnly）⛔ 不走店名锚点（容差外一律不命中）
       let matchType = ''
       if (d <= tol) matchType = 'nearby'
-      else if (hasName && d <= NAME_ANCHOR_MAX_DIST_M
+      else if (!strictTolOnly && hasName && d <= NAME_ANCHOR_MAX_DIST_M
         && storeNameSimilarity(viewerName, row.store_name) >= NAME_SIM_THRESHOLD) matchType = 'storeName'
       const data = extractServiceData(row.result_data)
       if (!data) continue
@@ -374,7 +388,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
         lat: Number(row.center_lat)
       }
       if (matchType) strict.push({ ...entry, matchType })
-      else {
+      else if (!strictTolOnly) {
         loose.push(entry)
         if (d <= ANCHOR_MAX_DIST_M) aoiQueue.push(entry)
       }
@@ -399,9 +413,10 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
       if (!(d <= scanDist)) continue
       if (excludeOwned && viewer && viewerOwnsHistoryRow(
         { table: 'legacy', source_user: row.source_user }, viewer)) continue
+      // v1.13.534：历史月（strictTolOnly）⛔ 不走店名锚点
       let matchType = ''
       if (d <= tol) matchType = 'nearby'
-      else if (hasName && d <= NAME_ANCHOR_MAX_DIST_M
+      else if (!strictTolOnly && hasName && d <= NAME_ANCHOR_MAX_DIST_M
         && storeNameSimilarity(viewerName, row.store_name) >= NAME_SIM_THRESHOLD) matchType = 'storeName'
       const data = extractServiceData(row.data)
       if (!data) continue
@@ -420,7 +435,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
         lat: Number(row.center_lat)
       }
       if (matchType) strict.push({ ...entry, matchType })
-      else {
+      else if (!strictTolOnly) {
         loose.push(entry)
         if (d <= ANCHOR_MAX_DIST_M) aoiQueue.push(entry)
       }

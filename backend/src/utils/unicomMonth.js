@@ -62,6 +62,31 @@ export function cityMonthLabel(value) {
 }
 
 /**
+ * 账期闸门的「历史月候选」判定（v1.13.533；v1.13.534 从 smartsteps.js 移到本模块，
+ * 供 /query、/population 与 site-select /rank 共用 —— 测试会整模块 mock smartsteps，
+ * 从那里命名导入会变成 undefined ⇒ 闸门静默失效）。
+ *   · 探测成功且 wanted 在联通实测月列表里 ⇒ 实时月（candidate=false）；
+ *   · wanted 不在实测月列表（含 ok:false 的明确拒绝）⇒ candidate=true；
+ *   · 探测失败 fail-open（ok:true 但 months 为空/不含 wanted）⇒ candidate=true：
+ *     ⛔ 不允许把历史月混进实时月路径（否则可能误调上游、且漏掉已购库存排除）。
+ *     （调用方据此再判是否库存月：/query、/population 走历史月；site-select 直接拒绝）
+ *   · wanted 为空 ⇒ 不进入（沿用补最新月原逻辑）。
+ */
+export function historyMonthCandidate(monthCheck, rawMonth) {
+  const wanted = normalizeCityMonth(rawMonth)
+  if (!wanted) return { wanted: '', candidate: false }
+  const months = Array.isArray(monthCheck?.months) ? monthCheck.months : []
+  const inLiveList = months.some((m) => String(m?.value ?? m) === wanted)
+  if (monthCheck?.ok !== false) {
+    if (inLiveList) return { wanted, candidate: false }
+    // 探测失败 fail-open：仅“确实配置了联通 Key”的环境才把库存月强制走历史月
+    // （未配 Key 的本地/单测环境保持原有 fail-open，不改变既有调用方行为）
+    return { wanted, candidate: !!SMARTSTEPS_API_KEY }
+  }
+  return { wanted, candidate: true }
+}
+
+/**
  * 日历兜底月：**当前月 − 2**。
  * ⚠️ 这是「猜」不是「测」，只在上游探测失败时用（宁可给出一个大概能用的月，
  *    也不要让商圈刷新/精算直接 500）。改这个数字前先看联通实际滞后几个月。

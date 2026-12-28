@@ -9,7 +9,7 @@ import { parsePopulation1001 } from '../utils/unicomPopulation.js'
 import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
 import { UNICOM_REPORT_RADII } from '../utils/siteSelectConfig.js'
 // 🔴 v1.13.457：账期只能问上游（免费探测），⛔ 别再在这里写「当前月 − N」的日历推算
-import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth, cityMonthLabel, normalizeCityMonth } from '../utils/unicomMonth.js'
+import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth, cityMonthLabel, normalizeCityMonth, historyMonthCandidate } from '../utils/unicomMonth.js'
 // 🔴 v1.13.464：同账号付费取数串行队列（业主 12-07 拍板 A 口径）
 import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 // v1.13.506：跨账号邻近复用（同月+同半径+按半径缩放容差+服务码覆盖；静默复用）
@@ -35,28 +35,6 @@ function historyViewerOf(req) {
     } catch { /* 忽略 */ }
   }
   return { id, username }
-}
-
-/**
- * v1.13.533：账期闸门的“历史月候选”判定（/query 与 /population 共用）。
- *   · 探测成功且 wanted 在联通实测月列表里 ⇒ 实时月（candidate=false）；
- *   · wanted 不在实测月列表（含 ok:false 的明确拒绝）⇒ candidate=true；
- *   · 探测失败 fail-open（ok:true 但 months 为空/不含 wanted）且 wanted 是库存月 ⇒ candidate=true：
- *     ⛔ 不允许把历史月混进实时月路径（否则可能误调上游、且漏掉已购库存排除）。
- *   · wanted 为空 ⇒ 不进入（沿用补最新月原逻辑）。
- */
-function historyMonthCandidate(monthCheck, rawMonth) {
-  const wanted = normalizeCityMonth(rawMonth)
-  if (!wanted) return { wanted: '', candidate: false }
-  const months = Array.isArray(monthCheck?.months) ? monthCheck.months : []
-  const inLiveList = months.some((m) => String(m?.value ?? m) === wanted)
-  if (monthCheck?.ok !== false) {
-    if (inLiveList) return { wanted, candidate: false }
-    // 探测失败 fail-open：仅“确实配置了联通 Key”的环境才把库存月强制走历史月
-    // （未配 Key 的本地/单测环境保持原有 fail-open，不改变既有调用方行为）
-    return { wanted, candidate: !!SMARTSTEPS_API_KEY }
-  }
-  return { wanted, candidate: true }
 }
 
 const router = express.Router()
@@ -627,12 +605,14 @@ router.post('/query', authenticate, async (req, res) => {
         wantCodes: historyMonth ? historyServices : serviceList,
         storeName: storeName || '',
         acceptConfirm: acceptNearReuse === true,
-        // v1.13.529：历史月三张表全开（sources 不限定），并排除已归属当前账号的库存行
-        //   （本人 / zensho 系互认）；实时月不传这两个选项，行为与 526 前一致。
-        excludeViewerOwned: historyMonth,
-        viewer: historyMonth ? historyViewer : undefined,
+        // v1.13.534：排除已归属当前账号的库存行（本人 / zensho 系互认）对**实时月也生效**
+        //   （此前仅历史月传 ⇒ 实时月里 202610 等 legacy 归属行仍可能被邻近复用命中）
+        excludeViewerOwned: true,
+        viewer: historyViewer,
         // v1.13.533：历史月跳过 purchases 多半径行（无法确定实际取数圆 ⇒ 宁可不用）
-        singleRadiusOnly: historyMonth
+        singleRadiusOnly: historyMonth,
+        // v1.13.534：历史月只认几何容差（无 500m 店名 / 500m AOI·POI / 1km 候补确认）
+        strictToleranceOnly: historyMonth
       })
       const nearReuse = nearReuseInfo.match
 
@@ -674,7 +654,8 @@ router.post('/query', authenticate, async (req, res) => {
       //   回 near_reuse_confirm + 候选摘要（只含距离/半径/月份，⛔ 不含来源账号/门店/数据本身）。
       //   仅当调用方显式声明 allowNearReuseConfirm 才走这里（旧前端/批量/对外调用完全不受影响）；
       //   用户确认后前端带 acceptNearReuse:true 重发，会走上面的 nearReuse（matchType=confirm）。
-      if (!nearReuse && !acceptNearReuse && allowNearReuseConfirm === true && nearReuseInfo.candidate) {
+      // v1.13.534：历史月（strictToleranceOnly）永不产生候补 ⇒ 显式跳过确认分支（双保险）
+      if (!historyMonth && !nearReuse && !acceptNearReuse && allowNearReuseConfirm === true && nearReuseInfo.candidate) {
         const c = nearReuseInfo.candidate
         return res.json({
           success: false,
@@ -1230,11 +1211,13 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
         cityMonth: targetMonth, wantCodes: ['1001'],
         storeName,
         acceptConfirm: false,
-        // v1.13.529：历史月三张表全开（legacy/purchases/cache），并排除已归属当前账号的库存行
-        excludeViewerOwned: historyMonth,
-        viewer: historyMonth ? historyViewer : undefined,
+        // v1.13.534：排除已归属当前账号的库存行对实时月也生效（本人 / zensho 系互认）
+        excludeViewerOwned: true,
+        viewer: historyViewer,
         // v1.13.533：历史月跳过 purchases 多半径行
-        singleRadiusOnly: historyMonth
+        singleRadiusOnly: historyMonth,
+        // v1.13.534：历史月只认几何容差（无店名 / AOI·POI / 1km 候补确认）
+        strictToleranceOnly: historyMonth
       })
       if (probeOnly) {
         if (nearInfo.candidate) {
