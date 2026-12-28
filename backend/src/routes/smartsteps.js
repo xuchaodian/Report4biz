@@ -9,7 +9,7 @@ import { parsePopulation1001 } from '../utils/unicomPopulation.js'
 import { checkIfDataIsEmpty } from '../utils/unicomEmpty.js'
 import { UNICOM_REPORT_RADII } from '../utils/siteSelectConfig.js'
 // 🔴 v1.13.457：账期只能问上游（免费探测），⛔ 别再在这里写「当前月 − N」的日历推算
-import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth, cityMonthLabel } from '../utils/unicomMonth.js'
+import { resolveLatestCityMonth, fetchCityMonths, checkCityMonth, cityMonthLabel, normalizeCityMonth } from '../utils/unicomMonth.js'
 // 🔴 v1.13.464：同账号付费取数串行队列（业主 12-07 拍板 A 口径）
 import { runExclusive, userQueueKey } from '../utils/userQueue.js'
 // v1.13.506：跨账号邻近复用（同月+同半径+按半径缩放容差+服务码覆盖；静默复用）
@@ -35,6 +35,28 @@ function historyViewerOf(req) {
     } catch { /* 忽略 */ }
   }
   return { id, username }
+}
+
+/**
+ * v1.13.533：账期闸门的“历史月候选”判定（/query 与 /population 共用）。
+ *   · 探测成功且 wanted 在联通实测月列表里 ⇒ 实时月（candidate=false）；
+ *   · wanted 不在实测月列表（含 ok:false 的明确拒绝）⇒ candidate=true；
+ *   · 探测失败 fail-open（ok:true 但 months 为空/不含 wanted）且 wanted 是库存月 ⇒ candidate=true：
+ *     ⛔ 不允许把历史月混进实时月路径（否则可能误调上游、且漏掉已购库存排除）。
+ *   · wanted 为空 ⇒ 不进入（沿用补最新月原逻辑）。
+ */
+function historyMonthCandidate(monthCheck, rawMonth) {
+  const wanted = normalizeCityMonth(rawMonth)
+  if (!wanted) return { wanted: '', candidate: false }
+  const months = Array.isArray(monthCheck?.months) ? monthCheck.months : []
+  const inLiveList = months.some((m) => String(m?.value ?? m) === wanted)
+  if (monthCheck?.ok !== false) {
+    if (inLiveList) return { wanted, candidate: false }
+    // 探测失败 fail-open：仅“确实配置了联通 Key”的环境才把库存月强制走历史月
+    // （未配 Key 的本地/单测环境保持原有 fail-open，不改变既有调用方行为）
+    return { wanted, candidate: !!SMARTSTEPS_API_KEY }
+  }
+  return { wanted, candidate: true }
 }
 
 const router = express.Router()
@@ -509,22 +531,27 @@ router.post('/query', authenticate, async (req, res) => {
     let historyMonth = false
     let historyServices = null
     const historyViewer = historyViewerOf(req)
-    if (!monthCheck.ok) {
-      const wanted = String(cityMonth ?? '').trim()
-      if (!wanted || !isHistoryInventoryMonth(db, wanted)) {
-        return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+    // v1.13.533：探测失败 fail-open 时，只要 wanted 是库存月也必须走历史月（绝不当实时月/绝不调上游）
+    const hmGate = historyMonthCandidate(monthCheck, cityMonth)
+    if (hmGate.candidate) {
+      if (!isHistoryInventoryMonth(db, hmGate.wanted)) {
+        // 明确拒绝（联通实测月列表里没有）⇒ 原 400 文案；探测失败 fail-open 且非库存月 ⇒ 保持实时月放行
+        if (!monthCheck.ok) {
+          return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+        }
+      } else {
+        // v1.13.529：三张表（legacy / purchases / cache）都算历史库存；已归属当前账号的不算、不放行
+        if (!hasHistoryInventoryNear(db, { lng: centerLng, lat: centerLat, radius, cityMonth: hmGate.wanted, viewer: historyViewer })) {
+          return res.status(400).json({
+            success: false,
+            code: 'history_no_inventory',
+            message: `该位置附近没有 ${cityMonthLabel(hmGate.wanted)}的历史库存，本次未消耗配额`,
+            months: monthCheck.months
+          })
+        }
+        effectiveMonth = hmGate.wanted
+        historyMonth = true
       }
-      // v1.13.529：三张表（legacy / purchases / cache）都算历史库存；已归属当前账号的不算、不放行
-      if (!hasHistoryInventoryNear(db, { lng: centerLng, lat: centerLat, radius, cityMonth: wanted, viewer: historyViewer })) {
-        return res.status(400).json({
-          success: false,
-          code: 'history_no_inventory',
-          message: `该位置附近没有 ${cityMonthLabel(wanted)}的历史库存，本次未消耗配额`,
-          months: monthCheck.months
-        })
-      }
-      effectiveMonth = wanted
-      historyMonth = true
     }
 
     const serviceList = Array.isArray(services)
@@ -603,7 +630,9 @@ router.post('/query', authenticate, async (req, res) => {
         // v1.13.529：历史月三张表全开（sources 不限定），并排除已归属当前账号的库存行
         //   （本人 / zensho 系互认）；实时月不传这两个选项，行为与 526 前一致。
         excludeViewerOwned: historyMonth,
-        viewer: historyMonth ? historyViewer : undefined
+        viewer: historyMonth ? historyViewer : undefined,
+        // v1.13.533：历史月跳过 purchases 多半径行（无法确定实际取数圆 ⇒ 宁可不用）
+        singleRadiusOnly: historyMonth
       })
       const nearReuse = nearReuseInfo.match
 
@@ -1203,7 +1232,9 @@ async function fetchPointPopulationLocked(db, user, opts = {}) {
         acceptConfirm: false,
         // v1.13.529：历史月三张表全开（legacy/purchases/cache），并排除已归属当前账号的库存行
         excludeViewerOwned: historyMonth,
-        viewer: historyMonth ? historyViewer : undefined
+        viewer: historyMonth ? historyViewer : undefined,
+        // v1.13.533：历史月跳过 purchases 多半径行
+        singleRadiusOnly: historyMonth
       })
       if (probeOnly) {
         if (nearInfo.candidate) {
@@ -1369,27 +1400,29 @@ router.post('/population', authenticate, async (req, res) => {
   const monthCheck = await checkCityMonth(body.cityMonth)
   let effectiveMonth = monthCheck.month
   let historyMonth = false
-  if (!monthCheck.ok) {
-    // 🔴 v1.13.526：历史库存月（只认 legacy_reports）—— 该点该半径 1km 内确有货才放行；
-    //    无货 / 非库存月 ⇒ 400，0 扣费、0 上游
+  // 🔴 v1.13.533：探测失败 fail-open 时库存月也不许当实时月（同 /query 口径）
+  const hmGate = historyMonthCandidate(monthCheck, body.cityMonth)
+  if (hmGate.candidate) {
     const db = getDb()
-    const wanted = String(body.cityMonth || '').trim()
-    if (!wanted || !isHistoryInventoryMonth(db, wanted)) {
-      return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+    if (!isHistoryInventoryMonth(db, hmGate.wanted)) {
+      if (!monthCheck.ok) {
+        return res.status(400).json({ message: monthCheck.message, months: monthCheck.months })
+      }
+    } else {
+      // 🔴 v1.13.529：三张表都算历史库存；已归属当前账号的库存行（本人 / zensho 系）不算、不放行
+      if (!hasHistoryInventoryNear(db, {
+        lng: body.lng, lat: body.lat, radius, cityMonth: hmGate.wanted, viewer: historyViewerOf(req)
+      })) {
+        return res.status(400).json({
+          success: false,
+          code: 'history_no_inventory',
+          message: `该位置附近没有 ${cityMonthLabel(hmGate.wanted)}的历史库存，本次未消耗配额`,
+          months: monthCheck.months
+        })
+      }
+      effectiveMonth = hmGate.wanted
+      historyMonth = true
     }
-    // v1.13.529：三张表都算历史库存；已归属当前账号的库存行（本人 / zensho 系）不算、不放行
-    if (!hasHistoryInventoryNear(db, {
-      lng: body.lng, lat: body.lat, radius, cityMonth: wanted, viewer: historyViewerOf(req)
-    })) {
-      return res.status(400).json({
-        success: false,
-        code: 'history_no_inventory',
-        message: `该位置附近没有 ${cityMonthLabel(wanted)}的历史库存，本次未消耗配额`,
-        months: monthCheck.months
-      })
-    }
-    effectiveMonth = wanted
-    historyMonth = true
   }
 
   const r = await fetchPointPopulation(getDb(), req.user, {

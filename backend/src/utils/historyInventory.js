@@ -12,6 +12,11 @@
  *   · 历史月绝不调上游；未命中（兜底）回 `history_no_inventory`，0 扣费。
  *
  * 本模块只做查询/判定（不扣费、不调上游、不读 req）。
+ *
+ * ── v1.13.533 保守口径收紧（业主 2026-12-28 确认；宁愿不复用也不要错误复用）──
+ *   · 库存行必须含「有效服务数据」（extractServiceData 可解析，且至少有一个 10xx 服务码）；
+ *     错误结果/空结果/非法 JSON 一律不算库存（不显示、不放行）；
+ *   · purchases 多半径存档一律跳过（无法确定该行实际取数圆 ⇒ 宁可少认不猜）。
  */
 import {
   CONFIRM_SCAN_M,
@@ -93,6 +98,20 @@ export const isLegacyInventoryMonth = isHistoryInventoryMonth
  *
  * @returns {Array<{table:'legacy'|'purchases'|'cache', id:number, month:string, distanceMeters:number, codes:Set<string>|null}>}
  */
+/**
+ * v1.13.533：库存行必须含「可交付的有效服务数据」才计入有货/可售。
+ *   · 非 JSON、error、空对象、refunded 结果（extractServiceData 返回 null）⇒ 跳过；
+ *   · 解析成功但一个 10xx 服务码都没有 ⇒ 也算不可交付，跳过；
+ *   · 宁可少认库存，也不把坏行/空行当库存展示或成交。
+ * @returns {Set<string>|null}
+ */
+function validServiceCodes(resultData) {
+  const data = extractServiceData(resultData)
+  if (!data) return null
+  const codes = serviceCodesOf(data)
+  return codes.size ? codes : null
+}
+
 function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth = '', viewer = null, needCodes = false } = {}) {
   const x = Number(lng)
   const y = Number(lat)
@@ -123,12 +142,9 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
       if (!(d <= HISTORY_SCAN_M)) continue
       if (viewer && viewerOwnsHistoryRow({ table: 'legacy', source_user: row.source_user }, viewer)) continue
-      let codes = null
-      if (needCodes) {
-        const data = extractServiceData(row.data)
-        codes = data ? serviceCodesOf(data) : new Set()
-      }
-      out.push({ table: 'legacy', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes, radii: [rowRadius] })
+      const codes = validServiceCodes(row.data)
+      if (!codes) continue
+      out.push({ table: 'legacy', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes: needCodes ? codes : null, radii: [rowRadius] })
     }
   } catch (e) {
     console.error('[historyInventory] 查询 legacy 库存失败:', e.message)
@@ -150,19 +166,17 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
       : [box.latMin, box.latMax, box.lngMin, box.lngMax])) || []
     for (const row of rows) {
       const rowRadii = parseRadii(row.radius)
-      if (!rowRadii.length) continue
+      // v1.13.533：历史库存只认单半径存档（旧数据若写了多档，无法确定实际取数圆 ⇒ 跳过）
+      if (rowRadii.length !== 1) continue
       if (!anyRadius && !rowRadii.includes(r)) continue
       const d = metersBetween(x, y, row.center_lng, row.center_lat)
       if (!(d <= HISTORY_SCAN_M)) continue
       if (viewer && viewerOwnsHistoryRow({
         table: 'purchases', owner_id: row.user_id, owner_username: row.owner_username
       }, viewer)) continue
-      let codes = null
-      if (needCodes) {
-        const data = extractServiceData(row.result_data)
-        codes = data ? serviceCodesOf(data) : new Set()
-      }
-      out.push({ table: 'purchases', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes, radii: rowRadii })
+      const codes = validServiceCodes(row.result_data)
+      if (!codes) continue
+      out.push({ table: 'purchases', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes: needCodes ? codes : null, radii: rowRadii })
     }
   } catch (e) {
     console.error('[historyInventory] 查询 purchases 库存失败:', e.message)
@@ -193,12 +207,9 @@ function collectHistoryRows(db, { lng, lat, radius, anyRadius = false, cityMonth
       if (viewer && viewerOwnsHistoryRow({
         table: 'cache', owner_id: row.user_id, owner_username: row.owner_username
       }, viewer)) continue
-      let codes = null
-      if (needCodes) {
-        const data = extractServiceData(row.result_data)
-        codes = data ? serviceCodesOf(data) : new Set()
-      }
-      out.push({ table: 'cache', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes, radii: [rowRadius] })
+      const codes = validServiceCodes(row.result_data)
+      if (!codes) continue
+      out.push({ table: 'cache', id: Number(row.id), month: String(row.city_month), distanceMeters: d, codes: needCodes ? codes : null, radii: [rowRadius] })
     }
   } catch (e) {
     console.error('[historyInventory] 查询 cache 库存失败:', e.message)

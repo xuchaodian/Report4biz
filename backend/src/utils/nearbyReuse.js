@@ -55,9 +55,13 @@
  *   ⚠️ 演示/接口兼容：未显式声明 `allowNearReuseConfirm` 的调用方（旧前端 / 批量 / 测试）
  *      完全按原行为 —— 不命中就走上游，绝不会收到 `near_reuse_confirm`。
  *
+ * ⚠️ v1.13.533（历史库存保守口径，业主 2026-12-28）：
+ *   · legacy 空 `source_user` 对 zensho 系账号视为已购（隐藏/不放行），其他账号照常；
+ *   · `singleRadiusOnly`：历史月跳过 purchases 多半径行（无法判定实际取数圆）。
+ *
  * ⚠️ 本文件不 import 路由；只做纯查询与数据裁剪，便于两个取数入口共用同一份判据。
  */
-import { radiusIncludes, nearReuseToleranceMeters } from './reuseKey.js'
+import { parseRadii, radiusIncludes, nearReuseToleranceMeters } from './reuseKey.js'
 import { unwrapApiResult } from './unicomPopulation.js'
 import { excludeDistrictSql } from './purchaseScope.js'
 import { getPlaceAnchor } from './placeAnchor.js'
@@ -209,7 +213,8 @@ export function viewerOwnsHistoryRow(row, viewer) {
   const viewerZensho = uname.startsWith('zensho')
   if (row.table === 'legacy') {
     const su = String(row.source_user || '').trim().toLowerCase()
-    if (!su) return false
+    // v1.13.533：空 source_user（旧系统导入未填归属）对 zensho 系账号按「可能属于 zensho 旧订单」保守隐藏
+    if (!su) return viewerZensho
     if (uname && su === uname) return true
     return viewerZensho && su.startsWith('zensho')
   }
@@ -243,6 +248,7 @@ function toMatch(x, matchType) {
  *
  * @param {object} opts 同 findNearbyReuse
  * @param {boolean} [opts.acceptConfirm]  用户已确认使用 1km 内候补 ⇒ 允许以 matchType:'confirm' 成交
+ * @param {boolean} [opts.singleRadiusOnly] 历史月保守口径：purchases 多半径行一律跳过（v1.13.533）
  * @param {Function} [opts.resolveAnchor] 测试可注入 `(lng,lat)=>Promise<{aoi,poi}|null>`；默认高德
  */
 export async function findNearbyReuseDetailed(db, opts = {}) {
@@ -274,6 +280,8 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
   const viewerName = String(opts.storeName ?? '').trim().slice(0, 100)
   const hasName = !!normalizeStoreName(viewerName)
   const acceptConfirm = opts.acceptConfirm === true
+  // v1.13.533：历史月只接受单半径存档（多半径行无法判定实际取数圆，宁可跳过不猜）
+  const singleRadiusOnly = opts.singleRadiusOnly === true
   const resolveAnchor = typeof opts.resolveAnchor === 'function' ? opts.resolveAnchor : getPlaceAnchor
 
   // v1.13.521：扫描窗一律 1km —— 严格命中只需 ≤tol / ≤500m，1km 内其余候选留给 P1 探针确认
@@ -338,6 +346,7 @@ export async function findNearbyReuseDetailed(db, opts = {}) {
          AND ${excludeDistrictSql('p')}
     `).all(cityMonth, viewerId, scanBox.latMin, scanBox.latMax, scanBox.lngMin, scanBox.lngMax) || []
     for (const row of rows) {
+      if (singleRadiusOnly && parseRadii(row.radius).length !== 1) continue
       if (!radiusIncludes(row.radius, radius)) continue
       const d = metersBetween(lng, lat, row.center_lng, row.center_lat)
       if (!(d <= scanDist)) continue
