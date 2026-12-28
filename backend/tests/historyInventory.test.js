@@ -548,11 +548,12 @@ describe('G. 前端守卫：历史月只在有货时出现、放开多码、admi
     expect(monthsUtil).toContain('return []')
   })
 
-  it('自由圈选 & 门店弹窗：过往年月独立下拉由 historyMonths.length 控制（无货不显示）；数据年月不再混入历史月', () => {
+  it('自由圈选 & 门店弹窗：过往年月独立下拉由库存记录控制（无货不显示）；数据年月不再混入历史月', () => {
     // v1.13.531：历史月从「数据年月」下拉的 option-group 移到独立的「过往年月」下拉
+    // v1.13.532：过往年月直接列「年月+半径」库存记录
     for (const src of [panel, store]) {
-      expect(src).toContain('v-if="historyMonths.length" label="过往年月"')
-      expect(src).toContain('v-model="queryForm.pastMonth"')
+      expect(src).toContain('v-if="historyRecords.length" label="过往年月"')
+      expect(src).toContain('v-model="queryForm.pastRecord"')
       expect(src).not.toContain('<el-option-group')
     }
   })
@@ -619,7 +620,7 @@ describe('H. v1.13.530：任意半径档历史库存提示（historyOffers / wit
     expect(rb.body.historyOffers).toEqual([{ value: '202606', label: '2026年6月', radii: [4000] }])
   })
 
-  it('源码守卫：historyOffersNear 已导出、路由 withOffers 透传、前端两个入口展示提示文案', () => {
+  it('源码守卫：historyOffersNear 已导出、路由 withOffers 透传、前端用 offers 摊平「年月+半径」选项', () => {
     const inv = readFile('backend/src/utils/historyInventory.js')
     const route = readFile('backend/src/routes/smartsteps.js')
     const util = readFile('frontend/src/utils/smartstepsMonths.js')
@@ -632,12 +633,16 @@ describe('H. v1.13.530：任意半径档历史库存提示（historyOffers / wit
     expect(route).toContain("...(withOffers ? { historyOffers } : {})")
     expect(util).toContain('export async function fetchHistoryOffers')
     expect(util).toContain('params: { lng: x, lat: y, withOffers: 1 }')
+    // v1.13.532：不再展示「其它半径档」提示，改为在「过往年月」下拉直接列库存记录
     for (const src of [panel, store]) {
-      expect(src).toContain('const otherRadiusOffers = computed')
-      expect(src).toContain('const formatOfferRadii = (radii)')
-      expect(src).toContain('附近其它半径档另有历史库存')
-      expect(src).toContain('将对应半径框填为该数值即可选择购买')
+      expect(src).toContain("import { fetchAvailableMonths, fetchHistoryMonths, fetchHistoryOffers, buildHistoryRecords } from '@/utils/smartstepsMonths'")
+      expect(src).toContain('const historyRecords = computed')
+      expect(src).toContain('buildHistoryRecords(historyOffers.value)')
       expect(src).toContain('historyOffers.value = offers')
+      expect(src).not.toContain('const otherRadiusOffers = computed')
+      expect(src).not.toContain('const formatOfferRadii = (radii)')
+      expect(src).not.toContain('附近其它半径档另有历史库存')
+      expect(src).not.toContain('将对应半径框填为该数值即可选择购买')
     }
   })
 })

@@ -9,8 +9,8 @@
  *
  * 本文件只做源码守卫（vitest 无浏览器、SFC 不能直接挂载）：
  *   · 数据年月 select 只列 availableMonths，不再有 el-option-group；
- *   · 过往年月为独立下拉，v-if="historyMonths.length"（无货不显示），绑定 queryForm.pastMonth；
- *   · getQuotaToUse = 数据年月圆数 + 过往年月圆数（admin 仅过往年月部分免扣）；
+ *   · 过往年月为独立下拉（v1.13.532 起绑定 queryForm.pastRecord，选项为「年月+半径」库存记录）；
+ *   · getQuotaToUse = 数据年月圆数 + 过往年月库存记录 1 圆（admin 仅过往年月部分免扣）；
  *   · 下单按 purchaseTargets 逐月 × 逐圆发请求，payload cityMonth 用 target.month（⛔ 不能写死 queryForm.cityMonth）；
  *   · 结果区新增月份切换（activeMonth / resultMonthOptions），半径列表按当前月份过滤。
  */
@@ -36,17 +36,17 @@ function fnBody(src, name) {
 }
 
 describe('v1.13.531：月份下拉拆分与双月购买', () => {
-  it('数据年月只列现行月；过往年月为独立下拉（historyMonths.length 控制显示，可清空）', () => {
+  it('数据年月只列现行月；过往年月为独立下拉（historyRecords.length 控制显示，可清空）', () => {
     for (const [label, src] of [['门店弹窗', store], ['自由圈选面板', panel]]) {
       expect(src, `${label} 的「数据年月」不应再带 el-option-group`).not.toContain('<el-option-group')
       // 数据年月 select：只要 availableMonths，且可清空（清空=本次不买现行月）
       const liveSelect = src.match(/<el-select\s+v-model="queryForm\.cityMonth"[^>]*>/)
       expect(liveSelect, `${label} 缺数据年月下拉`).toBeTruthy()
       expect(liveSelect[0], `${label} 数据年月需可清空`).toContain('clearable')
-      // 过往年月 form-item 只在有库存时显示
+      // 过往年月 form-item 只在有库存记录时显示（v1.13.532：选项=年月+半径库存记录）
       expect(src, `${label} 缺独立的过往年月下拉（无货不显示）`)
-        .toContain('v-if="historyMonths.length" label="过往年月"')
-      const pastSelect = src.match(/<el-select\s+v-model="queryForm\.pastMonth"[^>]*>/)
+        .toContain('v-if="historyRecords.length" label="过往年月"')
+      const pastSelect = src.match(/<el-select\s+v-model="queryForm\.pastRecord"[^>]*>/)
       expect(pastSelect, `${label} 缺过往年月下拉`).toBeTruthy()
       expect(pastSelect[0], `${label} 过往年月需可清空`).toContain('clearable')
       // 数据年月下拉内不再列 historyMonths
@@ -55,8 +55,8 @@ describe('v1.13.531：月份下拉拆分与双月购买', () => {
       const liveBlock = src.slice(liveBlockStart, liveBlockEnd)
       expect(liveBlock, `${label} 数据年月下拉混入了历史月`).not.toContain('historyMonths')
       expect(liveBlock, `${label} 数据年月下拉缺 availableMonths`).toContain('availableMonths')
-      // 历史选中判定改看 pastMonth；现行月判定单列 isLiveMonthSelected
-      expect(src).toContain('const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.pastMonth))')
+      // 历史选中判定改看所选库存记录；现行月判定单列 isLiveMonthSelected
+      expect(src).toContain('const isHistoryMonth = computed(() => !!selectedHistoryRecord.value)')
       expect(src).toContain('const isLiveMonthSelected = computed(() => availableMonths.value.some(m => m.value === queryForm.value.cityMonth))')
       // 旧口径（历史月判定看 cityMonth）不许残留
       expect(src).not.toContain('historyMonths.value.some(m => m.value === queryForm.value.cityMonth)')
@@ -73,25 +73,27 @@ describe('v1.13.531：月份下拉拆分与双月购买', () => {
       expect(block).toContain('isHistory: false')
       expect(block).toContain('isHistory: true')
       expect(block).toContain('queryForm.value.cityMonth')
-      expect(block).toContain('queryForm.value.pastMonth')
+      expect(block).toContain('selectedHistoryRecord.value')
+      expect(block).toContain('radii: [record.radius]')
+      expect(block).not.toContain('queryForm.value.pastMonth')
     }
   })
 
-  it('扣费口径：数据年月圆数 + 过往年月圆数（admin 的过往年月部分 0 次）', () => {
+  it('扣费口径：数据年月圆数 + 过往年月库存记录 1 圆（admin 的过往年月部分 0 次）', () => {
     for (const [label, src, radiusExpr] of [
-      ['门店弹窗', store, 'purchaseRadii'],
-      ['自由圈选面板', panel, 'getRadiiInMeters']
+      ['门店弹窗', store, 'purchaseRadii.value.length'],
+      ['自由圈选面板', panel, 'getRadiiInMeters().length']
     ]) {
       const body = fnBody(src, 'getQuotaToUse')
       expect(body, `${label} getQuotaToUse 需按圆数`).toContain(radiusExpr)
-      expect(body).toContain('isLiveMonthSelected.value ? perMonth : 0')
-      expect(body).toContain('isHistoryMonth.value ? (isHistoryAdminFree.value ? 0 : perMonth) : 0')
+      expect(body).toContain(`isLiveMonthSelected.value ? ${radiusExpr} : 0`)
+      expect(body).toContain('isHistoryMonth.value ? (isHistoryAdminFree.value ? 0 : 1) : 0')
       // 旧写法「admin 直接 return 0（连数据年月也免）」不许回潮
       expect(body, `${label} 旧逻辑：admin 整单 return 0`).not.toContain('if (isHistoryAdminFree.value) return 0')
-      // 明细：明确写出每个月各扣几次
+      // 明细：明确写出每个月各扣几次（过往年月=所选库存记录 1 个圆）
       expect(src).toContain('const quotaBreakdown = computed')
-      expect(src).toContain('数据年月 ${n} 个圆 × 1 次')
-      expect(src).toContain('过往年月 ${n} 个圆 × ${isHistoryAdminFree.value ? 0 : 1} 次')
+      expect(src).toContain('数据年月 ${')
+      expect(src).toContain('过往年月 1 个圆 × ${isHistoryAdminFree.value ? 0 : 1} 次')
       expect(src).toContain('const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)')
     }
   })
@@ -152,10 +154,11 @@ describe('v1.13.531：月份下拉拆分与双月购买', () => {
   it('至少选一个月份才可购买；配额不足判断按合计次数（不再用 !isHistoryAdminFree 当免扣）', () => {
     // 门店弹窗 hasQueryParams
     const hqp = store.slice(store.indexOf('const hasQueryParams = computed'), store.indexOf('const canQuery = computed'))
-    expect(hqp).toContain('isLiveMonthSelected.value || isHistoryMonth.value')
+    expect(hqp).toContain('const hasLiveTarget = isLiveMonthSelected.value && purchaseRadii.value.length > 0')
+    expect(hqp).toContain('return hasLiveTarget || isHistoryMonth.value')
     // 自由圈选面板 canPurchase
-    const cp = panel.slice(panel.indexOf('const canPurchase = computed'), panel.indexOf('const canPurchase = computed') + 400)
-    expect(cp).toContain('isLiveMonthSelected.value || isHistoryMonth.value')
+    const cp = panel.slice(panel.indexOf('const canPurchase = computed'), panel.indexOf('const canPurchase = computed') + 500)
+    expect(cp).toContain('const hasTarget = (isLiveMonthSelected.value && hasRadius.value) || isHistoryMonth.value')
     expect(cp).toContain('getQuotaToUse()')
     // 配额红字：只要本次需扣 > 0 且可用为 0 就提示（admin 同时买数据年月时也要提示）
     for (const [label, src] of [['门店弹窗', store], ['自由圈选面板', panel]]) {
@@ -167,12 +170,12 @@ describe('v1.13.531：月份下拉拆分与双月购买', () => {
 
   it('切店/失效边界：换门店清空过往年月；半径变化后不再有货的过往年月自动清空，不动数据年月', () => {
     for (const [label, src] of [['门店弹窗', store], ['自由圈选面板', panel]]) {
-      expect(src, `${label} 缺少失效清理`).toContain("if (queryForm.value.pastMonth && !list.some(m => m.value === queryForm.value.pastMonth))")
-      expect(src).toContain("queryForm.value.pastMonth = ''")
+      expect(src, `${label} 缺少失效清理`).toContain("if (queryForm.value.pastRecord && !historyRecords.value.some(r => r.value === queryForm.value.pastRecord))")
+      expect(src).toContain("queryForm.value.pastRecord = ''")
       // 用户手动清空数据年月时不被自动回填
       expect(src).toContain('queryForm.value.cityMonth && availableMonths.value.length')
     }
     // 门店弹窗切店清空过去选择
-    expect(store).toContain('queryForm.value.pastMonth = \'\'\n    applyPresetRadius()')
+    expect(store).toContain('queryForm.value.pastRecord = \'\'\n    applyPresetRadius()')
   })
 })

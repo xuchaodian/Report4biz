@@ -87,26 +87,20 @@
               />
             </el-select>
           </el-form-item>
-          <!-- v1.13.531：过往年月单独下拉（仅该点该半径确有库存时显示）；可与数据年月同时选，一次下单买两个月 -->
-          <el-form-item v-if="historyMonths.length" label="过往年月">
-            <el-select v-model="queryForm.pastMonth" placeholder="选择过往年月（不买可留空）" style="width: 100%;" clearable>
+          <!-- v1.13.532：过往年月直接列「年月+半径」库存记录，选中即带出该记录半径，无需再另外选半径 -->
+          <el-form-item v-if="historyRecords.length" label="过往年月">
+            <el-select v-model="queryForm.pastRecord" placeholder="选择过往年月及半径（不买可留空）" style="width: 100%;" clearable>
               <el-option
-                v-for="month in historyMonths"
-                :key="month.value"
-                :label="month.label"
-                :value="month.value"
+                v-for="record in historyRecords"
+                :key="record.value"
+                :label="record.label"
+                :value="record.value"
               />
             </el-select>
             <div v-if="isHistoryMonth" style="color: #e6a23c; font-size: 12px; margin-top: 4px; line-height: 1.5;">
               已选过往年月：该月为历史存档数据（内容与可提供项目以该月存档为准），仍按 1 次配额/圆计费
             </div>
           </el-form-item>
-          <!-- v1.13.530：附近其它半径档另有历史库存的提示（历史月按同半径严格匹配） -->
-          <div v-if="otherRadiusOffers.length" class="history-offer-hint" style="color: var(--text-secondary); font-size: 12px; margin: 0 0 12px 0; line-height: 1.6;">
-            附近其它半径档另有历史库存：
-            <span v-for="(m, idx) in otherRadiusOffers" :key="m.value">{{ idx ? '；' : '' }}{{ m.label }}（{{ formatOfferRadii(m.radii) }}档）</span>
-            —— 将对应半径框填为该数值即可选择购买（其它不需要的半径请填 0）。
-          </div>
         </el-form>
         <div class="query-info">
           <span>单位: 公里 ｜ 半径范围: 0.32~5 公里 ｜ 数据月份以联通已产出月份为准（通常滞后1~2个月）</span>
@@ -144,7 +138,7 @@
         <div class="purchase-hint" v-if="!canPurchase && !isLoading">
           <span v-if="quotaInfo && getQuotaToUse() > 0 && quotaInfo.available <= 0" style="color: #f56c6c;">{{ QUOTA_INLINE.prefix }}<el-button type="primary" link size="small" @click="onQuotaShortage">{{ QUOTA_INLINE.action }}</el-button>{{ QUOTA_INLINE.suffix }}</span>
           <span v-else-if="!circleCenter">请先选择位置</span>
-          <span v-else-if="!hasRadius">请设置至少一个半径</span>
+          <span v-else-if="isLiveMonthSelected && !hasRadius">请设置至少一个半径</span>
           <!-- v1.13.410：次数够 1 次但不够买满当前圆数时，按钮会被 canPurchase **静默置灰**
                ⇒ 必须说清「差几次、怎么减」，否则用户只看到一个灰按钮无从下手。 -->
           <span v-else-if="quotaInfo && quotaInfo.available < getQuotaToUse()">本次需扣 {{ getQuotaToUse() }} 次（{{ quotaNeedDetail }}），当前只剩 {{ quotaInfo.available }} 次 —— 请减少半径框，或<el-button type="primary" link size="small" @click="onQuotaShortage">补充次数</el-button></span>
@@ -236,7 +230,7 @@ import axios from 'axios'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { useUserStore } from '@/stores/user'
-import { fetchAvailableMonths, fetchHistoryMonths, fetchHistoryOffers } from '@/utils/smartstepsMonths'
+import { fetchAvailableMonths, fetchHistoryMonths, fetchHistoryOffers, buildHistoryRecords } from '@/utils/smartstepsMonths'
 import { sanitizeHtml } from '@/utils/sanitizeHtml'
 import { parseP0S1001, AGE_GROUPS, ARPU_GROUPS } from '@/utils/smartsteps1001'
 // 🔴 v1.13.437：成功 / 无数据 / 接口失败 三态的**唯一**判定（三个购买弹窗共用）
@@ -298,9 +292,9 @@ const queryForm = ref({
   radius2: panelRadii.radius2,
   radius3: panelRadii.radius3,
   radius4: panelRadii.radius4,
-  // v1.13.531：数据年月 = 联通现行月（可清空）；过往年月 = 历史库存月（独立下拉，可清空）
+  // v1.13.531：数据年月 = 联通现行月（可清空）；v1.13.532：过往年月 = 库存记录（年月+半径）key
   cityMonth: '',
-  pastMonth: ''
+  pastRecord: ''
 })
 
 // 半径值变化时自动保存到 localStorage
@@ -323,28 +317,19 @@ const availableMonths = ref([])
 // v1.13.526：历史库存月（v1.13.529 起三表全开）—— 只列当前点 + 所填半径 1km 内确有货的月；
 //   无货 ⇒ 空数组 ⇒ 不显示「过往年月」下拉，用户选不到无货月。
 const historyMonths = ref([])
-// v1.13.530：该点附近任意半径档可售的历史月（仅用于提示当前半径选不到的月份）
+// v1.13.530：该点附近任意半径档可售的历史月（v1.13.532 起用于摊平「年月+半径」库存记录选项）
 const historyOffers = ref([])
+// v1.13.532：该点附近的「年月+半径」库存记录（由任意半径档 offers 摊平，必要时回退当前半径 historyMonths）
+const historyRecords = computed(() => {
+  const fromOffers = buildHistoryRecords(historyOffers.value)
+  return fromOffers.length ? fromOffers : buildHistoryRecords(historyMonths.value)
+})
 // v1.13.531：数据年月与过往年月分离（各自一个下拉）：
 //   · 数据年月只列现行月、默认最新月；过往年月只在有库存时出现、默认空；
-//   · 两者可同时选择 ⇒ 一次下单把两个月的圆都买下来（见下方 purchaseTargets / getQuotaToUse）
+//   · 过往年月选项自带半径 ⇒ 一次选中的就是一条库存记录
 const isLiveMonthSelected = computed(() => availableMonths.value.some(m => m.value === queryForm.value.cityMonth))
-const isHistoryMonth = computed(() => historyMonths.value.some(m => m.value === queryForm.value.pastMonth))
-const otherRadiusOffers = computed(() => {
-  const known = new Set([
-    ...(availableMonths.value || []).map(m => m.value),
-    ...historyMonths.value.map(m => m.value)
-  ])
-  // 只提示「半径框能填出来」的档位（输入框 min 0.32 / max 5 公里；300 米等档既填不了也过不了面积校验）
-  const usableRadii = (radii) => (radii || [])
-    .map(Number)
-    .filter(n => Number.isFinite(n) && n >= 320 && n <= 5000)
-  return (historyOffers.value || [])
-    .filter(m => m && m.value && !known.has(m.value))
-    .map(m => ({ ...m, radii: usableRadii(m.radii) }))
-    .filter(m => m.radii.length)
-})
-const formatOfferRadii = (radii) => (radii || []).map(r => String(+(Number(r) / 1000).toFixed(2))).join(' / ')
+const selectedHistoryRecord = computed(() => historyRecords.value.find(r => r.value === queryForm.value.pastRecord) || null)
+const isHistoryMonth = computed(() => !!selectedHistoryRecord.value)
 // v1.13.529：仅 admin 账号测试历史库存时免扣配额（后端同口径校验）
 const isHistoryAdminFree = computed(() => isHistoryMonth.value && !!userStore.isAdmin)
 
@@ -354,21 +339,22 @@ async function refreshHistoryMonths() {
   const seq = ++historyMonthReqSeq
   const c = circleCenter.value
   const radii = getRadiiInMeters()
-  if (!c || !radii.length) {
+  if (!c) {
     historyMonths.value = []
     historyOffers.value = []
     return
   }
   const [list, offers] = await Promise.all([
-    fetchHistoryMonths({ lng: c.lng, lat: c.lat, radii }),
+    // 过往年月记录不再依赖半径框：半径框全为 0 时仍可拉任意档位库存
+    radii.length ? fetchHistoryMonths({ lng: c.lng, lat: c.lat, radii }) : Promise.resolve([]),
     fetchHistoryOffers({ lng: c.lng, lat: c.lat })
   ])
   if (seq !== historyMonthReqSeq) return
   historyMonths.value = list
   historyOffers.value = offers
-  // v1.13.531：过往年月失效（半径/点位变化后不再有货）⇒ 只清空过往年月，不动数据年月
-  if (queryForm.value.pastMonth && !list.some(m => m.value === queryForm.value.pastMonth)) {
-    queryForm.value.pastMonth = ''
+  // v1.13.532：过往年月（年月+半径记录）在点位/库存/归属变化后不存在 ⇒ 只清空过往年月，不动数据年月
+  if (queryForm.value.pastRecord && !historyRecords.value.some(r => r.value === queryForm.value.pastRecord)) {
+    queryForm.value.pastRecord = ''
   }
   // 数据年月失效才回落最新月；用户手动清空（空串）时不自动回填
   if (queryForm.value.cityMonth && availableMonths.value.length
@@ -417,28 +403,27 @@ function getRadiiInMeters() {
  *   ⇒ 实际扣费 ≤ 框数；与 `/population` 的「缓存照扣 1 次」口径**有意不同**，⛔ 不要统一。
  */
 function getQuotaToUse() {
-  // v1.13.531：数据年月每个圆 1 次 + 过往年月每个圆 1 次（可同时买两个月）；
+  // v1.13.531：数据年月每个圆 1 次 + 过往年月库存记录（固定 1 个圆）1 次（可同时买两个月）；
   //   v1.13.529：admin 测试历史库存时**过往年月部分**免配额（数据年月部分照扣）
-  const perMonth = getRadiiInMeters().length
-  const live = isLiveMonthSelected.value ? perMonth : 0
-  const past = isHistoryMonth.value ? (isHistoryAdminFree.value ? 0 : perMonth) : 0
+  const live = isLiveMonthSelected.value ? getRadiiInMeters().length : 0
+  const past = isHistoryMonth.value ? (isHistoryAdminFree.value ? 0 : 1) : 0
   return live + past
 }
 
 // 确认框计费明细：把「哪个月扣几次」写清楚，避免两个月一起买时次数对不上
 const quotaBreakdown = computed(() => {
-  const n = getRadiiInMeters().length
   const parts = []
-  if (isLiveMonthSelected.value) parts.push(`数据年月 ${n} 个圆 × 1 次`)
-  if (isHistoryMonth.value) parts.push(`过往年月 ${n} 个圆 × ${isHistoryAdminFree.value ? 0 : 1} 次`)
+  if (isLiveMonthSelected.value) parts.push(`数据年月 ${getRadiiInMeters().length} 个圆 × 1 次`)
+  if (isHistoryMonth.value) parts.push(`过往年月 1 个圆 × ${isHistoryAdminFree.value ? 0 : 1} 次`)
   return parts.join(' + ')
 })
 const quotaNeedDetail = computed(() => {
   if (isLiveMonthSelected.value && isHistoryMonth.value) {
     return isHistoryAdminFree.value
-      ? '数据年月每个半径 1 次，过往年月每个半径 0 次（管理员测试）'
-      : '每个半径在两个月各 1 次'
+      ? '数据年月每个半径 1 次，过往年月所选记录 0 次（管理员测试）'
+      : '数据年月每个半径 1 次，过往年月所选记录 1 次'
   }
+  if (isHistoryMonth.value) return isHistoryAdminFree.value ? '过往年月所选记录 0 次（管理员测试）' : '过往年月所选记录 1 次'
   return '每个半径 1 次'
 })
 
@@ -448,11 +433,16 @@ function getRemainingAfterUse() {
   return quotaInfo.value.available - getQuotaToUse()
 }
 
-/** 确认框里的半径清单：`0.50、1.00、1.50、2.00 公里（共 4 个圆）` */
+/** 确认框里的半径清单：数据年月按半径框、过往年月按所选库存记录自带半径 */
 const radiiConfirmText = computed(() => {
-  const list = getRadiiInMeters()
-  if (list.length === 0) return '未填'
-  return `${list.map(m => (m / 1000).toFixed(2)).join('、')} 公里（共 ${list.length} 个圆）`
+  const liveList = isLiveMonthSelected.value ? getRadiiInMeters() : []
+  const liveText = liveList.length
+    ? `${liveList.map(m => (m / 1000).toFixed(2)).join('、')} 公里（共 ${liveList.length} 个圆）`
+    : ''
+  const record = selectedHistoryRecord.value
+  const pastText = record ? `${(record.radius / 1000).toFixed(2)} 公里（共 1 个圆）` : ''
+  if (liveText && pastText) return `数据年月 ${liveText}；过往年月 ${pastText}`
+  return liveText || pastText || '未填'
 })
 
 // 当前查看的圆（多个圆时用 radio 切换；v1.13.531：先按月份过滤）
@@ -493,19 +483,21 @@ function clearResults() {
 }
 
 // v1.13.531：确认框月份展示与购买目标（数据年月在前、过往年月在后）
+// v1.13.532：过往年月目标自带库存记录半径（radii = [record.radius]），不再套用半径框
 const liveMonthLabel = computed(() => availableMonths.value.find(m => m.value === queryForm.value.cityMonth)?.label || '')
-const historyMonthLabel = computed(() => historyMonths.value.find(m => m.value === queryForm.value.pastMonth)?.label || '')
+const historyMonthLabel = computed(() => selectedHistoryRecord.value?.label || '')
 const liveMonthConfirmLabel = computed(() => liveMonthLabel.value || '不购买')
 const historyMonthConfirmLabel = computed(() => (historyMonthLabel.value ? `${historyMonthLabel.value}（历史库存）` : '不购买'))
 const purchaseTargets = computed(() => {
   const out = []
   if (isLiveMonthSelected.value) {
     const m = availableMonths.value.find(x => x.value === queryForm.value.cityMonth)
-    if (m) out.push({ month: m.value, label: m.label, isHistory: false })
+    const liveRadii = getRadiiInMeters()
+    if (m && liveRadii.length) out.push({ month: m.value, label: m.label, isHistory: false, radii: liveRadii })
   }
   if (isHistoryMonth.value) {
-    const m = historyMonths.value.find(x => x.value === queryForm.value.pastMonth)
-    if (m) out.push({ month: m.value, label: m.label, isHistory: true })
+    const record = selectedHistoryRecord.value
+    if (record) out.push({ month: record.month, label: record.monthLabel, isHistory: true, radii: [record.radius] })
   }
   return out
 })
@@ -517,7 +509,9 @@ const hasRadius = computed(() => getRadiiInMeters().length > 0)
 //   ⚠️ 配额要够「填了几个圆」而不是够 1 次：否则前几个买完、后面几个在循环里被闸门拒掉，
 //   用户拿到一半数据、心里没底 —— 宁可下单前拦住，让他先清框或去补额度。
 const canPurchase = computed(() => {
-  return !!(circleCenter.value && hasRadius.value && (isLiveMonthSelected.value || isHistoryMonth.value))
+  // v1.13.532：过往年月库存记录自带半径；只有选数据年月时才要求半径框有值
+  const hasTarget = (isLiveMonthSelected.value && hasRadius.value) || isHistoryMonth.value
+  return !!(circleCenter.value && hasTarget)
     && (quotaInfo.value?.available ?? 0) >= getQuotaToUse()
 })
 
@@ -636,8 +630,8 @@ async function executePurchase() {
   activeMonth.value = ''
   purchaseProgress.value = ''
 
-  const radii = getRadiiInMeters()
-  // v1.13.531：购买目标 = 每个所选月份 × 每个半径 = 一次请求 = 一行履历 = 1 次配额
+  // v1.13.531：购买目标 = 每个所选月份 × 各自的半径 = 一次请求 = 一行履历 = 1 次配额
+  // v1.13.532：数据年月用半径框列表，过往年月只用所选库存记录自带的半径
   const targets = purchaseTargets.value
 
   try {
@@ -661,12 +655,14 @@ async function executePurchase() {
      */
     const plan = []
     for (const target of targets) {
-      for (const r of radii) plan.push({ target, radius: r })
+      for (const r of (target.radii || [])) plan.push({ target, radius: r })
     }
     const items = []
     let quotaBlocked = ''
     for (const target of targets) {
       const targetLabel = target.isHistory ? `${target.label}（历史库存）` : target.label
+      // v1.13.532：过往年月目标只带库存记录自己的半径（1 个圆）
+      const radii = target.radii || []
       for (let i = 0; i < radii.length; i++) {
         const r = radii[i]
         purchaseProgress.value = `购买中 ${items.length + 1}/${plan.length}（${targetLabel} · ${(r / 1000).toFixed(2)} 公里）`

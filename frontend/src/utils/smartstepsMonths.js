@@ -81,7 +81,10 @@ export async function fetchHistoryMonths({ lng, lat, radii } = {}) {
       const it = toMonthItem(raw?.value ?? raw)
       if (!it || seen.has(it.value)) continue
       seen.add(it.value)
-      out.push(it)
+      const radii = (Array.isArray(raw?.radii) ? raw.radii : [])
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n > 0)
+      out.push({ ...it, radii })
     }
     out.sort((a, b) => String(b.value).localeCompare(String(a.value)))
     return out
@@ -89,6 +92,45 @@ export async function fetchHistoryMonths({ lng, lat, radii } = {}) {
     console.warn('获取历史库存月份失败:', e?.message || e)
     return []
   }
+}
+
+// 半径输入框可填范围（与前端 el-input-number min/max 一致）：0.32~5 公里
+const HISTORY_MIN_RADIUS_M = 320
+const HISTORY_MAX_RADIUS_M = 5000
+
+/**
+ * v1.13.532：把「月份 + 半径档」摊平成「过往年月」下拉的库存记录选项。
+ *   · 每条选项 = 一条可直接购买的库存记录（month + radius），label 直接显示「年月（半径）」；
+ *   · 只保留半径框可填的档位（320~5000 米）；同月多档各占一项；
+ *   · 按月倒序、同月半径升序，便于先看到最近月份。
+ * @param {Array<{value?:string,label?:string,radii?:number[]}>} offers
+ * @returns {Array<{value:string, month:string, monthLabel:string, radius:number, label:string}>}
+ */
+export function buildHistoryRecords(offers = []) {
+  const seen = new Set()
+  const out = []
+  for (const raw of Array.isArray(offers) ? offers : []) {
+    const it = toMonthItem(raw?.value ?? raw)
+    if (!it) continue
+    const monthLabel = raw?.label || it.label
+    const radii = (Array.isArray(raw?.radii) ? raw.radii : [])
+      .map(Number)
+      .filter((r) => Number.isFinite(r) && r >= HISTORY_MIN_RADIUS_M && r <= HISTORY_MAX_RADIUS_M)
+    for (const radius of radii) {
+      const value = `${it.value}|${radius}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      out.push({
+        value,
+        month: it.value,
+        monthLabel,
+        radius,
+        label: `${monthLabel}（${(radius / 1000).toFixed(2)} 公里）`
+      })
+    }
+  }
+  out.sort((a, b) => String(b.month).localeCompare(String(a.month)) || a.radius - b.radius)
+  return out
 }
 
 /**
