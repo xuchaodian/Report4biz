@@ -130,6 +130,7 @@
         row-key="id"
         style="width: 100%"
         @selection-change="handleSelectionChange"
+        @sort-change="handleSortChange"
       >
         <!-- ⛔ 不要给 selection 列补 label —— EP 对 type="selection" 走 cellForced.selection.renderHeader，
              完全不读 column.label；表头渲染的是全选 checkbox，且它自带 aria-label
@@ -150,6 +151,7 @@
           :min-width="f.minWidth"
           :align="f.align || 'left'"
           :show-overflow-tooltip="!!f.overflow"
+          :sortable="f.sortable ? 'custom' : false"
         >
           <template #default="{ row }">
             <!-- 门店名称：不用 show-overflow-tooltip（会给 .cell 加 overflow:hidden，
@@ -1008,7 +1010,7 @@ import { get1001Dict, pick1001 } from '@/utils/smartsteps1001'
 import { SALES_BAND_OPTIONS, bandLabel } from '@/utils/salesBand'
 import { downloadStoreTemplate, downloadSalesTemplate } from '@/utils/importTemplates.js'
 // v1.13.455：列表字段设置（改名/隐藏/排序）—— 仅显示层，不进算法
-import { STORE_LIST_FIELDS, mergeFieldPrefs, buildPrefsPayload, moveField } from '@/utils/storeFields.js'
+import { STORE_LIST_FIELDS, mergeFieldPrefs, buildPrefsPayload, moveField, sortStoresByCode } from '@/utils/storeFields.js'
 import { DELIVERY_RATIO_MAP } from '@/utils/storeBrand'
 
 import { useMarkerStore } from '@/stores/marker'
@@ -1366,11 +1368,30 @@ const filteredMarkers = computed(() => {
   })
 })
 
+// 排序（v1.13.535：编号列；el-table 用 sortable="custom"，只发事件不自己排）
+// 🔴 不能用 EP 内置前端排序：:data 是分页后的 20 行，排完只排当前页；
+//    必须作用于筛选后的整张表、再交给分页。
+const sortKey = ref('')
+const sortOrder = ref('')   // 'ascending' | 'descending' | ''
+
+const sortedMarkers = computed(() => {
+  if (sortKey.value !== 'store_code') return filteredMarkers.value
+  return sortStoresByCode(filteredMarkers.value, sortOrder.value)
+})
+
+const handleSortChange = ({ prop, order }) => {
+  // 只有编号列配置了 sortable，其它列不会触发；仍做防御，避免将来扩列时串列
+  if (prop && prop !== 'store_code') return
+  sortKey.value = order ? 'store_code' : ''
+  sortOrder.value = order || ''
+  currentPage.value = 1   // 排序换序后回第一页，否则停在第 N 页看到的已不是排头
+}
+
 // 分页数据
 const paginatedMarkers = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   const end = start + pageSize.value
-  return filteredMarkers.value.slice(start, end)
+  return sortedMarkers.value.slice(start, end)
 })
 
 // 门店类型标签

@@ -32,7 +32,8 @@ export const RENDER = {
  * 本期只做"可改名 / 可隐藏 / 可排序"，**不动任何列的视觉规格**（列宽一变，横向滚动位置就会跳）。
  */
 export const STORE_LIST_FIELDS = [
-  { key: 'store_code', label: '编号', width: 90 },
+  // v1.13.535：编号列支持点表头排序（sortable: true ⇒ 模板传 :sortable="'custom'"，排序在脚本内做并重算分页）
+  { key: 'store_code', label: '编号', width: 90, sortable: true },
   { key: 'brand', label: '品牌', width: 100 },
   { key: 'name', label: '门店名称', minWidth: 240, render: RENDER.NAME, locked: true },
   { key: 'population', label: '联通人口', width: 110, align: 'center', render: RENDER.POPULATION },
@@ -49,6 +50,54 @@ export const STORE_LIST_FIELDS = [
 
 /** 字段 key 集合（默认顺序；`buildPrefsPayload` 用它判断"顺序是否还是默认"） */
 export const STORE_LIST_FIELD_KEYS = STORE_LIST_FIELDS.map((f) => f.key)
+
+/**
+ * 门店编号比较器（升序；数字段按数值比较 ⇒ SH2 排在 SH10 前）。
+ *
+ * 🔴 空编号恒排最后（与 `UsersView.vue::sortByCompany` 同一约定）：
+ *    默认字符串排序会把空串顶到最前，一排没填编号的门店占满第一屏。
+ *
+ * @param {any} a 门店对象（取 store_code）或编号字符串
+ * @param {any} b 同上
+ * @returns {number} 负数/0/正数
+ */
+export function compareStoreCode(a, b) {
+  const pick = (v) => String((v && typeof v === 'object' ? v.store_code : v) ?? '').trim()
+  const x = pick(a)
+  const y = pick(b)
+  if (!x && !y) return 0
+  if (!x) return 1
+  if (!y) return -1
+  return x.localeCompare(y, 'zh-Hans-CN', { numeric: true })
+}
+
+/**
+ * 按编号排序门店列表（v1.13.535）。
+ *
+ * 🔴 排序必须落在**筛选后的整张表**上、且在分页之前：`el-table` 的
+ *    `sortable="custom"` 只发事件不排序（分页后单元格里只有当前页 20 行，
+ *    用 EP 默认前端排序会变成"仅当前页内排"，翻页后顺序对不上）。
+ * 🔴 空编号恒排最后 —— 降序时也不跟着翻到最前（`compareStoreCode` 已把空值判为
+ *    最后，故只对非空对乘方向，不让方向翻转空值位置）。
+ * 🔴 返回新数组（不原地改 `filteredMarkers` 的上游数组），JS 排序稳定 ⇒ 同编号保持原顺序。
+ *
+ * @param {Array} rows 门店列表
+ * @param {'ascending'|'descending'|''|null} order 排序方向；空/其它值 ⇒ 原样返回（不排序）
+ * @returns {Array}
+ */
+export function sortStoresByCode(rows, order) {
+  const list = Array.isArray(rows) ? rows : []
+  if (order !== 'ascending' && order !== 'descending') return list
+  const dir = order === 'descending' ? -1 : 1
+  return [...list].sort((a, b) => {
+    const x = String(a?.store_code ?? '').trim()
+    const y = String(b?.store_code ?? '').trim()
+    if (!x && !y) return 0
+    if (!x) return 1
+    if (!y) return -1
+    return dir * compareStoreCode(x, y)
+  })
+}
 
 /**
  * 把「默认清单」与「该账号的偏好」合并成完整的列定义。
