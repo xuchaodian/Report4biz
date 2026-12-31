@@ -20,6 +20,16 @@ import { fillCityFallback, loadCityReferencePool } from '../utils/syncCore.js'
 // 只读锁已抽到 utils/syncLock.js（批次 E 供 competitors 复用，避免两处漂移）
 import { blockedBySyncLock } from '../utils/syncLock.js'
 import { findStoreDuplicates, distanceMeters, normalizeBrand, looksLikeDualFormat, storeCodeOf, storeAreaOf } from '../utils/storeDedup.js'
+// v1.13.537：自定义字段值的匹配 / 清洗 / 合并（设计稿 v2 §6）
+import {
+  buildColumnMapping,
+  collectCustomValues,
+  effectiveLabel,
+  loadCustomDefs,
+  loadPrefsLabels,
+  mergeCustomFields,
+  parseCustomFields
+} from '../utils/customFieldValues.js'
 
 const router = express.Router()
 const upload = multer({ dest: 'uploads/' })
@@ -866,6 +876,16 @@ router.post('/import', authenticate, upload.single('file'), (req, res) => {
         let geocoded = 0
         let cityPool = null   // 懒加载：只有真的出现空 city 才建参照池（规则 13）
 
+        // v1.13.537：自定义字段列（模板表头用 field_key；也兼容当前显示名 / 定义名）
+        // ⛔ 任何自定义字段的问题都不让整行失败（设计稿 v2 §6.4）：非法值只丢该值、超 8KB 只丢该行自定义值
+        const customDefs = loadCustomDefs(db, req.user.id)
+        const customPrefs = loadPrefsLabels(db, req.user.id)
+        const colMap = buildColumnMapping(results.meta?.fields || [], customDefs, customPrefs)
+        let customRows = 0
+        let oversizeRows = 0
+        const customErrorList = []
+        const customRequiredList = []
+
         // H3/S1-A（v1.13.106）：裸 exec BEGIN/COMMIT 收编为 wrapper 事务原语，
         // 任一行失败 ROLLBACK 整体回滚（原实现中途异常会悬挂 BEGIN、不落盘即丢半截数据）
         db.beginTx()
@@ -883,6 +903,22 @@ router.post('/import', authenticate, upload.single('file'), (req, res) => {
               }, cityPool)
               if (fix.city) { cityVal = fix.city; citySource = fix.city_source; geocoded++ }
             }
+            // 自定义字段值（空单元格不写；非法值只丢该值；超 8KB 只丢该行自定义值）
+            let customSql = 'NULL'
+            if (colMap.columns.length) {
+              const collected = collectCustomValues(row, colMap.columns, customPrefs)
+              customErrorList.push(...collected.errors)
+              customRequiredList.push(...collected.requiredMissing)
+              if (Object.keys(collected.values).length) {
+                const merged = mergeCustomFields(null, collected.values)
+                if (merged.oversize) {
+                  oversizeRows++
+                } else {
+                  customSql = esc(merged.json)
+                  customRows++
+                }
+              }
+            }
             const vals = [
               esc(row.store_code || ''), esc(row.brand || ''), esc(row.name), esc(row.store_type || '已开业'),
               esc(cityVal), esc(row.district || ''), esc(row.address || ''),
@@ -897,9 +933,10 @@ router.post('/import', authenticate, upload.single('file'), (req, res) => {
               esc(row.icon_color || '#409eff'),
               String(req.user.id),
               esc(citySource),
-              "datetime('now')", "datetime('now')"
+              "datetime('now')", "datetime('now')",
+              customSql
             ].join(',')
-            db.exec('INSERT INTO markers (store_code,brand,name,store_type,city,district,address,open_date,business_hours,store_area,seats,frontage,rent,store_category,store_status,mall_type,trade_area_type,description,latitude,longitude,status,icon_color,user_id,city_source,created_at,updated_at) VALUES (' + vals + ')')
+            db.exec('INSERT INTO markers (store_code,brand,name,store_type,city,district,address,open_date,business_hours,store_area,seats,frontage,rent,store_category,store_status,mall_type,trade_area_type,description,latitude,longitude,status,icon_color,user_id,city_source,created_at,updated_at,custom_fields) VALUES (' + vals + ')')
             imported++
           }
           db.commitTx() // 内含统一落盘
@@ -911,18 +948,257 @@ router.post('/import', authenticate, upload.single('file'), (req, res) => {
         // 删除上传的文件（清理失败不影响导入结果）
         try { fs.unlinkSync(req.file.path) } catch (e) { console.warn('[Markers] 清理上传临时文件失败:', e.message) }
 
+        const aggregate = (list) => {
+          const m = new Map()
+          for (const x of list) m.set(x.label, (m.get(x.label) || 0) + 1)
+          return [...m.entries()].map(([label, count]) => ({ label, count }))
+        }
+
         res.json({
           message: geocoded > 0
             ? `成功导入 ${imported} 条数据（其中 ${geocoded} 条城市由坐标反查补全）`
             : `成功导入 ${imported} 条数据`,
           count: imported,
-          geocodedCities: geocoded
+          geocodedCities: geocoded,
+          // v1.13.537：自定义字段导入结果（未识别列不自动建字段；非法值只丢该值）
+          custom: {
+            matchedColumns: colMap.columns.map((c) => ({ header: c.header, key: c.key, label: effectiveLabel(c.def, customPrefs) })),
+            rowsWithValues: customRows,
+            oversizeRows,
+            unrecognizedColumns: colMap.unrecognized,
+            duplicateColumns: colMap.duplicates.map((d) => ({ header: d.header, label: d.label, usedHeader: d.usedHeader })),
+            errors: aggregate(customErrorList),
+            requiredMissing: aggregate(customRequiredList)
+          }
         })
       }
     })
   } catch (error) {
     console.error('导入错误:', error)
     res.status(500).json({ message: '导入失败' })
+  }
+})
+
+// ============================================================================
+// 导入自定义字段值（v1.13.537，更新已有门店；不新建门店）
+//
+// 用途：门店已在库里，只是把表格里的自定义字段列批量填进去（按门店编号 / 门店名匹配）。
+//   · 表头：至少要有「门店编号」（store_code / 门店编号 / 门店编码 / 编号）
+//           或「门店名称」（name / 门店名称 / 门店名 / 店名）之一用于定位；
+//           其余列按 自定义字段编号(cf_*) → 当前显示名 → 定义名 精确匹配，未识别列只提示、⛔ 不建字段。
+//   · 匹配：编号优先（编号在库里查不到时用店名兜底）；同一编号命中多行 → 用店名在候选里消歧，
+//           仍不唯一 ⇒ 记「歧义」跳过（不猜）。
+//   · 写入：只写 markers.custom_fields，⛔ 不刷 updated_at（设计稿 v2 §10.2：刷了会触发同步误推 / 缓存抖动）。
+//   · 只读镜像行（sync_readonly=1）跳过；合并行（merged_into 非空）不参与匹配。
+//   · 空单元格不覆盖已有值；值非法只丢该值；单行 JSON 超 8KB 只丢该行自定义值并计数。
+// ============================================================================
+const CODE_LOCATOR_HEADERS = ['store_code', '门店编号', '门店编码', '编号']
+const NAME_LOCATOR_HEADERS = ['name', '门店名称', '门店名', '店名']
+
+function pickLocatorHeader(headers, aliases) {
+  const wanted = new Set(aliases.map((s) => String(s).trim().toLowerCase()))
+  for (const h of headers) {
+    if (wanted.has(String(h ?? '').trim().toLowerCase())) return h
+  }
+  return ''
+}
+
+function customImportMessage(s) {
+  const head = `成功更新 ${s.updated} 家门店的自定义字段`
+  const extras = []
+  if (s.notFound) extras.push(`未找到门店 ${s.notFound} 行`)
+  if (s.ambiguous) extras.push(`匹配到多家门店（歧义）${s.ambiguous} 行，已跳过`)
+  if (s.noLocator) extras.push(`缺少编号和店名 ${s.noLocator} 行`)
+  if (s.readonly) extras.push(`同步镜像门店 ${s.readonly} 行只读，已跳过`)
+  if (s.oversizeRows) extras.push(`自定义值超 8KB ${s.oversizeRows} 行，已跳过该行自定义值`)
+  if (s.noValidValue) extras.push(`没有可写入的值 ${s.noValidValue} 行`)
+  if (s.byField.errors && s.byField.errors.length) {
+    const n = s.byField.errors.reduce((a, b) => a + b.count, 0)
+    extras.push(`格式不符的单元格 ${n} 个，已跳过这些值`)
+  }
+  return extras.length ? `${head}；${extras.join('；')}` : head
+}
+
+router.post('/import-custom-values', authenticate, upload.single('file'), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ message: '请上传文件' })
+  }
+  const cleanup = () => { try { fs.unlinkSync(req.file.path) } catch (e) { /* 忽略 */ } }
+  try {
+    const fileContent = readCsvText(req.file.path)
+
+    Papa.parse(fileContent, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => {
+        try {
+          const db = getDb()
+          const uid = req.user.id
+          const headers = results.meta?.fields || []
+
+          const codeHeader = pickLocatorHeader(headers, CODE_LOCATOR_HEADERS)
+          const nameHeader = pickLocatorHeader(headers, NAME_LOCATOR_HEADERS)
+          if (!codeHeader && !nameHeader) {
+            cleanup()
+            return res.status(400).json({ message: '表头需要包含「门店编号」或「门店名称」列（用来定位门店）' })
+          }
+
+          const defs = loadCustomDefs(db, uid)
+          if (!defs.length) {
+            cleanup()
+            return res.status(400).json({ message: '当前账号还没有自定义字段，请先到「字段设置 → 自定义字段」新增字段' })
+          }
+          const prefs = loadPrefsLabels(db, uid)
+
+          // 定位列不参与自定义匹配；其余表头按 field_key → 显示名 → 定义名 精确匹配
+          const locatorSet = new Set([codeHeader, nameHeader].filter(Boolean))
+          const otherHeaders = headers.filter((h) => h && !locatorSet.has(h))
+          const colMap = buildColumnMapping(otherHeaders, defs, prefs)
+          if (!colMap.columns.length) {
+            cleanup()
+            const hint = colMap.unrecognized.length
+              ? `（未识别：${colMap.unrecognized.slice(0, 5).join('、')}${colMap.unrecognized.length > 5 ? ' 等' : ''}）`
+              : ''
+            return res.status(400).json({ message: `表头里没有匹配到任何自定义字段列${hint}。请用「下载模板」的表头，或把表头改成字段显示名/编号` })
+          }
+
+          const stmtByCode = db.prepare(
+            `SELECT id, name, store_code, sync_readonly, custom_fields FROM markers
+              WHERE user_id = ? AND merged_into IS NULL AND TRIM(store_code) = ?`
+          )
+          const stmtByName = db.prepare(
+            `SELECT id, name, store_code, sync_readonly, custom_fields FROM markers
+              WHERE user_id = ? AND merged_into IS NULL AND TRIM(name) = ?`
+          )
+
+          const stats = {
+            totalRows: results.data.length,
+            updated: 0,
+            matchedRows: 0,
+            notFound: 0,
+            ambiguous: 0,
+            noLocator: 0,
+            readonly: 0,
+            noValidValue: 0,
+            oversizeRows: 0,
+            byNameFallback: 0,
+            byNameOnly: 0
+          }
+          const ambiguousSamples = []
+          const errorList = []
+          const requiredList = []
+          const writes = new Map()   // marker id → { json }
+          let duplicateStoreRows = 0
+
+          db.beginTx()
+          try {
+            for (let i = 0; i < results.data.length; i++) {
+              const row = results.data[i]
+              const rowNo = i + 2   // 表头占第 1 行
+              const code = codeHeader ? String(row[codeHeader] ?? '').trim() : ''
+              const name = nameHeader ? String(row[nameHeader] ?? '').trim() : ''
+              if (!code && !name) { stats.noLocator++; continue }
+
+              // ① 定位：编号优先；编号 0 命中且有店名 ⇒ 店名兜底；无编号 ⇒ 直接按店名
+              let candidates = []
+              if (code) {
+                candidates = stmtByCode.all(uid, code)
+                if (!candidates.length && name) {
+                  const byName = stmtByName.all(uid, name)
+                  if (byName.length) { candidates = byName; stats.byNameFallback++ }
+                }
+              } else if (name) {
+                candidates = stmtByName.all(uid, name)
+                if (candidates.length) stats.byNameOnly++
+              }
+              if (!candidates.length) { stats.notFound++; continue }
+
+              // 只读镜像行（集团下发）由源账号维护，本账号不可写
+              const writable = candidates.filter((r) => Number(r.sync_readonly) !== 1)
+              if (!writable.length) { stats.readonly++; continue }
+
+              // ② 唯一性：1 行直接命中；多行时用店名消歧，仍不唯一 ⇒ 歧义跳过（⛔ 不猜）
+              let picked = null
+              if (writable.length === 1) {
+                picked = writable[0]
+              } else if (name) {
+                const sameName = writable.filter((r) => String(r.name || '').trim() === name)
+                if (sameName.length === 1) picked = sameName[0]
+              }
+              if (!picked) {
+                stats.ambiguous++
+                if (ambiguousSamples.length < 10) {
+                  ambiguousSamples.push({ row: rowNo, storeCode: code, name, count: writable.length })
+                }
+                continue
+              }
+              stats.matchedRows++
+
+              // ③ 取本行自定义字段值（空单元格跳过、不清空已有；非法值只丢该值）
+              const collected = collectCustomValues(row, colMap.columns, prefs)
+              errorList.push(...collected.errors)
+              requiredList.push(...collected.requiredMissing)
+              if (!Object.keys(collected.values).length) { stats.noValidValue++; continue }
+
+              // ④ 合并已有 JSON（同店多行：后一行基于前一行结果继续合并）
+              const prev = writes.get(picked.id)
+              if (prev) duplicateStoreRows++
+              const merged = mergeCustomFields(prev ? prev.json : picked.custom_fields, collected.values)
+              if (merged.oversize) {
+                stats.oversizeRows++
+                continue
+              }
+              writes.set(picked.id, { json: merged.json })
+            }
+
+            // ⑤ 落库：只写 custom_fields，⛔ 不刷 updated_at
+            const upd = db.prepare(`UPDATE markers SET custom_fields = ? WHERE id = ? AND user_id = ?`)
+            for (const [id, w] of writes.entries()) upd.run(w.json, id, uid)
+            stats.updated = writes.size
+            db.commitTx()
+          } catch (txError) {
+            try { db.rollbackTx() } catch (e) { /* 忽略 */ }
+            throw txError
+          }
+
+          const aggregate = (list) => {
+            const m = new Map()
+            for (const x of list) m.set(x.label, (m.get(x.label) || 0) + 1)
+            return [...m.entries()].map(([label, count]) => ({ label, count }))
+          }
+          const errorReasons = {}
+          for (const e of errorList) {
+            const k = `${e.label}｜${e.reason}`
+            errorReasons[k] = (errorReasons[k] || 0) + 1
+          }
+
+          cleanup()
+          const payload = {
+            success: true,
+            message: '',
+            ...stats,
+            matchedColumns: colMap.columns.map((c) => ({ header: c.header, key: c.key, label: effectiveLabel(c.def, prefs) })),
+            byField: { errors: aggregate(errorList), requiredMissing: aggregate(requiredList) },
+            errorReasons,
+            unrecognizedColumns: colMap.unrecognized,
+            duplicateColumns: colMap.duplicates.map((d) => ({ header: d.header, label: d.label, usedHeader: d.usedHeader })),
+            ignoredSystemColumns: colMap.systemHeaders,
+            ambiguousSamples,
+            duplicateStoreRows
+          }
+          payload.message = customImportMessage(payload)
+          res.json(payload)
+        } catch (error) {
+          cleanup()
+          console.error('[Markers] 导入自定义字段值失败:', error)
+          res.status(500).json({ message: '导入字段值失败' })
+        }
+      }
+    })
+  } catch (error) {
+    cleanup()
+    console.error('导入自定义字段值错误:', error)
+    res.status(500).json({ message: '导入字段值失败' })
   }
 })
 

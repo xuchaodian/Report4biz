@@ -23,6 +23,7 @@
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="import"><el-icon><Upload /></el-icon>导入</el-dropdown-item>
+              <el-dropdown-item command="importCustom"><el-icon><Upload /></el-icon>导入字段值</el-dropdown-item>
               <el-dropdown-item command="geocode"><el-icon><MapLocation /></el-icon>地址解析</el-dropdown-item>
               <el-dropdown-item command="export"><el-icon><Download /></el-icon>导出</el-dropdown-item>
               <el-dropdown-item command="dedup" divided><el-icon><Document /></el-icon>门店清洗</el-dropdown-item>
@@ -430,6 +431,87 @@
       <template #footer>
         <el-button @click="importDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="importing" @click="handleImportConfirm">确定导入</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 导入自定义字段值（v1.13.537）：按门店编号/门店名匹配**已有门店**，写入 custom_fields；
+         不新建门店、不改系统字段、不刷 updated_at（设计稿 v2 §6/§10.2）。 -->
+    <el-dialog v-model="customImportDialogVisible" title="导入自定义字段值" width="580px">
+      <template v-if="customImportStep === 1">
+        <div class="import-tips">
+          <p>按<b>门店编号</b>（优先）或<b>门店名称</b>匹配当前账号下已有门店，把表格里的自定义字段列写入对应门店：</p>
+          <ul>
+            <li>表头要有「<b>门店编号</b>」或「<b>门店名称</b>」用于定位门店（编号在库里查不到时用店名兜底）；</li>
+            <li>其余列的表头写成自定义字段的<b>显示名</b>或 <code>cf_编号</code>；未识别列会忽略并提示，<b>不会</b>自动建字段；</li>
+            <li>只写自定义字段值，<b>不新建门店、不改系统字段</b>；空单元格不会清空已有值；</li>
+            <li>格式不符的值只跳过该值；单行自定义字段总值超 8KB 时跳过该行自定义值。</li>
+          </ul>
+          <el-link type="primary" @click="downloadCustomImportTemplate">下载字段导入模板</el-link>
+        </div>
+        <el-upload
+          ref="customUploadRef"
+          :auto-upload="false"
+          :limit="1"
+          accept=".csv"
+          :on-change="handleCustomFileChange"
+          drag
+        >
+          <el-icon class="el-icon--upload"><Upload /></el-icon>
+          <div class="el-upload__text">将文件拖到此处，或<em>点击上传</em></div>
+        </el-upload>
+        <el-progress v-if="customImporting" :stroke-width="16" :percentage="100" :indeterminate="true" style="margin: 16px 0" />
+      </template>
+
+      <template v-else-if="customImportResult">
+        <el-alert type="success" :closable="false" :title="customImportResult.message || '导入完成'" show-icon />
+        <div v-if="customImportStats.length" class="ci-section">
+          <div class="ci-title">处理明细</div>
+          <ul class="ci-list">
+            <li v-for="item in customImportStats" :key="item.key">{{ item.text }}</li>
+          </ul>
+        </div>
+        <div v-if="customImportResult.unrecognizedColumns?.length" class="ci-section">
+          <div class="ci-title">未识别列（已忽略，未建字段）</div>
+          <div class="ci-chips">
+            <el-tag v-for="c in customImportResult.unrecognizedColumns" :key="c" size="small" type="warning" effect="plain">{{ c }}</el-tag>
+          </div>
+          <div class="ci-hint">如需导入，请先到「字段设置 → 自定义字段」新增同名字段，或把表头改为字段显示名/编号。</div>
+        </div>
+        <div v-if="customImportResult.ignoredSystemColumns?.length" class="ci-section">
+          <div class="ci-title">系统字段列（本功能不修改）</div>
+          <div class="ci-chips">
+            <el-tag v-for="c in customImportResult.ignoredSystemColumns" :key="c" size="small" type="info" effect="plain">{{ c }}</el-tag>
+          </div>
+        </div>
+        <div v-if="customImportResult.duplicateColumns?.length" class="ci-section">
+          <div class="ci-title">重复列（只取第一列）</div>
+          <ul class="ci-list">
+            <li v-for="d in customImportResult.duplicateColumns" :key="d.header">「{{ d.header }}」与「{{ d.usedHeader }}」都对应「{{ d.label }}」，已取前者</li>
+          </ul>
+        </div>
+        <div v-if="customImportResult.byField?.errors?.length" class="ci-section">
+          <div class="ci-title">格式不符的值（已跳过该值）</div>
+          <ul class="ci-list">
+            <li v-for="e in customImportResult.byField.errors" :key="e.label">{{ e.label }}：{{ e.count }} 个</li>
+          </ul>
+        </div>
+        <div v-if="customImportResult.byField?.requiredMissing?.length" class="ci-section">
+          <div class="ci-title">必填字段缺失提醒（已照常导入）</div>
+          <ul class="ci-list">
+            <li v-for="e in customImportResult.byField.requiredMissing" :key="e.label">{{ e.label }}：{{ e.count }} 行未填</li>
+          </ul>
+        </div>
+        <div v-if="customImportResult.ambiguousSamples?.length" class="ci-section">
+          <div class="ci-title">匹配到多家门店（已跳过，需人工处理）</div>
+          <ul class="ci-list">
+            <li v-for="a in customImportResult.ambiguousSamples" :key="a.row">第 {{ a.row }} 行：编号「{{ a.storeCode || '—' }}」/ 店名「{{ a.name || '—' }}」命中 {{ a.count }} 家</li>
+          </ul>
+        </div>
+      </template>
+
+      <template #footer>
+        <el-button @click="customImportDialogVisible = false">{{ customImportStep === 2 ? '完成' : '取消' }}</el-button>
+        <el-button v-if="customImportStep === 1" type="primary" :loading="customImporting" @click="handleCustomImportConfirm">开始导入</el-button>
       </template>
     </el-dialog>
 
@@ -997,6 +1079,7 @@
           </div>
           <div class="custom-toolbar">
             <el-button type="primary" size="small" @click="openDefDialog('create')">+ 新增字段</el-button>
+            <el-button v-if="activeFieldDefs.length" size="small" @click="openCopyDialog">复制到其他账号</el-button>
             <el-checkbox v-model="showDeletedDefs" size="small">显示已删除字段</el-checkbox>
             <span class="custom-count">已用 {{ activeFieldDefs.length }} 个自定义字段</span>
           </div>
@@ -1089,6 +1172,46 @@
       <template #footer>
         <el-button @click="defDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="defSaving" @click="submitDef">保存字段</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 复制字段定义到其他账号（v1.13.537）：集团总部可复制给成员，管理员可复制给任意账号；
+         只复制定义（字段名/类型/选项/必填/说明），⛔ 不复制任何数据值，目标端生成新 cf_ 编号。 -->
+    <el-dialog v-model="copyDialogVisible" title="复制字段定义到其他账号" width="560px" append-to-body>
+      <div class="field-tip">
+        只复制<b>字段定义</b>（字段名 / 类型 / 下拉选项 / 必填 / 说明），<b>不复制任何数据值</b>，
+        也不影响你自己的字段。目标账号已有同名字段或已达上限时会跳过并说明原因。
+      </div>
+      <div v-if="copyLoading" class="ci-hint">正在读取可复制账号…</div>
+      <template v-else-if="copyTargets.length">
+        <div class="copy-block">
+          <div class="copy-label">要复制的字段（{{ copyKeys.length }}/{{ activeFieldDefs.length }}）</div>
+          <el-checkbox-group v-model="copyKeys" class="copy-checks">
+            <el-checkbox v-for="d in activeFieldDefs" :key="d.key" :value="d.key">{{ d.label }}</el-checkbox>
+          </el-checkbox-group>
+        </div>
+        <div class="copy-block">
+          <div class="copy-label">目标账号（{{ copyTargetIds.length }}/{{ copyTargets.length }}）</div>
+          <el-checkbox-group v-model="copyTargetIds" class="copy-checks">
+            <el-checkbox v-for="t in copyTargets" :key="t.id" :value="t.id">{{ t.username }}{{ t.company ? '（' + t.company + '）' : '' }}</el-checkbox>
+          </el-checkbox-group>
+        </div>
+        <div v-if="copyResult" class="copy-result">
+          <div class="ci-title">复制结果</div>
+          <ul class="ci-list">
+            <li v-for="r in copyResult.results" :key="r.userId">
+              {{ r.username }}：新增 {{ r.added.length }} 个{{ r.skipped.length ? '，跳过 ' + r.skipped.length + ' 个' : '' }}
+              <span v-if="r.skipped.length" class="ci-hint">（{{ r.skipped.slice(0, 3).map(s => s.label + '：' + s.reason).join('；') }}{{ r.skipped.length > 3 ? ' 等' : '' }}）</span>
+            </li>
+          </ul>
+        </div>
+      </template>
+      <div v-else class="field-tip">
+        当前账号没有可复制的目标账号（仅集团总部可复制给子公司成员，管理员可复制给任意账号）。
+      </div>
+      <template #footer>
+        <el-button @click="copyDialogVisible = false">{{ copyResult ? '关闭' : '取消' }}</el-button>
+        <el-button v-if="copyTargets.length" type="primary" :loading="copySaving" :disabled="!copyKeys.length || !copyTargetIds.length" @click="submitCopy">开始复制</el-button>
       </template>
     </el-dialog>
 
@@ -1499,6 +1622,56 @@ const restoreDef = async (row) => {
     syncDraftWithDefs()
   } catch (e) {
     ElMessage.error(e.response?.data?.message || '恢复自定义字段失败')
+  }
+}
+
+// ----- 复制字段定义到其他账号（v1.13.537）：只复制定义（字段名/类型/选项/必填/说明），⛔ 不复制任何值 -----
+const copyDialogVisible = ref(false)
+const copyLoading = ref(false)
+const copySaving = ref(false)
+const copyTargets = ref([])
+const copyKeys = ref([])
+const copyTargetIds = ref([])
+const copyResult = ref(null)
+
+const openCopyDialog = async () => {
+  copyResult.value = null
+  copyKeys.value = activeFieldDefs.value.map((d) => d.key)
+  copyTargetIds.value = []
+  copyTargets.value = []
+  copyDialogVisible.value = true
+  copyLoading.value = true
+  try {
+    const res = await axios.get('/api/marker-fields/copy-targets')
+    copyTargets.value = Array.isArray(res.data?.targets) ? res.data.targets : []
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '读取可复制账号失败')
+  } finally {
+    copyLoading.value = false
+  }
+}
+
+const submitCopy = async () => {
+  if (!copyKeys.value.length) {
+    ElMessage.warning('请至少选择一个字段')
+    return
+  }
+  if (!copyTargetIds.value.length) {
+    ElMessage.warning('请至少选择一个目标账号')
+    return
+  }
+  copySaving.value = true
+  try {
+    const res = await axios.post('/api/marker-fields/defs/copy', {
+      keys: copyKeys.value,
+      targetUserIds: copyTargetIds.value
+    })
+    copyResult.value = res.data
+    ElMessage.success(res.data?.message || '复制完成')
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '复制字段定义失败')
+  } finally {
+    copySaving.value = false
   }
 }
 
@@ -2105,6 +2278,8 @@ const handleLocate = (row) => {
 const handleImportMenuCommand = (command) => {
   if (command === 'import') {
     handleImport()
+  } else if (command === 'importCustom') {
+    openCustomImport()
   } else if (command === 'geocode') {
     showGeocodeDialog()
   } else if (command === 'export') {
@@ -2349,11 +2524,89 @@ const handleExport = async () => {
 }
 
 // 下载模板（v1.13.292：模板列改由 utils/importSpecs.js 生成，⛔ 不再在这里硬写一串列名）
-const downloadTemplate = () => {
+// v1.13.537：带上当前账号的自定义字段（模板末尾追加 cf_* 列）；无自定义字段时与原来一致
+const downloadTemplate = async () => {
   try {
-    downloadStoreTemplate()
+    await loadFieldDefs()
+    downloadStoreTemplate(activeFieldDefs.value)
   } catch (e) {
     ElMessage.error('模板下载失败')
+  }
+}
+
+// ===== 导入自定义字段值（v1.13.537）：按门店编号/店名匹配已有门店，写入 custom_fields =====
+const customImportDialogVisible = ref(false)
+const customImportStep = ref(1)        // 1=上传 2=结果
+const customImporting = ref(false)
+const customImportFile = ref(null)
+const customImportResult = ref(null)
+const customUploadRef = ref(null)
+
+const customImportStats = computed(() => {
+  const r = customImportResult.value
+  if (!r) return []
+  const list = []
+  const add = (key, n, text) => { if (n) list.push({ key, text }) }
+  add('total', r.totalRows, `表格数据 ${r.totalRows} 行`)
+  add('matched', r.matchedRows, `匹配到门店 ${r.matchedRows} 行`)
+  add('fallback', r.byNameFallback, `其中按店名兜底 ${r.byNameFallback} 行`)
+  add('nameonly', r.byNameOnly, `其中按店名匹配 ${r.byNameOnly} 行`)
+  add('notfound', r.notFound, `未找到对应门店 ${r.notFound} 行（已跳过）`)
+  add('ambiguous', r.ambiguous, `匹配到多家门店（歧义）${r.ambiguous} 行（已跳过）`)
+  add('nolocator', r.noLocator, `缺少编号和店名 ${r.noLocator} 行（已跳过）`)
+  add('readonly', r.readonly, `同步镜像门店 ${r.readonly} 行（只读，已跳过）`)
+  add('noval', r.noValidValue, `没有可写入的值 ${r.noValidValue} 行（已跳过）`)
+  add('oversize', r.oversizeRows, `自定义值超 8KB ${r.oversizeRows} 行（已跳过该行自定义值）`)
+  add('dups', r.duplicateStoreRows, `同一门店出现多行 ${r.duplicateStoreRows} 行（后一行覆盖前一行）`)
+  return list
+})
+
+const openCustomImport = () => {
+  customImportFile.value = null
+  customImportResult.value = null
+  customImportStep.value = 1
+  customUploadRef.value?.clearFiles?.()
+  customImportDialogVisible.value = true
+  loadFieldDefs()
+}
+
+const handleCustomFileChange = (file) => {
+  customImportFile.value = file.raw
+}
+
+const downloadCustomImportTemplate = async () => {
+  try {
+    const res = await axios.get('/api/marker-fields/import-template', { responseType: 'blob' })
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'store-custom-fields-template.csv'
+    a.click()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    ElMessage.error('模板下载失败')
+  }
+}
+
+const handleCustomImportConfirm = async () => {
+  if (!customImportFile.value) {
+    ElMessage.warning('请选择文件')
+    return
+  }
+  customImporting.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', customImportFile.value)
+    const { data } = await axios.post('/api/markers/import-custom-values', fd, { timeout: 300000 })
+    customImportResult.value = data
+    customImportStep.value = 2
+    await markerStore.fetchMarkers(true)
+    ElMessage.success(data.message || '导入完成')
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || e.message || '导入失败')
+  } finally {
+    customImporting.value = false
   }
 }
 
@@ -3343,6 +3596,62 @@ const resetRanking = () => {
   margin-left: 10px;
   font-size: 12px;
   color: var(--text-secondary, #6b7280);
+}
+/* v1.13.537：导入字段值结果 & 复制字段定义弹窗 */
+.ci-section {
+  margin-top: 12px;
+}
+.ci-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #374151;
+  margin-bottom: 4px;
+}
+.ci-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #4b5563;
+}
+.ci-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ci-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #6b7280;
+}
+.copy-block {
+  margin-top: 12px;
+}
+.copy-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #374151;
+  margin-bottom: 6px;
+}
+.copy-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+.copy-checks :deep(.el-checkbox) {
+  margin-right: 0;
+}
+.copy-result {
+  margin-top: 12px;
+  padding: 8px 10px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
 }
 
 .data-view {

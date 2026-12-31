@@ -84,9 +84,15 @@ export function templateKeys(fields) {
 /**
  * 门店导入模板（含两行示例）。
  * ⚠️ 示例行的值必须能通过后端校验：name / latitude / longitude 都不能空。
+ * v1.13.537：`extraFields`（该账号自定义字段定义数组，取 `.key`）追加在系统列之后，
+ *   表头用字段编号 `cf_*`（不是中文名）—— 保证「下载模板 → 填 → 再导入」闭环；
+ *   中文显示名只作为导入时的兼容匹配（设计稿 v2 §6.3）。无参调用与 455 完全一致。
  */
-export function buildStoreTemplateCsv() {
-  const header = templateKeys(STORE_IMPORT_FIELDS)
+export function buildStoreTemplateCsv(extraFields = []) {
+  const extraKeys = (Array.isArray(extraFields) ? extraFields : [])
+    .map(f => (typeof f === 'string' ? f : f?.key))
+    .filter(k => typeof k === 'string' && k.trim() !== '')
+  const header = [...templateKeys(STORE_IMPORT_FIELDS), ...extraKeys]
   const sample = [
     {
       store_code: 'BJ001', brand: '星巴克', name: '星巴克国贸店', store_type: '已开业',

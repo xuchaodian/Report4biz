@@ -129,6 +129,24 @@ describe('门店模板：列由清单生成，不是另抄一份', () => {
   })
 })
 
+describe('导入扩展（v1.13.537）：自定义字段取值收口 + 模板追加 cf_* 列', () => {
+  const markersSrc = read('backend/src/routes/markers.js')
+
+  it('导入处理器用 collectCustomValues 收自定义字段值，不出现 row.cf_（否则列集合守卫会被污染）', () => {
+    const imp = handlerSlice(markersSrc, "router.post('/import'")
+    expect(imp).toContain('collectCustomValues')
+    expect(imp).not.toMatch(/row\.cf_/)
+  })
+
+  it('buildStoreTemplateCsv(extraFields) 在系统列后追加自定义字段列；无参仍与原来一致', () => {
+    const out = buildStoreTemplateCsv([{ key: 'cf_0123abcd' }])
+    const lines = out.split('\n')
+    expect(lines[0].split(',').slice(-1)).toEqual(['cf_0123abcd'])
+    expect(lines[0].split(',').length).toBe(templateKeys(storeFields).length + 1)
+    expect(buildStoreTemplateCsv().split('\n')[0]).toBe(templateKeys(storeFields).join(','))
+  })
+})
+
 describe('引擎门槛：说明里的数字必须与后端判据一致', () => {
   const forecastSrc = read('backend/src/routes/sales-forecast.js')
   const py = read('backend/forecast_server.py')

@@ -1,5 +1,5 @@
 /**
- * 「我的门店」列表字段设置（v1.13.455 显示偏好 + v1.13.536 自定义字段定义）
+ * 「我的门店」列表字段设置（v1.13.455 显示偏好 + v1.13.536 自定义字段定义 + v1.13.537 定义复制/导入模板）
  *
  * ── 这个模块负责什么 ──────────────────────────────────────────────────────
  * ① `/prefs`：存"**这个账号**希望列表怎么显示这些字段"：显示名（label）、是否显示（visible）、顺序（sort_order）。
@@ -7,13 +7,16 @@
  * ② `/defs`：该账号的**自定义字段定义**（v1.13.536，设计稿 v2 §3/§4）：
  *    字段名 label / 类型 field_type / 下拉选项 options / 是否必填 required / 说明 note，软删（deleted_at）。
  *    值不在这里存 —— 值按 `{ "cf_xxxxxxxx": 值 }` 存在 `markers.custom_fields`（JSON 文本）。
+ * ③ `/defs/copy`（v1.13.537）：把字段**定义**复制给其他账号（集团总部给成员 / 管理员给任意账号）——
+ *    只复制字段名/类型/选项/必填/说明，⛔ 不复制任何值，⛔ 不自动同步；目标端生成新 `cf_` 编号。
+ * ④ `/import-template`（v1.13.537）：当前账号的「导入字段值」CSV 模板（表头＝门店编号、门店名称、自定义字段显示名）。
  *
  * ⛔ 它**不做**什么（边界，别越界）：
  *   · 不改 markers 既有 43 列 —— 只新增 1 个 `custom_fields` 列；
- *   · 不改导入行为 —— `routes/markers.js` 仍按 `row.xxx` 取固定列（自定义字段导入在后续版本）；
  *   · 不影响任何算法 —— 体检 / 销售预测 / 开点余地 / AI 全按真实列名读，
  *     自定义字段只做记录 / 展示 / 导入 / 导出（设计稿 v2 §9）；
- *   · 不跨账号 —— 定义与 prefs 都按 `user_id` 落；`custom_fields` 已列入 syncCore 同步黑名单。
+ *   · 不跨账号 —— 定义与 prefs 都按 `user_id` 落；`custom_fields` 已列入 syncCore 同步黑名单；
+ *     唯一的跨账号动作是用户主动发起的「定义复制」，且 Copy 不搬任何值。
  *
  * 🔴 为什么 field_key 必须是**真实列名**（系统字段）或 `cf_xxxxxxxx`（自定义字段）：
  *   改名只换 label，key 永远稳定 ⇒ 不会出现「改个显示名就整列空白」。
@@ -38,6 +41,60 @@ import {
 } from '../utils/storeSystemFields.js'
 
 const router = express.Router()
+
+/**
+ * 为新字段生成 `cf_` + 8 位 hex 编号：在该账号下不重复，且**永不复用**已删字段的 key
+ * （历史值还挂在旧 key 上，复用会把旧值"借尸还魂"）。
+ */
+function newFieldKey(db, userId) {
+  for (let i = 0; i < 12; i++) {
+    const cand = 'cf_' + crypto.randomBytes(4).toString('hex')
+    const exists = db.prepare('SELECT 1 AS x FROM marker_field_defs WHERE user_id = ? AND field_key = ?').get(userId, cand)
+    if (!exists) return cand
+  }
+  return ''
+}
+
+/** CSV 单元格转义（字段名可能含逗号/引号） */
+function csvCell(v) {
+  const s = String(v ?? '')
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+}
+
+/**
+ * 该账号可把「自定义字段定义」复制给哪些账号（v1.13.537）
+ *   · admin  → 任意其他账号（scope='admin'）
+ *   · 集团总部（organizations.owner_user_id=我，且未解散）→ 该集团成员（scope='org'）
+ *   · 其他账号 → 无目标（scope='none'）
+ * 复制只是把「字段定义」发过去（各自生成新 key、不搬任何值），不涉及数据可见域。
+ */
+function listCopyTargets(db, user) {
+  const uid = user.id
+  if (user.role === 'admin') {
+    const rows = db.prepare(
+      `SELECT id, username, company, role FROM users WHERE id <> ? ORDER BY id`
+    ).all(uid)
+    return {
+      scope: 'admin',
+      targets: rows.map((r) => ({ id: r.id, username: r.username, company: r.company || '', role: r.role || 'user' }))
+    }
+  }
+  const org = db.prepare(
+    `SELECT id, name FROM organizations WHERE owner_user_id = ? AND dissolved_at IS NULL ORDER BY id LIMIT 1`
+  ).get(uid)
+  if (!org) return { scope: 'none', targets: [] }
+  const rows = db.prepare(
+    `SELECT u.id, u.username, u.company, u.role
+       FROM org_members m JOIN users u ON u.id = m.user_id
+      WHERE m.org_id = ? AND m.user_id <> ? AND m.member_role != 'owner'
+      ORDER BY m.joined_at, u.id`
+  ).all(org.id, uid)
+  return {
+    scope: 'org',
+    orgName: org.name,
+    targets: rows.map((r) => ({ id: r.id, username: r.username, company: r.company || '', role: r.role || 'user' }))
+  }
+}
 
 /**
  * 单个账号最多存多少条偏好（防刷库）。
@@ -295,6 +352,44 @@ router.put('/prefs', authenticate, (req, res) => {
 // ============================================================================
 
 /**
+ * GET /api/marker-fields/import-template
+ * 「导入字段值」的 CSV 模板（v1.13.537）：表头＝门店编号、门店名称 + 该账号当前未删除自定义字段的生效显示名。
+ * 带 BOM 以便 Excel 正确识别 UTF-8。
+ */
+router.get('/import-template', authenticate, (req, res) => {
+  try {
+    const db = getDb()
+    const uid = req.user.id
+    const defs = activeDefs(db, uid)
+    const prefsRows = db.prepare(
+      `SELECT field_key, label FROM marker_field_prefs
+        WHERE user_id = ? AND label IS NOT NULL AND TRIM(label) <> ''`
+    ).all(uid)
+    const prefs = new Map(prefsRows.map((p) => [p.field_key, p.label]))
+    const header = ['门店编号', '门店名称', ...defs.map((d) => prefs.get(d.field_key) || d.label)]
+    const csv = '\ufeff' + header.map(csvCell).join(',') + '\r\n'
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+    res.setHeader('Content-Disposition', 'attachment; filename="store-custom-fields-template.csv"')
+    res.send(csv)
+  } catch (error) {
+    return sendError(res, error, '生成模板失败', '[markerFields] 生成字段导入模板失败:')
+  }
+})
+
+/**
+ * GET /api/marker-fields/copy-targets
+ * 可复制字段定义的目标账号：admin → 任意其他账号；集团总部 → 该集团成员；其余 → 空。
+ */
+router.get('/copy-targets', authenticate, (req, res) => {
+  try {
+    const db = getDb()
+    res.json(listCopyTargets(db, req.user))
+  } catch (error) {
+    return sendError(res, error, '获取可复制账号失败', '[markerFields] 读取可复制账号失败:')
+  }
+})
+
+/**
  * GET /api/marker-fields/defs
  * 该账号的自定义字段定义。默认只返回未删除的；`?includeDeleted=1` 连已删除的一起返回（回收站）。
  */
@@ -311,6 +406,122 @@ router.get('/defs', authenticate, (req, res) => {
     res.json({ fields: rows.map(defToApi) })
   } catch (error) {
     return sendError(res, error, '获取自定义字段失败', '[markerFields] 读取自定义字段失败:')
+  }
+})
+
+/**
+ * POST /api/marker-fields/defs/copy（v1.13.537）
+ * 把本账号的字段**定义**复制给其他账号（集团总部 → 子公司成员；admin → 任意账号）。
+ * body: `{ keys?: string[], targetUserIds: number[] }`；`keys` 省略或空数组 = 当前账号全部未删除字段。
+ *
+ * 🔴 只复制 label / field_type / options / required / note：
+ *    · ⛔ 不复制值（markers.custom_fields 不跨账号，设计稿 v2 §8）；
+ *    · ⛔ 不复制显示偏好（prefs 是各账号自己的显示习惯）；
+ *    · 目标端各自生成新 `cf_` 编号；同名已存在 / 撞目标显示名 / 对方达上限 ⇒ 跳过该项并在结果里说明。
+ */
+router.post('/defs/copy', authenticate, (req, res) => {
+  try {
+    const db = getDb()
+    const uid = req.user.id
+    const body = req.body || {}
+    const rawKeys = body.keys
+    if (rawKeys !== undefined && rawKeys !== null && !Array.isArray(rawKeys)) {
+      throw new FieldError('keys 必须是数组')
+    }
+    const targetIds = [...new Set(
+      (Array.isArray(body.targetUserIds) ? body.targetUserIds : [])
+        .map((v) => Number(v))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )]
+    if (!targetIds.length) throw new FieldError('请选择要复制到的账号')
+    if (targetIds.includes(uid)) throw new FieldError('不能复制给自己')
+
+    const mine = activeDefs(db, uid)
+    if (!mine.length) throw new FieldError('当前账号还没有自定义字段，请先新增字段')
+    let sources = mine
+    if (Array.isArray(rawKeys) && rawKeys.length) {
+      const want = [...new Set(rawKeys.map((k) => String(k || '').trim()).filter(Boolean))]
+      const byKey = new Map(mine.map((d) => [d.field_key, d]))
+      const missing = want.filter((k) => !byKey.has(k))
+      if (missing.length) throw new FieldError(`字段不存在或已删除：${missing.slice(0, 3).join('、')}`)
+      sources = want.map((k) => byKey.get(k))
+    }
+
+    const allowed = new Set(listCopyTargets(db, req.user).targets.map((t) => t.id))
+    const denied = targetIds.filter((id) => !allowed.has(id))
+    if (denied.length) {
+      throw new FieldError('无权复制到所选账号（仅集团总部可复制给成员，或管理员复制给任意账号）', 403)
+    }
+
+    const results = []
+    let addedCount = 0
+    let skippedCount = 0
+    db.beginTx()
+    try {
+      for (const tid of targetIds) {
+        const tu = db.prepare('SELECT id, username FROM users WHERE id = ?').get(tid)
+        if (!tu) {
+          const skipped = sources.map((d) => ({ label: d.label, reason: '账号不存在' }))
+          skippedCount += skipped.length
+          results.push({ userId: tid, username: `#${tid}`, added: [], skipped })
+          continue
+        }
+        const added = []
+        const skipped = []
+        let count = db.prepare(
+          `SELECT COUNT(*) AS n FROM marker_field_defs WHERE user_id = ? AND deleted_at IS NULL`
+        ).get(tid)?.n || 0
+        for (const s of sources) {
+          if (count >= MAX_CUSTOM_FIELDS) {
+            skipped.push({ label: s.label, reason: `对方已达上限（${MAX_CUSTOM_FIELDS} 个）` })
+            continue
+          }
+          let label
+          try {
+            label = assertLabelAvailable(db, tid, s.label)
+          } catch (e) {
+            skipped.push({ label: s.label, reason: e instanceof FieldError ? e.message : '字段名校验失败' })
+            continue
+          }
+          const key = newFieldKey(db, tid)
+          if (!key) {
+            skipped.push({ label: s.label, reason: '生成字段编号失败' })
+            continue
+          }
+          const type = s.field_type
+          db.prepare(
+            `INSERT INTO marker_field_defs (user_id, field_key, label, field_type, options, required, note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+          ).run(
+            tid, key, label, type,
+            type === 'select' ? (s.options || null) : null,
+            Number(s.required) === 1 ? 1 : 0,
+            s.note || ''
+          )
+          added.push({ key, label })
+          count++
+        }
+        addedCount += added.length
+        skippedCount += skipped.length
+        results.push({ userId: tid, username: tu.username, added, skipped })
+      }
+      db.commitTx()
+    } catch (e) {
+      try { db.rollbackTx() } catch (e2) { /* 忽略 */ }
+      throw e
+    }
+
+    const hitAccounts = results.filter((r) => r.added.length).length
+    res.json({
+      message: addedCount > 0
+        ? `已复制 ${addedCount} 个字段定义到 ${hitAccounts} 个账号` + (skippedCount > 0 ? `（跳过 ${skippedCount} 个）` : '')
+        : `未复制任何字段（跳过 ${skippedCount} 个，详见结果）`,
+      addedCount,
+      skippedCount,
+      results
+    })
+  } catch (error) {
+    return sendError(res, error, '复制字段定义失败', '[markerFields] 复制字段定义失败:')
   }
 })
 
@@ -338,12 +549,7 @@ router.post('/defs', authenticate, (req, res) => {
     }
 
     // key 永不复用：已删除字段的 key 也不再分配给新字段（历史值还挂在那个 key 上）
-    let key = ''
-    for (let i = 0; i < 12; i++) {
-      const cand = 'cf_' + crypto.randomBytes(4).toString('hex')
-      const exists = db.prepare('SELECT 1 AS x FROM marker_field_defs WHERE user_id = ? AND field_key = ?').get(uid, cand)
-      if (!exists) { key = cand; break }
-    }
+    const key = newFieldKey(db, uid)
     if (!key) throw new FieldError('生成字段编号失败，请重试', 500)
 
     db.beginTx()

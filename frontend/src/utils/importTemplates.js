@@ -13,9 +13,12 @@
 import { authHeaders } from './authHeaders.js'
 import { buildStoreTemplateCsv } from './importSpecs.js'
 
-/** 门店台账模板（CSV，前端生成，含 BOM 以便 Excel 正确识别 UTF-8） */
-export function downloadStoreTemplate() {
-  const csv = buildStoreTemplateCsv()
+/**
+ * 门店台账模板（CSV，前端生成，含 BOM 以便 Excel 正确识别 UTF-8）
+ * @param {Array} extraFields 自定义字段定义（v1.13.537：模板末尾追加 cf_* 列；不传 = 与原来一致）
+ */
+export function downloadStoreTemplate(extraFields = []) {
+  const csv = buildStoreTemplateCsv(extraFields)
   const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
