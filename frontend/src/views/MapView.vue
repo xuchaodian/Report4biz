@@ -993,62 +993,123 @@
         >{{ visibleOverlayCount }}</span>
         <span class="layer-switcher-arrow" :class="{ expanded: layerPanelExpanded }" aria-hidden="true">▼</span>
       </button>
-      <div v-show="layerPanelExpanded" id="layer-options-body" class="layer-options">
-        <div
-          class="layer-option"
-          :class="{ active: baseMapType === 'vec' }"
-          @click="baseMapType = 'vec'"
-        >
-          <img src="/高德地图.jpeg" alt="高德" style="filter:grayscale(1);" />
-          <span>黑白</span>
-        </div>
-        <div
-          class="layer-option"
-          :class="{ active: baseMapType === 'tencent' }"
-          @click="baseMapType = 'tencent'"
-        >
-          <img src="/腾讯地图.jpeg" alt="腾讯" />
-          <span>标准</span>
-        </div>
-        <div
-          class="layer-option"
-          :class="{ active: baseMapType === 'img' }"
-          @click="baseMapType = 'img'"
-        >
-          <img src="/影像地图.jpeg" alt="影像" />
-          <span>影像</span>
-        </div>
-        <!-- 我的叠加图（v1.13.538）：用户自上传热力图/截图，仅自己可见 -->
-        <div
-          class="layer-option layer-option-overlay"
-          :class="{ active: visibleOverlayCount > 0 }"
-          role="button"
-          tabindex="0"
-          title="我的叠加图（自上传热力图图层，仅自己可见）"
-          @click="openOverlayManager"
-          @keydown.enter.prevent="openOverlayManager"
-          @keydown.space.prevent="openOverlayManager"
-        >
-          <div class="layer-option-icon" aria-hidden="true">
-            <svg
-              viewBox="0 0 24 24"
-              width="22"
-              height="22"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
-              <path d="M2 12l8.58 3.91a2 2 0 0 0 1.66 0L22 12" />
-              <path d="M2 17l8.58 3.91a2 2 0 0 0 1.66 0L22 17" />
-            </svg>
+      <div v-show="layerPanelExpanded" id="layer-options-body" class="layer-options-body">
+        <div class="layer-options">
+          <div
+            class="layer-option"
+            :class="{ active: baseMapType === 'vec' }"
+            @click="baseMapType = 'vec'"
+          >
+            <img src="/高德地图.jpeg" alt="高德" style="filter:grayscale(1);" />
+            <span>黑白</span>
           </div>
-          <span>叠加图</span>
-          <span v-if="visibleOverlayCount > 0" class="layer-option-badge">{{ visibleOverlayCount }}</span>
+          <div
+            class="layer-option"
+            :class="{ active: baseMapType === 'tencent' }"
+            @click="baseMapType = 'tencent'"
+          >
+            <img src="/腾讯地图.jpeg" alt="腾讯" />
+            <span>标准</span>
+          </div>
+          <div
+            class="layer-option"
+            :class="{ active: baseMapType === 'img' }"
+            @click="baseMapType = 'img'"
+          >
+            <img src="/影像地图.jpeg" alt="影像" />
+            <span>影像</span>
+          </div>
+          <!-- 我的叠加图（v1.13.538）：用户自上传热力图/截图，仅自己可见 -->
+          <div
+            class="layer-option layer-option-overlay"
+            :class="{ active: visibleOverlayCount > 0 }"
+            role="button"
+            tabindex="0"
+            title="我的叠加图（自上传热力图图层，仅自己可见）"
+            @click="openOverlayManager"
+            @keydown.enter.prevent="openOverlayManager"
+            @keydown.space.prevent="openOverlayManager"
+          >
+            <div class="layer-option-icon" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                width="22"
+                height="22"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+                <path d="M2 12l8.58 3.91a2 2 0 0 0 1.66 0L22 12" />
+                <path d="M2 17l8.58 3.91a2 2 0 0 0 1.66 0L22 17" />
+              </svg>
+            </div>
+            <span>叠加图</span>
+            <span v-if="visibleOverlayCount > 0" class="layer-option-badge">{{ visibleOverlayCount }}</span>
+          </div>
+        </div>
+        <!-- v1.13.542：叠加图快捷显隐 —— 不用进管理弹窗，在图层面板点一行即可隐藏/显示 -->
+        <div
+          v-if="overlayStore.overlays.length > 0"
+          class="layer-overlay-quick"
+          role="group"
+          aria-label="我的叠加图显隐"
+        >
+          <button
+            v-for="o in overlayStore.overlays"
+            :key="'oq' + o.id"
+            type="button"
+            class="layer-overlay-row"
+            :class="{ 'is-off': !(o.hasBounds && o.visible), 'is-unbound': !o.hasBounds }"
+            :disabled="!o.hasBounds"
+            :aria-pressed="o.hasBounds ? !!o.visible : undefined"
+            :aria-label="overlayQuickAria(o)"
+            :title="overlayQuickTitle(o)"
+            @click="toggleOverlayVisible(o)"
+          >
+            <span class="layer-overlay-eye" aria-hidden="true">
+              <svg
+                v-if="o.hasBounds && o.visible"
+                viewBox="0 0 24 24"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+              <svg
+                v-else
+                viewBox="0 0 24 24"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                <path d="m2 2 20 20" />
+              </svg>
+            </span>
+            <span class="layer-overlay-name">{{ o.name }}</span>
+            <span class="layer-overlay-state">{{ overlayQuickState(o) }}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -2735,6 +2796,7 @@ let overlayCalibImage = null
 let overlayCalibRect = null
 let overlayCalibMarkers = null
 let overlayCalibNatural = null         // { w, h } 原图像素尺寸
+let overlayCalibSeq = 0                // 配准启动序号：防并发/连点导致旧临时图层组被覆盖后留在图上
 
 const visibleOverlayCount = computed(() =>
   overlayStore.overlays.filter((o) => o.visible && o.hasBounds).length
@@ -2749,9 +2811,39 @@ function openOverlayManager() {
   overlayDialogVisible.value = true
 }
 
+// v1.13.542：图层面板「快捷显隐」——业主反馈配准后图层一直显示、找不到隐藏入口（管理弹窗里的「显示」开关
+// 藏得深，直觉上会去点图层面板的「叠加图」格）。这里在图层面板逐条列出叠加图，点一行即隐藏/显示。
+function overlayQuickState(o) {
+  if (!o || !o.hasBounds) return '未配准'
+  return o.visible ? '显示中' : '已隐藏'
+}
+function overlayQuickAria(o) {
+  const name = (o && o.name) || '叠加图'
+  if (!o || !o.hasBounds) return `${name}：未配准，暂不能显示`
+  return `${o.visible ? '隐藏' : '显示'}叠加图 ${name}`
+}
+function overlayQuickTitle(o) {
+  if (!o || !o.hasBounds) return '尚未在地图上配准，暂不能显示'
+  return o.visible ? '点击隐藏' : '点击显示'
+}
+const overlayToggleBusy = new Set()
+async function toggleOverlayVisible(o) {
+  if (!o || !o.hasBounds || overlayToggleBusy.has(o.id)) return
+  overlayToggleBusy.add(o.id)
+  try {
+    const res = await overlayStore.update(o.id, { visible: !o.visible })
+    if (!res || !res.success) ElMessage.error((res && res.message) || '切换显示失败')
+  } finally {
+    overlayToggleBusy.delete(o.id)
+  }
+}
+
 function removeOverlayCalibLayer() {
+  if (overlayCalibImage && map) {
+    try { if (map.hasLayer(overlayCalibImage)) map.removeLayer(overlayCalibImage) } catch (_) { /* 忽略 */ }
+  }
   if (overlayCalibGroup && map) {
-    try { map.removeLayer(overlayCalibGroup) } catch (_) { /* 忽略 */ }
+    try { if (map.hasLayer(overlayCalibGroup)) map.removeLayer(overlayCalibGroup) } catch (_) { /* 忽略 */ }
   }
   overlayCalibGroup = null
   overlayCalibImage = null
@@ -2878,16 +2970,21 @@ function locateOverlay(overlay) {
 
 async function startOverlayCalibrate(overlay) {
   if (!map || !overlay) return
+  const seq = ++overlayCalibSeq
   overlayDialogVisible.value = false
   removeOverlayCalibLayer()
   overlayCalibrating.value = null
   const url = await overlayStore.ensureUrl(overlay.id)
+  if (seq !== overlayCalibSeq) return   // 期间又发起了新的配准/退出 ⇒ 本次作废，避免旧临时层残留
   if (!url) { ElMessage.error('叠加图图片加载失败'); return }
   overlayCalibNatural = await loadImageNaturalSize(url)
+  if (seq !== overlayCalibSeq) return
   const b = hasOverlayBounds(overlay)
     ? { north: overlay.north, south: overlay.south, east: overlay.east, west: overlay.west }
     : boundsFittedToView(overlayCalibNatural)
   if (!b) return
+  // 双保险：等图期间若已存在临时层（重复触发/退出后重入）先清干净，否则旧组会成为无人引用的孤儿层留在图上
+  removeOverlayCalibLayer()
   overlayCalibrating.value = {
     id: overlay.id,
     name: overlay.name,
@@ -2936,6 +3033,7 @@ function fitOverlayCalibToView() {
 }
 
 async function exitOverlayCalibrate() {
+  overlayCalibSeq++
   removeOverlayCalibLayer()
   overlayCalibrating.value = null
   overlayCalibNatural = null
@@ -12843,6 +12941,7 @@ onUnmounted(() => {
     try { if (map) map.removeLayer(lyr) } catch (_) { /* 忽略 */ }
   }
   overlayLayers.clear()
+  overlayCalibSeq++
   removeOverlayCalibLayer()
   overlayCalibrating.value = null
 
@@ -13227,6 +13326,83 @@ function getHeatmapCellStyle(nums, idx) {
         padding: 2px 0;
       }
     }
+  }
+
+  /* v1.13.542：叠加图快捷显隐（图层面板内逐条开关） */
+  .layer-overlay-quick {
+    padding: 4px 6px 6px;
+    border-top: 1px solid #f0f2f5;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .layer-overlay-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 26px;
+    padding: 3px 4px;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--text-regular);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: #f5f7fb;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--brand-primary);
+      outline-offset: -2px;
+    }
+
+    &.is-off .layer-overlay-name,
+    &.is-off .layer-overlay-eye {
+      color: var(--text-secondary);
+    }
+
+    &.is-unbound {
+      cursor: default;
+
+      &:hover {
+        background: transparent;
+      }
+    }
+  }
+
+  .layer-overlay-eye {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--brand-primary);
+
+    svg {
+      display: block;
+    }
+  }
+
+  .layer-overlay-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .layer-overlay-state {
+    flex-shrink: 0;
+    font-size: 10px;
+    color: var(--text-secondary);
   }
 }
 

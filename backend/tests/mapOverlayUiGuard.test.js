@@ -66,6 +66,28 @@ describe('A. 入口与配准交互', () => {
     expect(seg).toContain('stroke="currentColor"')
     expect(seg).not.toContain('<Picture')
   })
+
+  it('A6 图层面板内叠加图快捷显隐（v1.13.542）：逐条列出、点一行即 update visible；未配准禁用', () => {
+    // 业主反馈：配准后图层一直显示、找不到隐藏入口 —— 图层面板里直接给逐条开关
+    expect(map).toContain('layer-overlay-quick')
+    expect(map).toContain('@click="toggleOverlayVisible(o)"')
+    const i = map.indexOf('async function toggleOverlayVisible')
+    expect(i).toBeGreaterThan(-1)
+    const seg = map.slice(i, i + 520)
+    expect(seg).toContain('o.hasBounds')
+    expect(seg).toContain('overlayStore.update(o.id, { visible: !o.visible })')
+    expect(map).toContain(':disabled="!o.hasBounds"')
+    expect(map).toContain(':aria-pressed="o.hasBounds ? !!o.visible : undefined"')
+    expect(map).toContain('overlayQuickState(o)')
+    expect(map).toContain('overlayQuickAria(o)')
+    expect(map).toContain("return o.visible ? '显示中' : '已隐藏'")
+    const qi = map.indexOf('class="layer-overlay-quick"')
+    expect(qi).toBeGreaterThan(-1)
+    const qseg = map.slice(qi, qi + 2800)
+    expect(qseg).toContain('aria-hidden="true"')
+    expect(qseg).toContain('stroke="currentColor"')
+    expect(qseg).toContain('focusable="false"')
+  })
 })
 
 describe('B. 地图渲染', () => {
@@ -85,6 +107,29 @@ describe('B. 地图渲染', () => {
     expect(map).toContain('overlayStore.fetchOverlays().then(() => { syncOverlayLayers() })')
     expect(map).toContain('overlayLayers.clear()')
     expect(map).toContain('removeOverlayCalibLayer()')
+  })
+
+  it('B4 配准启动防并发 + 清理双保险：旧临时层不会成孤儿留在图上（v1.13.542）', () => {
+    const i = map.indexOf('async function startOverlayCalibrate')
+    const seg = map.slice(i, map.indexOf('function fitOverlayCalibToView', i))
+    expect(seg).toContain('const seq = ++overlayCalibSeq')
+    expect(seg).toContain('if (seq !== overlayCalibSeq) return')
+    const createAt = seg.indexOf('overlayCalibGroup = L.layerGroup().addTo(map)')
+    expect(createAt).toBeGreaterThan(-1)
+    const lastClean = seg.lastIndexOf('removeOverlayCalibLayer()', createAt)
+    // 建组前必须清理一次（在 await ensureUrl / loadImageNaturalSize 之后）
+    expect(lastClean).toBeGreaterThan(seg.indexOf('await overlayStore.ensureUrl'))
+    expect(lastClean).toBeLessThan(createAt)
+    // 再建组前不得先覆盖 overlayCalibrating（否则旧组已脱离引用）
+    expect(seg.lastIndexOf('overlayCalibrating.value = {', createAt)).toBeGreaterThan(lastClean)
+    const j = map.indexOf('async function exitOverlayCalibrate')
+    expect(map.slice(j, j + 200)).toContain('overlayCalibSeq++')
+    expect(map).toContain('overlayCalibSeq++\n  removeOverlayCalibLayer()')
+    // removeOverlayCalibLayer 直接兜底摘掉预览图（不只依赖 layerGroup.onRemove）
+    const k = map.indexOf('function removeOverlayCalibLayer')
+    const rm = map.slice(k, k + 520)
+    expect(rm).toContain('map.hasLayer(overlayCalibImage)')
+    expect(rm).toContain('map.hasLayer(overlayCalibGroup)')
   })
 })
 
@@ -216,5 +261,16 @@ describe('D. 弹窗交互与无障碍', () => {
     expect(map).toContain('aria-label="叠加图透明度"')
     expect(map).toContain('aria-label="北纬"')
     expect(dialog).toContain('aria-label="选择叠加图图片"')
+  })
+
+  it('D6 弹窗「显示」开关：未配准恒显示为关；点击防重入（v1.13.542）', () => {
+    // 未配准行 DB 里 visible 默认为 1 ⇒ 原样绑 o.visible 会显示「开着但点不动」，改为 hasBounds && visible
+    expect(dialog).toContain(':model-value="!!o.hasBounds && o.visible"')
+    const i = dialog.indexOf('async function toggleVisible')
+    expect(i).toBeGreaterThan(-1)
+    const seg = dialog.slice(i, i + 420)
+    expect(seg).toContain('togglingIds')
+    expect(seg).toContain('o.hasBounds')
+    expect(seg).toContain('overlayStore.update(o.id, { visible: !!v })')
   })
 })

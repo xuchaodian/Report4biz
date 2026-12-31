@@ -168,7 +168,7 @@
             <label class="mo-ctrl">
               <span>显示</span>
               <el-switch
-                :model-value="o.visible"
+                :model-value="!!o.hasBounds && o.visible"
                 :disabled="!o.hasBounds"
                 size="small"
                 :aria-label="`显示 ${o.name}`"
@@ -249,6 +249,7 @@ const locatingName = ref('')
 const locateResult = ref(null)
 const applyingLocate = ref(false)
 const opacityTimers = new Map()
+const togglingIds = new Set()
 
 const MAX_BYTES = 10 * 1024 * 1024
 const ACCEPT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
@@ -398,8 +399,14 @@ async function submitUpload(autoLocate = false) {
 }
 
 async function toggleVisible(o, v) {
-  const res = await overlayStore.update(o.id, { visible: v })
-  if (!res.success) ElMessage.error(res.message || '保存失败')
+  if (!o || !o.hasBounds || togglingIds.has(o.id)) return
+  togglingIds.add(o.id)
+  try {
+    const res = await overlayStore.update(o.id, { visible: !!v })
+    if (!res.success) ElMessage.error(res.message || '保存失败')
+  } finally {
+    togglingIds.delete(o.id)
+  }
 }
 
 function changeOpacity(o, v) {
