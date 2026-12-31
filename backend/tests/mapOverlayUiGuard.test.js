@@ -53,6 +53,19 @@ describe('A. 入口与配准交互', () => {
     expect(fn).toContain('东经必须大于西经')
     expect(fn).toContain('overlayStore.update(c.id')
   })
+  it('A5 图层面板可折叠（默认收起，aria-expanded 同步）；叠加图按钮为叠层 SVG 图标', () => {
+    expect(map).toContain('layer-switcher-header')
+    expect(map).toContain(':aria-expanded="layerPanelExpanded"')
+    expect(map).toContain('@click="layerPanelExpanded = !layerPanelExpanded"')
+    expect(map).toContain('v-show="layerPanelExpanded"')
+    expect(map).toMatch(/const layerPanelExpanded = ref\(false\)/)
+    const i = map.indexOf('class="layer-option layer-option-overlay"')
+    expect(i).toBeGreaterThan(-1)
+    const seg = map.slice(i, i + 1800)
+    expect(seg).toContain('<svg')
+    expect(seg).toContain('stroke="currentColor"')
+    expect(seg).not.toContain('<Picture')
+  })
 })
 
 describe('B. 地图渲染', () => {

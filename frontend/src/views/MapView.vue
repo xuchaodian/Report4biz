@@ -975,10 +975,25 @@
       </span>
     </div>
 
-    <!-- 图层控制面板 - 右下角 -->
+    <!-- 图层控制面板 - 右下角（v1.13.539：可折叠，默认收起；展开后显示底图与叠加图入口） -->
     <div class="layer-switcher">
-      <div class="layer-switcher-title">图层</div>
-      <div class="layer-options">
+      <button
+        type="button"
+        class="layer-switcher-header"
+        :aria-expanded="layerPanelExpanded"
+        aria-controls="layer-options-body"
+        :title="layerPanelExpanded ? '收起图层选项' : '展开图层选项'"
+        @click="layerPanelExpanded = !layerPanelExpanded"
+      >
+        <span class="layer-switcher-title">图层</span>
+        <span
+          v-if="!layerPanelExpanded && visibleOverlayCount > 0"
+          class="layer-switcher-count"
+          aria-hidden="true"
+        >{{ visibleOverlayCount }}</span>
+        <span class="layer-switcher-arrow" :class="{ expanded: layerPanelExpanded }" aria-hidden="true">▼</span>
+      </button>
+      <div v-show="layerPanelExpanded" id="layer-options-body" class="layer-options">
         <div
           class="layer-option"
           :class="{ active: baseMapType === 'vec' }"
@@ -1014,7 +1029,24 @@
           @keydown.enter.prevent="openOverlayManager"
           @keydown.space.prevent="openOverlayManager"
         >
-          <div class="layer-option-icon"><el-icon><Picture /></el-icon></div>
+          <div class="layer-option-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              width="22"
+              height="22"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+              <path d="M2 12l8.58 3.91a2 2 0 0 0 1.66 0L22 12" />
+              <path d="M2 17l8.58 3.91a2 2 0 0 0 1.66 0L22 17" />
+            </svg>
+          </div>
           <span>叠加图</span>
           <span v-if="visibleOverlayCount > 0" class="layer-option-badge">{{ visibleOverlayCount }}</span>
         </div>
@@ -2012,7 +2044,7 @@ import 'element-plus/es/components/message-box/style/css'
 import {
   Location, Connection, Coordinate, Crop, FullScreen,
   Delete, View, Grid, DataLine, DataAnalysis, Aim, Search, Flag, Shop, ArrowLeft, Collection, LocationFilled, Edit, Close, CopyDocument, Loading, MapLocation, Lock, Unlock,
-  Compass, OfficeBuilding, User, Picture
+  Compass, OfficeBuilding, User
 } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import L from 'leaflet'
@@ -2691,6 +2723,7 @@ watch([showBusinessLayer, showCompetitorLayer, showBrandStoreLayer, showShopping
 // 入口＝右下「图层」面板第 4 格「叠加图」→ 管理弹窗（上传/显隐/透明度/删除/配准）。
 // 配准形态：地图上临时层 = 预览图（可改透明度）+ 蓝色虚线框 + 4 个可拖拽角手柄，
 //   拖动角手柄（或直接改四至数值）实时改 bounds，保存后写库并转为常规 imageOverlay。
+const layerPanelExpanded = ref(false) // 右下「图层」面板：默认折叠，点标题展开（v1.13.539）
 const overlayStore = useMapOverlayStore()
 const overlayDialogVisible = ref(false)
 const overlayCalibrating = ref(null)   // { id, name, north, south, east, west, opacity }
@@ -13080,21 +13113,69 @@ function getHeatmapCellStyle(nums, idx) {
   bottom: 10px;
   right: 10px;
   background: white;
-  border-radius: 4px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
   z-index: 1000;
   overflow: hidden;
 
-  .layer-switcher-title {
+  .layer-switcher-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 30px;
     padding: 6px 10px;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    line-height: 1.2;
+    text-align: left;
+    cursor: pointer;
+    user-select: none;
+
+    &:hover {
+      background: #f5f7fb;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--brand-primary);
+      outline-offset: -2px;
+    }
+  }
+
+  .layer-switcher-title {
     font-size: 12px;
-    color: #666;
-    border-bottom: 1px solid #eee;
+    color: var(--text-regular);
+  }
+
+  .layer-switcher-count {
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--brand-primary);
+    color: #fff;
+    font-size: 10px;
+    text-align: center;
+  }
+
+  .layer-switcher-arrow {
+    font-size: 10px;
+    color: var(--text-secondary);
+    transition: transform 0.2s;
+    transform: rotate(-90deg);
+  }
+
+  .layer-switcher-arrow.expanded {
+    transform: rotate(0deg);
   }
 
   .layer-options {
     display: flex;
     padding: 6px;
+    border-top: 1px solid #eee;
 
     .layer-option {
       width: 52px;
@@ -13925,6 +14006,10 @@ function getHeatmapCellStyle(nums, idx) {
     justify-content: center;
     color: var(--brand-primary);
     font-size: 22px;
+
+    svg {
+      display: block;
+    }
   }
 
   .layer-option-badge {
