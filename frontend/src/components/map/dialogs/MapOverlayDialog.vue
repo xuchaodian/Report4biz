@@ -13,10 +13,21 @@
         <span class="dhf-icon" style="background:#e8f1ff;color:#2563eb;"><AppIcon><Picture /></AppIcon></span>
         <div>
           <div class="dhf-title">我的叠加图</div>
-          <div class="dhf-sub">上传热力图 / 地图截图，在图上配准后叠加显示；仅自己可见</div>
+          <div class="dhf-sub">上传热力图 / 地图截图，自动识别或手动配准后叠加显示；仅自己可见</div>
         </div>
       </div>
     </template>
+
+    <!-- 数据外发开关（v1.13.541）：自动识别会把上传的图片发给火山方舟识图。
+         与「AI 选址建议」共用同一个开关偏好（utils/aiEgress.js 唯一实现，⛔ 不自己读写 localStorage）。 -->
+    <div class="mo-egress-bar">
+      <el-switch
+        v-model="aiEgressAllowed"
+        size="small"
+        aria-label="允许将图片发送至第三方 AI（火山方舟）自动识别定位"
+      />
+      <span class="mo-egress-text">允许将上传的图片发送至第三方 AI（火山方舟）自动识别地标并配准定位</span>
+    </div>
 
     <!-- 上传区 -->
     <div class="mo-upload">
@@ -34,10 +45,13 @@
           placeholder="叠加图名称（可选，默认取文件名）"
           aria-label="叠加图名称"
         />
-        <el-button type="primary" :loading="uploading" @click="submitUpload">
-          {{ coordsParsed.bounds ? '上传并自动配准' : '上传并配准' }}
+        <el-button type="primary" :loading="uploading || locating" @click="submitUpload(true)">
+          上传并自动识别定位
         </el-button>
-        <el-button text @click="cancelPick">取消</el-button>
+        <el-button :loading="uploading" :disabled="locating" @click="submitUpload(false)">
+          {{ coordsParsed.bounds ? '按四角坐标配准' : '上传并配准' }}
+        </el-button>
+        <el-button text :disabled="uploading || locating" @click="cancelPick">取消</el-button>
       </div>
       <!-- 四角坐标（v1.13.540）：粘上图片角点经纬度 ⇒ 上传即完成配准，不用再拖手柄 -->
       <div v-if="picked" class="mo-coords">
@@ -67,6 +81,65 @@
         tabindex="-1"
         @change="onFileChange"
       />
+    </div>
+
+    <!-- 自动识别结果（v1.13.541）：只给建议四至，用户点「应用配准并定位」后才落库并 fitBounds -->
+    <div
+      v-if="locating || locateResult"
+      class="mo-locate-panel"
+      :class="{ 'is-ok': locateResult && locateResult.ok, 'is-fail': locateResult && !locateResult.ok }"
+    >
+      <div v-if="locating" class="mo-locate-loading">
+        <el-icon class="is-loading"><Loading /></el-icon>
+        <span>正在识别图中地标并匹配地图坐标（约 10~30 秒）{{ locatingName ? `：${locatingName}` : '' }}</span>
+      </div>
+      <template v-else-if="locateResult && locateResult.ok">
+        <div class="mo-locate-head">
+          <el-icon class="mo-locate-ok-icon"><CircleCheck /></el-icon>
+          <span class="mo-locate-title">识别完成：{{ locateResult.overlayName }}</span>
+          <span class="mo-locate-stat">
+            匹配 {{ locateResult.data.matchedCount }} / {{ locateResult.data.total }} 个地标，平均残差约 {{ locateResult.data.residualMeters }} 米
+          </span>
+        </div>
+        <div class="mo-locate-bounds">
+          建议四至（GCJ-02）：北 {{ fmt(locateResult.data.bounds.north) }} · 南 {{ fmt(locateResult.data.bounds.south) }} · 西 {{ fmt(locateResult.data.bounds.west) }} · 东 {{ fmt(locateResult.data.bounds.east) }}
+        </div>
+        <div class="mo-locate-tags">
+          <el-tag
+            v-for="(l, idx) in locateResult.data.inliers"
+            :key="'in' + idx"
+            size="small"
+            type="success"
+            effect="plain"
+            class="mo-locate-tag"
+          >
+            {{ l.name }}<span class="mo-locate-tag-r">{{ l.residualMeters }}m</span>
+          </el-tag>
+          <el-tag
+            v-for="(l, idx) in locateResult.data.outliers"
+            :key="'out' + idx"
+            size="small"
+            type="info"
+            effect="plain"
+            class="mo-locate-tag"
+          >{{ l.name }}（未采用）</el-tag>
+        </div>
+        <div class="mo-locate-actions">
+          <el-button type="primary" size="small" :loading="applyingLocate" @click="applyLocate">应用配准并定位</el-button>
+          <el-button size="small" text @click="dismissLocateResult">放弃</el-button>
+          <span class="mo-locate-tip">应用后可继续在地图上拖四角手柄微调</span>
+        </div>
+      </template>
+      <template v-else-if="locateResult">
+        <div class="mo-locate-fail-head">
+          <el-icon class="mo-locate-fail-icon"><WarningFilled /></el-icon>
+          <span class="mo-locate-title">自动识别未完成：{{ locateResult.overlayName }}</span>
+        </div>
+        <div class="mo-locate-fail-msg">{{ locateResult.message }}</div>
+        <div class="mo-locate-actions">
+          <el-button size="small" text @click="dismissLocateResult">知道了</el-button>
+        </div>
+      </template>
     </div>
 
     <!-- 我的叠加图列表 -->
@@ -121,7 +194,16 @@
           </div>
         </div>
         <div class="mo-actions">
-          <el-button size="small" type="primary" plain @click="$emit('calibrate', o)">
+          <el-button
+            size="small"
+            type="primary"
+            :loading="locating && locatingId === o.id"
+            :disabled="locating && locatingId !== o.id"
+            @click="runAutoLocate(o)"
+          >
+            自动识别
+          </el-button>
+          <el-button size="small" type="primary" plain :disabled="locating" @click="$emit('calibrate', o)">
             {{ o.hasBounds ? '重新配准' : '配准' }}
           </el-button>
           <el-button size="small" text @click="renameOverlay(o)">重命名</el-button>
@@ -140,10 +222,12 @@
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Picture } from '@element-plus/icons-vue'
+import { Picture, Loading, CircleCheck, WarningFilled } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useMapOverlayStore } from '@/stores/mapOverlay'
 import { parseCornerCoords } from '@/utils/overlayBounds.js'
+// v1.13.541：自动识别会把图片外发火山方舟 —— 知情提示 + 开关统一走 utils/aiEgress（唯一实现）
+import { useAiEgressAllowed, ensureOverlayEgressConsent } from '@/utils/aiEgress'
 
 const props = defineProps({
   visible: Boolean
@@ -151,12 +235,19 @@ const props = defineProps({
 const emit = defineEmits(['update:visible', 'calibrate', 'locate'])
 
 const overlayStore = useMapOverlayStore()
+const { aiEgressAllowed } = useAiEgressAllowed()
 
 const fileInputRef = ref(null)
 const picked = ref(null)
 const newName = ref('')
 const coordsText = ref('')
 const uploading = ref(false)
+// v1.13.541：自动识别状态（结果只给建议，确认后才落库）
+const locating = ref(false)
+const locatingId = ref(null)
+const locatingName = ref('')
+const locateResult = ref(null)
+const applyingLocate = ref(false)
 const opacityTimers = new Map()
 
 const MAX_BYTES = 10 * 1024 * 1024
@@ -200,15 +291,85 @@ function cancelPick() {
   clearPicked()
 }
 
-async function submitUpload() {
-  if (!picked.value || uploading.value) return
-  // 填了四角坐标 ⇒ 解析成四至随上传一起提交，成功后直接落图；未填 ⇒ 走拖手柄配准
+/** 自动识别的外发门禁：开关关着 ⇒ 直接拦截；首次 ⇒ 弹知情确认（取消则中止，不调模型） */
+async function ensureLocateEgressConsent() {
+  if (!aiEgressAllowed.value) {
+    ElMessage.warning('已关闭「允许将图片发送至第三方 AI」，请打开弹窗顶部的开关后再试')
+    return false
+  }
+  return await ensureOverlayEgressConsent()
+}
+
+/**
+ * 自动识别定位（v1.13.541）：
+ * @param {object} o 叠加图行
+ * @param {boolean} [checkConsent=true] 上传后自动触发时为 false（上传前已过门禁）
+ */
+async function runAutoLocate(o, checkConsent = true) {
+  if (!o || locating.value) return
+  if (checkConsent && !(await ensureLocateEgressConsent())) return
+  locating.value = true
+  locatingId.value = o.id
+  locatingName.value = o.name
+  locateResult.value = null
+  try {
+    const res = await overlayStore.autoLocate(o.id)
+    if (res.success) {
+      locateResult.value = { ok: true, overlayId: o.id, overlayName: o.name, data: res.data }
+      ElMessage.success('识别完成，请确认后应用配准')
+    } else {
+      locateResult.value = { ok: false, overlayId: o.id, overlayName: o.name, message: res.message || '自动识别失败' }
+    }
+  } finally {
+    locating.value = false
+    locatingId.value = null
+    locatingName.value = ''
+  }
+}
+
+function dismissLocateResult() {
+  locateResult.value = null
+}
+
+/** 应用自动识别结果：写入四至并置为显示 → 关弹窗并让地图 fitBounds 到该范围 */
+async function applyLocate() {
+  const r = locateResult.value
+  if (!r || !r.ok || applyingLocate.value) return
+  const b = r.data && r.data.bounds
+  if (!b) return
+  applyingLocate.value = true
+  try {
+    const res = await overlayStore.update(r.overlayId, {
+      north: b.north,
+      south: b.south,
+      east: b.east,
+      west: b.west,
+      visible: true
+    })
+    if (!res.success) {
+      ElMessage.error(res.message || '保存配准失败')
+      return
+    }
+    locateResult.value = null
+    ElMessage.success('已自动配准并显示')
+    emit('update:visible', false)
+    emit('locate', res.data)
+  } finally {
+    applyingLocate.value = false
+  }
+}
+
+async function submitUpload(autoLocate = false) {
+  if (!picked.value || uploading.value || locating.value) return
+  // 填了四角坐标 ⇒ 解析成四至随上传一起提交，成功后直接落图；未填 ⇒ 拖手柄配准或自动识别
   const parsed = coordsParsed.value
   if (coordsText.value.trim() && parsed.error) {
     ElMessage.warning(parsed.error)
     return
   }
   const bounds = parsed.bounds
+  // 自动识别会把图片外发到第三方 AI ⇒ 上传前先过开关 + 知情确认（取消就什么都不发）
+  if (autoLocate && !bounds && !(await ensureLocateEgressConsent())) return
   uploading.value = true
   try {
     const res = await overlayStore.upload(picked.value, newName.value, bounds)
@@ -219,11 +380,15 @@ async function submitUpload() {
     const row = res.data
     clearPicked()
     await overlayStore.ensureUrl(row.id)
-    emit('update:visible', false)
     if (bounds) {
+      emit('update:visible', false)
       ElMessage.success('已按四角坐标完成配准并显示')
       emit('locate', row)
+    } else if (autoLocate) {
+      // 留在弹窗内跑自动识别（结果 / 失败都显示在结果面板，用户确认后再落库）
+      await runAutoLocate(row, false)
     } else {
+      emit('update:visible', false)
       ElMessage.success('上传成功，请在地图上拖动四角手柄配准')
       emit('calibrate', row)
     }
@@ -281,6 +446,7 @@ async function deleteOverlay(o) {
 watch(() => props.visible, async (val) => {
   if (!val) {
     clearPicked()
+    locateResult.value = null
     return
   }
   await overlayStore.fetchOverlays()
@@ -300,6 +466,105 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.mo-egress-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: #f6f8fc;
+  border: 1px solid #e6edf8;
+  border-radius: 6px;
+}
+.mo-egress-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.mo-locate-panel {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #dbe7fb;
+  background: #f8fbff;
+}
+.mo-locate-panel.is-ok {
+  border-color: #cdeacd;
+  background: #f6fbf6;
+}
+.mo-locate-panel.is-fail {
+  border-color: #f5d3ce;
+  background: #fdf7f6;
+}
+.mo-locate-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-regular);
+}
+.mo-locate-head,
+.mo-locate-fail-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mo-locate-ok-icon {
+  color: #1a7f37;
+  font-size: 16px;
+}
+.mo-locate-fail-icon {
+  color: #c0392b;
+  font-size: 16px;
+}
+.mo-locate-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.mo-locate-stat {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mo-locate-bounds {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-regular);
+  line-height: 1.5;
+  word-break: break-all;
+}
+.mo-locate-tags {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.mo-locate-tag-r {
+  margin-left: 4px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.mo-locate-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mo-locate-tip {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mo-locate-fail-msg {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-regular);
+  line-height: 1.6;
+}
 .mo-upload {
   border: 1px dashed #c7d7f5;
   border-radius: 8px;

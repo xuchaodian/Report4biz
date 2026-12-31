@@ -32,6 +32,10 @@ import { fileURLToPath } from 'url'
 import { dirname } from 'path'
 import { getDb } from '../models/database.js'
 import { authenticate } from '../middleware/auth.js'
+import { overLimit } from '../utils/rateLimit.js'
+import { ARK_API_KEY, AMAP_KEY } from '../config.js'
+import { getGlobalMonthlyTokens, AI_GLOBAL_MONTHLY_TOKEN_CAP, loadAiUser, isAdmin } from '../utils/aiQuota.js'
+import { recognizeAndLocate, MAX_AUTO_LOCATE_BYTES } from '../utils/overlayLocate.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -255,6 +259,93 @@ router.get('/:id/image', (req, res) => {
   } catch (e) {
     console.error('[map-overlays] 读图失败:', e.message)
     res.status(500).json({ success: false, message: '读取叠加图失败' })
+  }
+})
+
+// ── 自动识别定位（v1.13.541）：豆包视觉读图上地标 → 高德查坐标 → RANSAC 拟合四至 ──
+//   ⚠️ 只返回建议四至，**不写库**；用户在前端确认后再走 `PUT /:id`（⛔ 不静默保存错误结果）。
+//   ⚠️ 外发：图片会发送至火山方舟并留痕到 ai_egress_log（前端有知情提示 + aiEgress 开关）。
+//   ⚠️ 每小时次数上限防刷（豆包视觉约 ¥0.03/次、高德检索约 15 次/张）。
+export const MAX_LOCATE_PER_HOUR = 20
+router.post('/:id/auto-locate', async (req, res) => {
+  try {
+    const userId = req.user.id
+    if (overLimit(`overlay-locate:${userId}`, MAX_LOCATE_PER_HOUR, 60 * 60 * 1000)) {
+      return res.status(429).json({ success: false, message: `自动识别每小时最多 ${MAX_LOCATE_PER_HOUR} 次，请稍后再试` })
+    }
+    if (!ARK_API_KEY || !AMAP_KEY) {
+      return res.status(503).json({ success: false, message: '自动识别服务未配置（缺少 AI 或地图 Key），请改用四角坐标或手柄配准' })
+    }
+    const row = getOwnRow(req.params.id, userId)
+    if (!row) return res.status(404).json({ success: false, message: '叠加图不存在' })
+    if (!ALLOWED_FILE_KEY.test(String(row.file_key || ''))) {
+      return res.status(404).json({ success: false, message: '叠加图文件不存在' })
+    }
+    const absPath = path.resolve(overlayDir(), row.file_key)
+    if (!fs.existsSync(absPath)) return res.status(404).json({ success: false, message: '叠加图文件不存在' })
+    const buffer = fs.readFileSync(absPath)
+    if (buffer.length > MAX_AUTO_LOCATE_BYTES) {
+      return res.status(400).json({ success: false, message: `图片超过 ${MAX_AUTO_LOCATE_BYTES / 1024 / 1024}MB，请压缩后再上传识别` })
+    }
+    const db = getDb()
+    const user = loadAiUser(db, userId)
+    if (user && !isAdmin(user) && getGlobalMonthlyTokens(db) >= AI_GLOBAL_MONTHLY_TOKEN_CAP) {
+      return res.status(503).json({ success: false, message: '本月全站 AI 用量已达预算上限，自动识别临时停用，下月 1 日自动恢复' })
+    }
+    // 外发审计留痕：先记再调（图片一旦发出即已外发，失败也要留痕）
+    try {
+      db.prepare('INSERT INTO ai_egress_log (user_id, endpoint, payload_chars) VALUES (?, ?, ?)')
+        .run(userId, 'overlay-locate', Math.ceil((buffer.length * 4) / 3))
+      console.log(`[AI-Egress] user=${userId} endpoint=overlay-locate overlay=${row.id} bytes=${buffer.length} → ark.cn-beijing.volces.com`)
+    } catch (e) {
+      console.error('[map-overlays] 记录外发日志失败:', e.message)
+    }
+    const cityHint = String((req.body && req.body.city) || '').trim().slice(0, 20)
+    const result = await recognizeAndLocate({ buffer, mime: row.mime || 'image/png', cityHint })
+    // token 用量留账：endpoint='overlay-locate' 不在 AI_COUNTED_ENDPOINTS 内 ⇒ 不扣「AI 助手次数」，只计入成本
+    const totalTokens = Number(result?.usage?.total_tokens) || 0
+    if (totalTokens > 0) {
+      try {
+        db.prepare('INSERT INTO ai_usage (user_id, tokens_used, endpoint) VALUES (?, ?, ?)').run(userId, totalTokens, 'overlay-locate')
+      } catch (e) {
+        console.error('[map-overlays] 记录 token 用量失败:', e.message)
+      }
+    }
+    if (!result.ok) {
+      const status = result.code === 'UPSTREAM' || result.code === 'BAD_AI_OUTPUT' ? 502 : 422
+      return res.status(status).json({
+        success: false,
+        code: result.code,
+        message: result.message,
+        data: {
+          city: result.city || '',
+          total: result.total || 0,
+          matchedCount: result.matchedCount || 0,
+          inliers: result.inliers || [],
+          outliers: result.outliers || [],
+          unresolved: result.unresolved || []
+        }
+      })
+    }
+    res.json({
+      success: true,
+      data: {
+        overlayId: row.id,
+        city: result.city || '',
+        bounds: result.bounds,
+        total: result.total,
+        matchedCount: result.matchedCount,
+        inliers: result.inliers,
+        outliers: result.outliers,
+        unresolved: result.unresolved,
+        residualMeters: result.residualMeters,
+        residualRms: result.residualRms,
+        model: result.model
+      }
+    })
+  } catch (e) {
+    console.error('[map-overlays] 自动识别失败:', e.message)
+    res.status(500).json({ success: false, message: '自动识别失败，请稍后重试或改用四角坐标/手柄配准' })
   }
 })
 

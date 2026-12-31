@@ -36,6 +36,14 @@ export const AI_EGRESS_NOTICE_TEXT =
   '与周边环境要素发送至第三方大模型服务（火山方舟）用于生成分析，该行为会被系统留痕。是否继续？'
 export const AI_EGRESS_NOTICE_TITLE = '数据外发提示'
 
+// v1.13.541：叠加图「自动识别定位」的外发知情 —— 外发的是**用户上传的图片**，
+//   与「AI 选址建议」（外发人口摘要）不是同一件事，所以单独一个「已读过」标记与文案；
+//   ⚠️ 开关仍共用 AI_EGRESS_ALLOWED_KEY（关了就是关了，⛔ 不能两个功能各管一个开关）。
+export const AI_EGRESS_OVERLAY_NOTICE_KEY = 'aiEgressNoticeSeen_overlay_v1'
+export const AI_EGRESS_OVERLAY_NOTICE_TEXT =
+  '自动识别定位会将您上传的这张图片发送至第三方大模型服务（火山方舟）用于识别图中地标文字，' +
+  '并由高德地图解析地标坐标以计算配准范围，该行为会被系统留痕。是否继续？'
+
 /** 当前是否允许外发（默认允许；只有显式 '0' 才算关闭） */
 export function isAiEgressAllowed() {
   try {
@@ -52,20 +60,40 @@ export function setAiEgressAllowed(v) {
   } catch (e) { /* 隐私模式：忽略 */ }
 }
 
-/** 是否已经看过知情提示 */
-export function hasSeenAiEgressNotice() {
+/** 是否已经看过某条知情提示（key 缺省＝AI 选址建议那条） */
+function hasSeenNotice(key) {
   try {
-    return localStorage.getItem(AI_EGRESS_NOTICE_KEY) === '1'
+    return localStorage.getItem(key) === '1'
   } catch (e) {
     return false
   }
 }
 
+/** 标记某条知情提示已确认（同意后才写） */
+function markNoticeSeen(key) {
+  try {
+    localStorage.setItem(key, '1')
+  } catch (e) { /* 忽略 */ }
+}
+
+/** 是否已经看过知情提示（AI 选址建议） */
+export function hasSeenAiEgressNotice() {
+  return hasSeenNotice(AI_EGRESS_NOTICE_KEY)
+}
+
 /** 标记已知情（同意后才写） */
 export function markAiEgressNoticeSeen() {
-  try {
-    localStorage.setItem(AI_EGRESS_NOTICE_KEY, '1')
-  } catch (e) { /* 忽略 */ }
+  markNoticeSeen(AI_EGRESS_NOTICE_KEY)
+}
+
+/** 叠加图自动识别：是否已看过知情提示 */
+export function hasSeenOverlayEgressNotice() {
+  return hasSeenNotice(AI_EGRESS_OVERLAY_NOTICE_KEY)
+}
+
+/** 叠加图自动识别：标记已知情 */
+export function markOverlayEgressNoticeSeen() {
+  markNoticeSeen(AI_EGRESS_OVERLAY_NOTICE_KEY)
 }
 
 /**
@@ -86,18 +114,34 @@ async function defaultConfirm(text, title) {
 /**
  * 确保用户已对外发作过知情确认。返回 false 表示用户取消/关闭 ⇒ 调用方必须中止。
  * @param {(text:string, title:string)=>Promise<any>} [confirmFn] 供单测注入；生产不传
+ * @param {{noticeKey?:string, text?:string, title?:string}} [opts] 场景化文案（缺省＝AI 选址建议）
  * @returns {Promise<boolean>}
  */
-export async function ensureAiEgressConsent(confirmFn) {
-  if (hasSeenAiEgressNotice()) return true
+export async function ensureAiEgressConsent(confirmFn, opts = {}) {
+  const key = opts.noticeKey || AI_EGRESS_NOTICE_KEY
+  const text = opts.text || AI_EGRESS_NOTICE_TEXT
+  const title = opts.title || AI_EGRESS_NOTICE_TITLE
+  if (hasSeenNotice(key)) return true
   try {
-    await (confirmFn || defaultConfirm)(AI_EGRESS_NOTICE_TEXT, AI_EGRESS_NOTICE_TITLE)
-    markAiEgressNoticeSeen()
+    await (confirmFn || defaultConfirm)(text, title)
+    markNoticeSeen(key)
     return true
   } catch (e) {
     // 取消 / 关闭 ⇒ 不写标记（下次还要问），调用方中止、不消耗 AI 额度
     return false
   }
+}
+
+/**
+ * 叠加图「自动识别定位」的知情确认（外发的是上传的图片，文案与标记独立于 AI 选址建议）。
+ * 开关仍由 `isAiEgressAllowed()` / `useAiEgressAllowed()` 统一控制。
+ */
+export async function ensureOverlayEgressConsent(confirmFn) {
+  return ensureAiEgressConsent(confirmFn, {
+    noticeKey: AI_EGRESS_OVERLAY_NOTICE_KEY,
+    text: AI_EGRESS_OVERLAY_NOTICE_TEXT,
+    title: AI_EGRESS_NOTICE_TITLE
+  })
 }
 
 /**
@@ -113,10 +157,14 @@ export function useAiEgressAllowed() {
 export default {
   AI_EGRESS_ALLOWED_KEY,
   AI_EGRESS_NOTICE_KEY,
+  AI_EGRESS_OVERLAY_NOTICE_KEY,
   isAiEgressAllowed,
   setAiEgressAllowed,
   hasSeenAiEgressNotice,
   markAiEgressNoticeSeen,
+  hasSeenOverlayEgressNotice,
+  markOverlayEgressNoticeSeen,
   ensureAiEgressConsent,
+  ensureOverlayEgressConsent,
   useAiEgressAllowed
 }

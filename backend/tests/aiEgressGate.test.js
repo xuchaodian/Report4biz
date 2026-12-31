@@ -138,3 +138,37 @@ describe('D. 源码守卫：两个入口共用一份实现', () => {
     expect(iSwitch).toBeLessThan(iRef)   // 开关在前 ⇒ 不在导出容器内
   })
 })
+
+describe('E. 叠加图自动识别（v1.13.541）：共用开关、独立知情', () => {
+  it('E1 叠加图知情用独立标记与文案；未确认要弹框，取消不写标记', async () => {
+    expect(mod.AI_EGRESS_OVERLAY_NOTICE_KEY).toBe('aiEgressNoticeSeen_overlay_v1')
+    expect(mod.AI_EGRESS_OVERLAY_NOTICE_TEXT).toContain('图片发送至第三方大模型服务')
+    let called = 0
+    const ok = await mod.ensureOverlayEgressConsent(async (text) => { called++; expect(text).toBe(mod.AI_EGRESS_OVERLAY_NOTICE_TEXT) })
+    expect(ok).toBe(true)
+    expect(called).toBe(1)
+    expect(mod.hasSeenOverlayEgressNotice()).toBe(true)
+    // 不影响 AI 选址建议那条
+    expect(mod.hasSeenAiEgressNotice()).toBe(false)
+  })
+
+  it('E2 已确认过叠加图知情 ⇒ 不再弹框；开关仍共用 aiEgressAllowed_v1', async () => {
+    mod.markOverlayEgressNoticeSeen()
+    let called = 0
+    const ok = await mod.ensureOverlayEgressConsent(async () => { called++ })
+    expect(ok).toBe(true)
+    expect(called).toBe(0)
+    mod.setAiEgressAllowed(false)
+    expect(mod.isAiEgressAllowed()).toBe(false)
+    mod.setAiEgressAllowed(true)
+    expect(mod.isAiEgressAllowed()).toBe(true)
+  })
+
+  it('E3 叠加图弹窗必须接本模块（开关 + 知情），不许自己写一份', () => {
+    const code = fs.readFileSync(path.join(SRC, 'components/map/dialogs/MapOverlayDialog.vue'), 'utf8')
+    expect(code).toMatch(/from '@\/utils\/aiEgress'/)
+    expect(code).toMatch(/useAiEgressAllowed\(\)/)
+    expect(code).toMatch(/ensureOverlayEgressConsent\(\)/)
+    expect(code).not.toMatch(/getItem\(\s*['"]aiEgressAllowed_v1/)
+  })
+})

@@ -157,6 +157,58 @@ describe('D. 弹窗交互与无障碍', () => {
     expect(seg).toContain('fitBounds')
   })
 
+  it('D4 自动识别定位（v1.13.541）：外发开关+知情在前；结果只给建议，确认后才 update+fitBounds', () => {
+    // 外发控制：唯一实现 utils/aiEgress（⛔ 不许自己读写 localStorage 键）
+    expect(dialog).toContain("from '@/utils/aiEgress'")
+    expect(dialog).toContain('useAiEgressAllowed()')
+    expect(dialog).toContain('ensureOverlayEgressConsent')
+    expect(dialog).toContain('aria-label="允许将图片发送至第三方 AI（火山方舟）自动识别定位"')
+    expect(dialog).not.toMatch(/getItem\(\s*['"]aiEgressAllowed_v1/)
+    expect(dialog).not.toMatch(/setItem\(\s*['"]aiEgressAllowed_v1/)
+    // 门禁顺序：先开关/知情，再调模型
+    const iGate = dialog.indexOf('async function ensureLocateEgressConsent')
+    expect(iGate).toBeGreaterThan(-1)
+    const gate = dialog.slice(iGate, iGate + 420)
+    expect(gate).toContain('aiEgressAllowed.value')
+    expect(gate).toContain('ensureOverlayEgressConsent()')
+    const iRun = dialog.indexOf('async function runAutoLocate')
+    const run = dialog.slice(iRun, dialog.indexOf('function dismissLocateResult', iRun))
+    expect(run.indexOf('ensureLocateEgressConsent()')).toBeGreaterThan(-1)
+    expect(run.indexOf('overlayStore.autoLocate')).toBeGreaterThan(run.indexOf('ensureLocateEgressConsent()'))
+    // 结果面板 + 确认落库（⛔ 自动识别接口本身不写库，必须用户点「应用配准并定位」）
+    expect(dialog).toContain('mo-locate-panel')
+    expect(dialog).toContain('应用配准并定位')
+    const iApply = dialog.indexOf('async function applyLocate')
+    const apply = dialog.slice(iApply, dialog.indexOf('async function submitUpload', iApply))
+    expect(apply).toContain('overlayStore.update(')
+    expect(apply.indexOf('emit(\'locate\', res.data)')).toBeGreaterThan(apply.indexOf('overlayStore.update('))
+    // 上传按钮显式传参（⛔ @click="submitUpload" 会把 MouseEvent 当 autoLocate=true）
+    expect(dialog).toContain('@click="submitUpload(true)"')
+    expect(dialog).toContain('@click="submitUpload(false)"')
+    expect(dialog).not.toContain('@click="submitUpload"')
+    // store 走自动识别接口，超时放宽到 120s（视觉识别要 10~30s）
+    expect(store).toContain('async function autoLocate(id, city)')
+    expect(store).toContain('/map-overlays/${id}/auto-locate`')
+    expect(store).toContain('timeout: 120000')
+  })
+
+  it('D5 后端自动识别路由：登录态+归属校验+外发留痕+限频，且不写库', () => {
+    const route = read('backend/src/routes/mapOverlays.js')
+    expect(route).toContain("router.post('/:id/auto-locate'")
+    const i = route.indexOf("router.post('/:id/auto-locate'")
+    const body = route.slice(i, route.indexOf("router.put('/:id'", i))
+    expect(body).toContain('getOwnRow(req.params.id, userId)')
+    expect(body).toContain('ai_egress_log')
+    expect(body).toContain('overlay-locate')
+    expect(body).toContain('overLimit(')
+    expect(body).toContain('recognizeAndLocate(')
+    // ⛔ 自动识别只给建议：路由内不得出现写 map_overlays 的 SQL
+    expect(body).not.toMatch(/UPDATE\s+map_overlays/i)
+    expect(body).not.toMatch(/INSERT\s+INTO\s+map_overlays/i)
+    // 外发留痕必须在调用模型之前
+    expect(body.indexOf('ai_egress_log')).toBeLessThan(body.indexOf('await recognizeAndLocate('))
+  })
+
   it('D3 名称输入与开关/透明度有可访问名称', () => {
     expect(dialog).toContain('aria-label="叠加图名称"')
     expect(dialog).toContain(':aria-label="`显示 ${o.name}`"')

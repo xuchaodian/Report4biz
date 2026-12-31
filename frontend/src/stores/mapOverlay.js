@@ -127,6 +127,22 @@ export const useMapOverlayStore = defineStore('mapOverlay', () => {
     }
   }
 
+  /**
+   * 自动识别定位（v1.13.541）：服务端调豆包视觉识图 + 高德查坐标 + 拟合四至。
+   * ⚠️ 只返回建议四至，不落库；是否保存由弹窗里用户点「应用配准并定位」再走 update()。
+   * ⚠️ 超时放宽到 120s（视觉识别约 10~30s + 高德检索）。
+   */
+  async function autoLocate(id, city) {
+    try {
+      const body = city ? { city } : {}
+      const res = await api.post(`/map-overlays/${id}/auto-locate`, body, { timeout: 120000 })
+      if (res?.success && res.data) return { success: true, data: res.data }
+      return { success: false, message: res?.message || '自动识别失败', code: res?.code || '', data: res?.data || null }
+    } catch (e) {
+      return { success: false, message: errMsg(e, '自动识别失败') }
+    }
+  }
+
   async function remove(id) {
     try {
       const res = await api.delete(`/map-overlays/${id}`)
@@ -144,5 +160,5 @@ export const useMapOverlayStore = defineStore('mapOverlay', () => {
     }
   }
 
-  return { overlays, loading, loaded, imageUrls, fetchOverlays, ensureUrl, upload, update, remove, reset }
+  return { overlays, loading, loaded, imageUrls, fetchOverlays, ensureUrl, upload, update, autoLocate, remove, reset }
 })
