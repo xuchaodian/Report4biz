@@ -141,6 +141,22 @@ describe('D. 弹窗交互与无障碍', () => {
     expect(dialog).toContain('Math.round((o.opacity ?? 0) * 100)')
   })
 
+  it('D3c 上传区有四角坐标输入（可选）：解析成四至随上传提交；带坐标不进退配准态而直接 fitBounds', () => {
+    expect(dialog).toContain('aria-label="四角坐标（可选）"')
+    expect(dialog).toContain('parseCornerCoords')
+    expect(dialog).toContain("emit('locate', row)")
+    expect(dialog).toContain('coordsParsed')
+    expect(store).toContain('async function upload(file, name, bounds)')
+    expect(store).toContain("fd.append(k, String(bounds[k]))")
+    expect(map).toContain('@locate="locateOverlay"')
+    expect(map).toContain('function locateOverlay(')
+    // 定位要在 fitBounds 前校验 hasBounds
+    const i = map.indexOf('function locateOverlay(')
+    const seg = map.slice(i, i + 420)
+    expect(seg).toContain('overlay.hasBounds')
+    expect(seg).toContain('fitBounds')
+  })
+
   it('D3 名称输入与开关/透明度有可访问名称', () => {
     expect(dialog).toContain('aria-label="叠加图名称"')
     expect(dialog).toContain(':aria-label="`显示 ${o.name}`"')

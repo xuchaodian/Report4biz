@@ -1057,6 +1057,7 @@
     <MapOverlayDialog
       v-model:visible="overlayDialogVisible"
       @calibrate="startOverlayCalibrate"
+      @locate="locateOverlay"
     />
 
     <div v-if="overlayCalibrating" class="overlay-calib-bar" role="region" aria-label="叠加图配准">
@@ -2865,6 +2866,15 @@ function applyOverlayCalibLayers() {
 }
 
 watch(overlayCalibrating, () => { applyOverlayCalibLayers() }, { deep: true })
+
+/** 按四角坐标上传并配准完成后（v1.13.540）：把地图视野移到该叠加图范围 */
+function locateOverlay(overlay) {
+  if (!map || !overlay || !overlay.hasBounds) return
+  try {
+    const b = L.latLngBounds([overlay.south, overlay.west], [overlay.north, overlay.east])
+    if (b.isValid()) map.fitBounds(b, { padding: [40, 40] })
+  } catch (_) { /* 视野调整失败不影响图层显示 */ }
+}
 
 async function startOverlayCalibrate(overlay) {
   if (!map || !overlay) return

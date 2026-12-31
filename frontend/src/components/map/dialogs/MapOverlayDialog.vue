@@ -34,8 +34,29 @@
           placeholder="叠加图名称（可选，默认取文件名）"
           aria-label="叠加图名称"
         />
-        <el-button type="primary" :loading="uploading" @click="submitUpload">上传并配准</el-button>
+        <el-button type="primary" :loading="uploading" @click="submitUpload">
+          {{ coordsParsed.bounds ? '上传并自动配准' : '上传并配准' }}
+        </el-button>
         <el-button text @click="cancelPick">取消</el-button>
+      </div>
+      <!-- 四角坐标（v1.13.540）：粘上图片角点经纬度 ⇒ 上传即完成配准，不用再拖手柄 -->
+      <div v-if="picked" class="mo-coords">
+        <div class="mo-coords-head">
+          <span class="mo-coords-label">四角坐标（可选）</span>
+          <span class="mo-coords-tip">每行「经度, 纬度」，填任意两对角即可；不填则上传后拖手柄</span>
+        </div>
+        <el-input
+          v-model="coordsText"
+          type="textarea"
+          :rows="2"
+          resize="none"
+          placeholder="例：左上 119.824834, 31.874901&#10;      右下 120.124345, 31.745085"
+          aria-label="四角坐标（可选）"
+        />
+        <div v-if="coordsParsed.bounds" class="mo-coords-ok">
+          已识别 {{ coordsParsed.points.length }} 个角点 → 北 {{ fmt(coordsParsed.bounds.north) }} · 南 {{ fmt(coordsParsed.bounds.south) }} · 西 {{ fmt(coordsParsed.bounds.west) }} · 东 {{ fmt(coordsParsed.bounds.east) }}
+        </div>
+        <div v-else-if="coordsParsed.error" class="mo-coords-err">{{ coordsParsed.error }}</div>
       </div>
       <input
         ref="fileInputRef"
@@ -117,22 +138,24 @@
 </template>
 
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Picture } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import { useMapOverlayStore } from '@/stores/mapOverlay'
+import { parseCornerCoords } from '@/utils/overlayBounds.js'
 
 const props = defineProps({
   visible: Boolean
 })
-const emit = defineEmits(['update:visible', 'calibrate'])
+const emit = defineEmits(['update:visible', 'calibrate', 'locate'])
 
 const overlayStore = useMapOverlayStore()
 
 const fileInputRef = ref(null)
 const picked = ref(null)
 const newName = ref('')
+const coordsText = ref('')
 const uploading = ref(false)
 const opacityTimers = new Map()
 
@@ -142,9 +165,12 @@ const ACCEPT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const fmt = (v) => (v === null || v === undefined || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(6))
 const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 
+const coordsParsed = computed(() => parseCornerCoords(coordsText.value))
+
 function clearPicked() {
   picked.value = null
   newName.value = ''
+  coordsText.value = ''
   if (fileInputRef.value) fileInputRef.value.value = ''
 }
 
@@ -176,9 +202,16 @@ function cancelPick() {
 
 async function submitUpload() {
   if (!picked.value || uploading.value) return
+  // 填了四角坐标 ⇒ 解析成四至随上传一起提交，成功后直接落图；未填 ⇒ 走拖手柄配准
+  const parsed = coordsParsed.value
+  if (coordsText.value.trim() && parsed.error) {
+    ElMessage.warning(parsed.error)
+    return
+  }
+  const bounds = parsed.bounds
   uploading.value = true
   try {
-    const res = await overlayStore.upload(picked.value, newName.value)
+    const res = await overlayStore.upload(picked.value, newName.value, bounds)
     if (!res.success) {
       ElMessage.error(res.message || '上传失败')
       return
@@ -186,9 +219,14 @@ async function submitUpload() {
     const row = res.data
     clearPicked()
     await overlayStore.ensureUrl(row.id)
-    ElMessage.success('上传成功，请在地图上拖动四角手柄配准')
     emit('update:visible', false)
-    emit('calibrate', row)
+    if (bounds) {
+      ElMessage.success('已按四角坐标完成配准并显示')
+      emit('locate', row)
+    } else {
+      ElMessage.success('上传成功，请在地图上拖动四角手柄配准')
+      emit('calibrate', row)
+    }
   } finally {
     uploading.value = false
   }
@@ -288,6 +326,38 @@ onBeforeUnmount(() => {
 }
 .mo-file-input {
   display: none;
+}
+.mo-coords {
+  margin-top: 10px;
+}
+.mo-coords-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+}
+.mo-coords-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-regular);
+}
+.mo-coords-tip {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.mo-coords-ok {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #1a7f37;
+  line-height: 1.5;
+  word-break: break-all;
+}
+.mo-coords-err {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #c0392b;
+  line-height: 1.5;
 }
 .mo-list {
   max-height: 380px;

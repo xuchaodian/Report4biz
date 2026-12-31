@@ -176,8 +176,9 @@ router.get('/', (req, res) => {
   }
 })
 
-// ── 上传：multipart 字段 image（图片）+ name（可选）──────────────────────
+// ── 上传：multipart 字段 image（图片）+ name（可选）+ 四至（可选，north/south/east/west）
 //   ⚠️ 鉴权已在 router.use(authenticate) 完成 —— 未登录请求到不了 multer（不会写盘）
+//   ⚠️ 四至校验必须在写盘之前：否则 400 会留下孤儿文件
 router.post('/', uploadOneImage, (req, res) => {
   const userId = req.user.id
   try {
@@ -198,6 +199,15 @@ router.post('/', uploadOneImage, (req, res) => {
     const defaultName = path.basename(original, path.extname(original)).trim()
     const name = cleanName(req.body && req.body.name) || cleanName(defaultName) || '我的叠加图'
 
+    // 可选四至（v1.13.540）：前端粘四角坐标算好后随上传提交 ⇒ 一次请求即完成配准
+    const body = req.body || {}
+    let bounds = null
+    if (['north', 'south', 'east', 'west'].some((k) => k in body)) {
+      const r = parseBounds(body)
+      if (r.error) return res.status(400).json({ success: false, message: r.error })
+      bounds = r.bounds
+    }
+
     const dir = overlayDir()
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
     const fileKey = crypto.randomBytes(16).toString('hex') + kind.ext
@@ -206,10 +216,15 @@ router.post('/', uploadOneImage, (req, res) => {
 
     let row
     try {
-      const r = db.prepare(
-        `INSERT INTO map_overlays (user_id, name, file_key, mime, opacity, visible)
-         VALUES (?, ?, ?, ?, ?, 1)`
-      ).run(userId, name, fileKey, kind.mime, DEFAULT_OPACITY)
+      const r = bounds
+        ? db.prepare(
+          `INSERT INTO map_overlays (user_id, name, file_key, mime, opacity, visible, north, south, east, west)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+        ).run(userId, name, fileKey, kind.mime, DEFAULT_OPACITY, bounds.north, bounds.south, bounds.east, bounds.west)
+        : db.prepare(
+          `INSERT INTO map_overlays (user_id, name, file_key, mime, opacity, visible)
+           VALUES (?, ?, ?, ?, ?, 1)`
+        ).run(userId, name, fileKey, kind.mime, DEFAULT_OPACITY)
       row = db.prepare('SELECT * FROM map_overlays WHERE id = ? AND user_id = ?').get(r.lastInsertRowid, userId)
     } catch (e) {
       // 写库失败 ⇒ 清掉刚落盘的孤儿文件

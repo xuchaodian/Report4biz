@@ -83,10 +83,11 @@ async function makeUser(tag = 'u') {
   return { token, name }
 }
 
-async function upload(token, buf, { filename = 'heat.png', name, type = 'image/png' } = {}) {
+async function upload(token, buf, { filename = 'heat.png', name, type = 'image/png', fields } = {}) {
   const fd = new FormData()
   fd.append('image', new Blob([buf], { type }), filename)
   if (name !== undefined) fd.append('name', name)
+  if (fields) for (const [k, v] of Object.entries(fields)) fd.append(k, String(v))
   const headers = token ? auth(token) : {}
   return fetch(`${base}/api/map-overlays`, { method: 'POST', headers, body: fd })
 }
@@ -313,5 +314,39 @@ describe('E. 落点红线（源码守卫）', () => {
     expect(route).toContain('export function sniffImage')
     expect(route).toContain('0x89')
     expect(route).not.toMatch(/req\.file\.mimetype\s*===/)
+  })
+})
+
+describe('F. 上传即配准（v1.13.540：四角坐标随上传提交）', () => {
+  const BOUNDS = { north: 31.874901, south: 31.745085, east: 120.124345, west: 119.824834 }
+
+  it('F1 上传时带合法四至 ⇒ 201 即 hasBounds:true、visible:true，一次请求完成配准', async () => {
+    const U = await makeUser('f1')
+    const r = await upload(U.token, PNG_BYTES, { filename: 'cz.png', name: '常州热力', fields: BOUNDS })
+    expect(r.status).toBe(201)
+    const d = (await r.json()).data
+    expect(d.hasBounds).toBe(true)
+    expect(d.visible).toBe(true)
+    expect(d.north).toBeCloseTo(BOUNDS.north, 6)
+    expect(d.south).toBeCloseTo(BOUNDS.south, 6)
+    expect(d.east).toBeCloseTo(BOUNDS.east, 6)
+    expect(d.west).toBeCloseTo(BOUNDS.west, 6)
+    const l = await list(U.token)
+    expect(l.data[0].hasBounds).toBe(true)
+  })
+
+  it('F2 上传带非法四至 ⇒ 400，且不落盘、不建行（校验必须在写盘前）', async () => {
+    const U = await makeUser('f2')
+    const before = filesInDir().length
+    const bad = { north: 30, south: 31, east: 120, west: 119 } // 北 < 南
+    const r = await upload(U.token, PNG_BYTES, { filename: 'bad.png', name: '坏四至', fields: bad })
+    expect(r.status).toBe(400)
+    expect((await r.json()).message).toContain('北纬')
+    expect(filesInDir().length).toBe(before)
+    expect((await list(U.token)).data.length).toBe(0)
+
+    const partial = await upload(U.token, PNG_BYTES, { filename: 'bad2.png', name: '只给北', fields: { north: 31.5 } })
+    expect(partial.status).toBe(400)
+    expect(filesInDir().length).toBe(before)
   })
 })

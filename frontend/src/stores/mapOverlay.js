@@ -87,11 +87,21 @@ export const useMapOverlayStore = defineStore('mapOverlay', () => {
     return p
   }
 
-  async function upload(file, name) {
+  /**
+   * @param {File} file
+   * @param {string} [name]
+   * @param {{north:number,south:number,east:number,west:number}} [bounds] 四角坐标解析出的四至（可选）
+   */
+  async function upload(file, name, bounds) {
     try {
       const fd = new FormData()
       fd.append('image', file)
       if (name && name.trim()) fd.append('name', name.trim())
+      if (bounds) {
+        for (const k of ['north', 'south', 'east', 'west']) {
+          if (Number.isFinite(Number(bounds[k]))) fd.append(k, String(bounds[k]))
+        }
+      }
       const res = await api.post('/map-overlays', fd, { timeout: 60000 })
       if (res?.success && res.data) {
         overlays.value.unshift(res.data)
