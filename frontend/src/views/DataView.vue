@@ -184,6 +184,18 @@
 
             <template v-else-if="f.render === 'area'">{{ row.store_area ? row.store_area + '㎡' : '-' }}</template>
 
+            <!-- v1.13.536：自定义字段（值在 row.custom_fields JSON 里，按 field_key 取）；空值统一「-」，
+                 一律文本插值（设计稿 v2 §5.2：自定义值不允许原始 HTML 渲染） -->
+            <template v-else-if="f.render === 'custom'">
+              <el-tag
+                v-if="f.defType === 'select' && customFieldText(row, f.key)"
+                size="small"
+                type="info"
+                effect="plain"
+              >{{ customFieldText(row, f.key) }}</el-tag>
+              <span v-else :class="{ 'custom-empty': !customFieldText(row, f.key) }">{{ customFieldText(row, f.key) || '-' }}</span>
+            </template>
+
             <template v-else>{{ cellText(row, f) }}</template>
           </template>
         </el-table-column>
@@ -912,67 +924,171 @@
       </template>
     </el-dialog>
 
-    <!-- 字段设置（v1.13.455）：改显示名 / 隐藏 / 排序。
-         🔴 只改"怎么显示" —— 不动表结构、不改导入、不进算法（见 utils/storeFields.js 头注释） -->
-    <!-- ⚠️ top="6vh" + 表格 max-height=360：13 个字段在 1080p 下正好一屏放完；
+    <!-- 字段设置（v1.13.455 显示设置 + v1.13.536 自定义字段定义）。
+         🔴 边界：系统字段只改「怎么显示」；自定义字段只做记录 / 展示 / 导入 / 导出，
+             ⛔ 不参与体检 / 销售预测 / 开点余地 / AI（设计稿 v2 §9） -->
+    <!-- ⚠️ top="6vh" + 表格 max-height：字段在 1080p 下正好一屏放完；
          不加这两个值时，小窗口（如笔记本 768 高）会把底部「保存」挤出视口，
          用户以为按钮没了（实测踩到过一次）。 -->
-    <el-dialog v-model="fieldDialogVisible" title="字段设置" width="620px" top="6vh" class="dialog-fancy">
-      <div class="field-tip">
-        这里只改<b>怎么显示</b>：改中文名、隐藏暂时不看的列、调整顺序。
-        不影响导入，也不影响体检 / 销售预测 / 开点余地的计算 —— 那些按字段本身取值，改名不会让它们认不出。
-      </div>
-      <el-table :data="fieldDraft" size="small" border max-height="360" row-key="key">
-        <el-table-column label="显示" width="64" align="center">
-          <template #default="{ row }">
-            <el-checkbox
-              v-model="row.visible"
-              :disabled="row.locked"
-              :aria-label="`显示「${defaultLabelOf(row.key)}」这一列`"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column label="字段" width="130">
-          <template #default="{ row }">
-            <span>{{ defaultLabelOf(row.key) }}</span>
-            <el-tag v-if="row.locked" size="small" type="info" effect="plain" class="field-lock">必显</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="显示名称" min-width="200">
-          <template #default="{ row }">
-            <el-input
-              v-model="row.label"
-              size="small"
-              maxlength="20"
-              :placeholder="defaultLabelOf(row.key)"
-              :aria-label="`「${defaultLabelOf(row.key)}」的显示名称`"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column label="顺序" width="106" align="center">
-          <template #default="{ $index }">
-            <!-- 锁定列（门店名称）不参与换位：动它就等于把"认店"那一列挪走，
-                 所以它自己和它相邻的那一项都禁用按钮（⛔ 不要只禁自己——
-                 那样点相邻行仍会把锁定列挤走） -->
-            <el-button
-              link
-              :disabled="$index === 0 || !!fieldDraft[$index]?.locked || !!fieldDraft[$index - 1]?.locked"
-              :aria-label="`把「${defaultLabelOf(fieldDraft[$index]?.key)}」上移`"
-              @click="moveDraft($index, -1)"
-            >↑</el-button>
-            <el-button
-              link
-              :disabled="$index === fieldDraft.length - 1 || !!fieldDraft[$index]?.locked || !!fieldDraft[$index + 1]?.locked"
-              :aria-label="`把「${defaultLabelOf(fieldDraft[$index]?.key)}」下移`"
-              @click="moveDraft($index, 1)"
-            >↓</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
+    <el-dialog v-model="fieldDialogVisible" title="字段设置" width="780px" top="6vh" class="dialog-fancy">
+      <el-tabs v-model="fieldTab">
+        <el-tab-pane label="显示设置" name="display">
+          <div class="field-tip">
+            这里只改<b>怎么显示</b>：改中文名、隐藏暂时不看的列、调整顺序（含自定义字段）。
+            不影响导入，也不影响体检 / 销售预测 / 开点余地的计算 —— 那些按字段本身取值，改名不会让它们认不出。
+          </div>
+          <el-table :data="fieldDraft" size="small" border max-height="330" row-key="key">
+            <el-table-column label="显示" width="64" align="center">
+              <template #default="{ row }">
+                <el-checkbox
+                  v-model="row.visible"
+                  :disabled="row.locked"
+                  :aria-label="`显示「${defaultLabelOf(row.key)}」这一列`"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="字段" width="150">
+              <template #default="{ row }">
+                <span>{{ defaultLabelOf(row.key) }}</span>
+                <el-tag v-if="row.locked" size="small" type="info" effect="plain" class="field-lock">必显</el-tag>
+                <el-tag v-else-if="row.isCustom" size="small" type="success" effect="plain" class="field-lock">自定义</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="显示名称" min-width="200">
+              <template #default="{ row }">
+                <el-input
+                  v-model="row.label"
+                  size="small"
+                  maxlength="20"
+                  :placeholder="defaultLabelOf(row.key)"
+                  :aria-label="`「${defaultLabelOf(row.key)}」的显示名称`"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="顺序" width="106" align="center">
+              <template #default="{ $index }">
+                <!-- 锁定列（门店名称）不参与换位：动它就等于把"认店"那一列挪走，
+                     所以它自己和它相邻的那一项都禁用按钮（⛔ 不要只禁自己——
+                     那样点相邻行仍会把锁定列挤走） -->
+                <el-button
+                  link
+                  :disabled="$index === 0 || !!fieldDraft[$index]?.locked || !!fieldDraft[$index - 1]?.locked"
+                  :aria-label="`把「${defaultLabelOf(fieldDraft[$index]?.key)}」上移`"
+                  @click="moveDraft($index, -1)"
+                >↑</el-button>
+                <el-button
+                  link
+                  :disabled="$index === fieldDraft.length - 1 || !!fieldDraft[$index]?.locked || !!fieldDraft[$index + 1]?.locked"
+                  :aria-label="`把「${defaultLabelOf(fieldDraft[$index]?.key)}」下移`"
+                  @click="moveDraft($index, 1)"
+                >↓</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="field-tip field-tip--sub">
+            自定义字段的<b>新增 / 删除 / 改类型</b>在「自定义字段」页签里，提交即生效，不受本弹窗「取消」影响。
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="自定义字段" name="custom">
+          <div class="field-tip">
+            自定义字段只用于<b>记录与展示</b>（如「商场名」「月均营业额」），<b>不参与</b>体检 / 销售预测 / 开点余地 / AI 的任何计算，
+            也<b>不会同步给集团 / 子公司</b>。删除字段只隐藏定义，历史数据保留、可恢复。
+          </div>
+          <div class="custom-toolbar">
+            <el-button type="primary" size="small" @click="openDefDialog('create')">+ 新增字段</el-button>
+            <el-checkbox v-model="showDeletedDefs" size="small">显示已删除字段</el-checkbox>
+            <span class="custom-count">已用 {{ activeFieldDefs.length }} 个自定义字段</span>
+          </div>
+          <el-table :data="customDefRows" size="small" border max-height="300" row-key="key">
+            <el-table-column label="显示" width="60" align="center">
+              <template #default="{ row }">
+                <el-checkbox
+                  v-if="!row.deleted"
+                  :model-value="draftVisibleOf(row.key)"
+                  :aria-label="`显示「${row.label}」这一列`"
+                  @update:model-value="(v) => setDraftVisible(row.key, v)"
+                />
+                <span v-else class="custom-empty">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="label" label="字段名" min-width="150" show-overflow-tooltip />
+            <el-table-column label="类型" width="76">
+              <template #default="{ row }">{{ defTypeLabel(row.type) }}</template>
+            </el-table-column>
+            <el-table-column label="必填" width="64" align="center">
+              <template #default="{ row }">{{ row.required ? '是' : '否' }}</template>
+            </el-table-column>
+            <!-- ⚠️ 列名不能写「操作」：touchTargetGuard 把 label="操作" 当门店主表操作列的锚点 -->
+            <el-table-column label="管理" width="150">
+              <template #default="{ row }">
+                <template v-if="!row.deleted">
+                  <el-button link type="primary" size="small" @click="openDefDialog('edit', row)">编辑</el-button>
+                  <el-button link type="danger" size="small" @click="deleteDef(row)">删除</el-button>
+                </template>
+                <template v-else>
+                  <el-tag size="small" type="info" effect="plain">已删除</el-tag>
+                  <el-button link type="primary" size="small" @click="restoreDef(row)">恢复</el-button>
+                </template>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
       <template #footer>
         <el-button @click="resetFieldDraft">恢复默认</el-button>
         <el-button @click="fieldDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="fieldSaving" @click="saveFieldPrefs">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 新增 / 编辑自定义字段（v1.13.536）：定义即时提交（需要服务端生成 cf_ 编号，无法等保存）；
+         字段编号创建后不可改，改名只改显示名。 -->
+    <el-dialog
+      v-model="defDialogVisible"
+      :title="defDialogMode === 'create' ? '新增自定义字段' : '编辑自定义字段'"
+      width="460px"
+      append-to-body
+    >
+      <el-form label-width="84px" @submit.prevent>
+        <el-form-item label="字段名" required>
+          <el-input
+            v-model="defForm.label"
+            maxlength="20"
+            show-word-limit
+            placeholder="如：商场名（不能与系统字段重名）"
+          />
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="defForm.type" style="width: 100%">
+            <el-option label="文本" value="text" />
+            <el-option label="数字" value="number" />
+            <el-option label="日期" value="date" />
+            <el-option label="下拉选择" value="select" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="defForm.type === 'select'" label="下拉选项">
+          <el-input
+            v-model="defForm.optionsText"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一个选项，至少 2 个、最多 30 个"
+          />
+        </el-form-item>
+        <el-form-item label="必填">
+          <el-switch v-model="defForm.required" />
+          <span class="def-hint">仅作导入提醒，不会阻断导入</span>
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="defForm.note" maxlength="120" placeholder="可选，后续导入弹窗里会显示" />
+        </el-form-item>
+      </el-form>
+      <div class="field-tip">
+        字段名保存后<b>立即生效</b>，类型只影响展示与后续导入校验；自定义字段不参与任何算法计算。
+      </div>
+      <template #footer>
+        <el-button @click="defDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="defSaving" @click="submitDef">保存字段</el-button>
       </template>
     </el-dialog>
 
@@ -1010,7 +1126,7 @@ import { get1001Dict, pick1001 } from '@/utils/smartsteps1001'
 import { SALES_BAND_OPTIONS, bandLabel } from '@/utils/salesBand'
 import { downloadStoreTemplate, downloadSalesTemplate } from '@/utils/importTemplates.js'
 // v1.13.455：列表字段设置（改名/隐藏/排序）—— 仅显示层，不进算法
-import { STORE_LIST_FIELDS, mergeFieldPrefs, buildPrefsPayload, moveField, sortStoresByCode } from '@/utils/storeFields.js'
+import { STORE_LIST_FIELDS, mergeFieldPrefs, buildPrefsPayload, moveField, sortStoresByCode, customFieldText } from '@/utils/storeFields.js'
 import { DELIVERY_RATIO_MAP } from '@/utils/storeBrand'
 
 import { useMarkerStore } from '@/stores/marker'
@@ -1158,12 +1274,24 @@ const selectedRows = ref([])
 // 配置按账号存（`marker_field_prefs` 表），因为字段显示习惯是个人偏好。
 // ============================================================================
 const fieldPrefs = ref([])                 // 后端返回的偏好（只含改过的字段）
+const fieldDefsAll = ref([])               // 自定义字段定义（含已删除，v1.13.536）
 const fieldDialogVisible = ref(false)
 const fieldDraft = ref([])                 // 弹窗里编辑中的**完整**字段列表（含隐藏项）
 const fieldSaving = ref(false)
+const fieldTab = ref('display')            // 字段设置弹窗当前页签：display / custom
+const showDeletedDefs = ref(false)         // 「自定义字段」页签是否连已删除字段一起列出
+
+/** 未删除的自定义字段定义（渲染列 / 显示设置草稿用） */
+const activeFieldDefs = computed(() => fieldDefsAll.value.filter((d) => !d.deleted))
+/** 「自定义字段」页签表格：未删除在前，已删除附后（仅当勾选「显示已删除字段」） */
+const customDefRows = computed(() => {
+  const act = activeFieldDefs.value
+  if (!showDeletedDefs.value) return act
+  return [...act, ...fieldDefsAll.value.filter((d) => d.deleted)]
+})
 
 /** 合并后的**全部**字段（含 visible:false），设置弹窗要用完整列表 */
-const mergedFields = computed(() => mergeFieldPrefs(fieldPrefs.value))
+const mergedFields = computed(() => mergeFieldPrefs(fieldPrefs.value, activeFieldDefs.value))
 /** 列表实际渲染的列（已按顺序、已过滤隐藏） */
 const visibleListFields = computed(() => mergedFields.value.filter((f) => f.visible))
 
@@ -1174,8 +1302,10 @@ const cellText = (row, field) => {
   return v
 }
 
-/** 取某字段的**默认**显示名（设置弹窗里"原名字"那一列用，不能跟着输入框变） */
-const defaultLabelOf = (key) => STORE_LIST_FIELDS.find((f) => f.key === key)?.label || key
+/** 取某字段的**默认**显示名（设置弹窗里"原名字"那一列用，不能跟着输入框变；自定义字段取定义名） */
+const defaultLabelOf = (key) => STORE_LIST_FIELDS.find((f) => f.key === key)?.label
+  || activeFieldDefs.value.find((d) => d.key === key)?.label
+  || key
 
 const loadFieldPrefs = async () => {
   try {
@@ -1188,9 +1318,23 @@ const loadFieldPrefs = async () => {
   }
 }
 
-const openFieldDialog = () => {
-  // 深拷贝一份草稿：改坏了点「取消」不该污染正在渲染的列
-  fieldDraft.value = mergedFields.value.map((f) => ({ ...f }))
+/** 读自定义字段定义（含已删除）；失败同样回落空数组，⛔ 不挡门店列表 */
+const loadFieldDefs = async () => {
+  try {
+    const res = await axios.get('/api/marker-fields/defs', { params: { includeDeleted: 1 } })
+    fieldDefsAll.value = Array.isArray(res.data?.fields) ? res.data.fields : []
+  } catch (e) {
+    console.warn('[自定义字段] 读取失败，回落为仅系统字段:', e.message)
+    fieldDefsAll.value = []
+  }
+}
+
+const openFieldDialog = async () => {
+  // 每次打开都刷新定义（可能在别的标签页改过），再深拷贝一份草稿：
+  // 改坏了点「取消」不该污染正在渲染的列
+  await loadFieldDefs()
+  fieldDraft.value = mergeFieldPrefs(fieldPrefs.value, activeFieldDefs.value).map((f) => ({ ...f }))
+  fieldTab.value = 'display'
   fieldDialogVisible.value = true
 }
 
@@ -1198,9 +1342,164 @@ const moveDraft = (index, delta) => {
   fieldDraft.value = moveField(fieldDraft.value, index, delta)
 }
 
-/** 恢复默认：草稿回到全默认（仍未落库，点保存才生效） */
+/** 恢复默认：草稿回到全默认（仍未落库，点保存才生效）；自定义字段定义不受影响 */
 const resetFieldDraft = () => {
-  fieldDraft.value = mergeFieldPrefs([])
+  fieldDraft.value = mergeFieldPrefs([], activeFieldDefs.value)
+}
+
+// ----- 自定义字段定义（v1.13.536）：新增/编辑/删除/恢复即时提交，不受字段设置弹窗「取消」影响 -----
+const defDialogVisible = ref(false)
+const defDialogMode = ref('create')        // create | edit
+const defSaving = ref(false)
+const defForm = reactive({ key: '', label: '', type: 'text', optionsText: '', required: false, note: '' })
+
+const DEF_TYPE_LABELS = { text: '文本', number: '数字', date: '日期', select: '下拉' }
+const defTypeLabel = (t) => DEF_TYPE_LABELS[t] || '文本'
+
+const resetDefForm = () => {
+  defForm.key = ''
+  defForm.label = ''
+  defForm.type = 'text'
+  defForm.optionsText = ''
+  defForm.required = false
+  defForm.note = ''
+}
+
+const openDefDialog = (mode, row = null) => {
+  defDialogMode.value = mode
+  resetDefForm()
+  if (mode === 'edit' && row) {
+    defForm.key = row.key
+    defForm.label = row.label
+    defForm.type = row.type || 'text'
+    defForm.optionsText = (row.options || []).join('\n')
+    defForm.required = !!row.required
+    defForm.note = row.note || ''
+  }
+  defDialogVisible.value = true
+}
+
+/** 草稿里某自定义字段当前是否勾选显示（「自定义字段」页签的显示勾选与「显示设置」共用同一份草稿） */
+const draftVisibleOf = (key) => {
+  const row = fieldDraft.value.find((f) => f.key === key)
+  return row ? row.visible !== false : true
+}
+const setDraftVisible = (key, val) => {
+  const row = fieldDraft.value.find((f) => f.key === key)
+  if (row) row.visible = !!val
+}
+
+/**
+ * 定义变化后同步草稿：保留草稿里未保存的勾选 / 改名 / 顺序，
+ * 只把新增字段追加到末尾、把已删除字段移出、把定义侧信息（默认名/类型/选项）更新到最新。
+ */
+const syncDraftWithDefs = () => {
+  const activeKeys = new Set(activeFieldDefs.value.map((d) => d.key))
+  const next = fieldDraft.value.filter((f) => !f.isCustom || activeKeys.has(f.key))
+  let maxOrder = next.reduce((m, f) => Math.max(m, Number.isFinite(Number(f.order)) ? Number(f.order) : -1), -1)
+  activeFieldDefs.value.forEach((d, i) => {
+    const key = String(d.key)
+    const defaultLabel = String(d.label || key)
+    const exist = next.find((f) => f.key === key)
+    if (!exist) {
+      maxOrder += 1
+      next.push({
+        key,
+        label: defaultLabel,
+        defaultLabel,
+        defaultIndex: STORE_LIST_FIELDS.length + i,
+        visible: true,
+        order: maxOrder,
+        render: 'custom',
+        defType: d.type || 'text',
+        options: Array.isArray(d.options) ? d.options : [],
+        width: 110,
+        align: d.type === 'number' ? 'right' : 'left',
+        overflow: true,
+        dash: true,
+        isCustom: true
+      })
+      return
+    }
+    const oldDefault = exist.defaultLabel
+    exist.defaultLabel = defaultLabel
+    exist.defType = d.type || 'text'
+    exist.options = Array.isArray(d.options) ? d.options : []
+    exist.align = d.type === 'number' ? 'right' : 'left'
+    // 用户没改过显示名（仍等于旧默认名）⇒ 跟着定义名走；改过名的保留用户自己的叫法
+    if (!String(exist.label || '').trim() || exist.label === oldDefault) exist.label = defaultLabel
+  })
+  fieldDraft.value = next
+}
+
+const submitDef = async () => {
+  const label = String(defForm.label || '').trim()
+  if (!label) {
+    ElMessage.warning('请填写字段名')
+    return
+  }
+  const body = {
+    label,
+    type: defForm.type,
+    required: !!defForm.required,
+    note: String(defForm.note || '').trim()
+  }
+  if (defForm.type === 'select') {
+    body.options = String(defForm.optionsText || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  }
+  defSaving.value = true
+  try {
+    if (defDialogMode.value === 'create') {
+      const res = await axios.post('/api/marker-fields/defs', body)
+      const created = res.data?.field
+      await loadFieldDefs()
+      defDialogVisible.value = false
+      syncDraftWithDefs()
+      ElMessage.success(`已新增字段「${created?.label || label}」，列表末尾已加上这一列`)
+    } else {
+      const res = await axios.put(`/api/marker-fields/defs/${encodeURIComponent(defForm.key)}`, body)
+      const updated = res.data?.field
+      await loadFieldDefs()
+      defDialogVisible.value = false
+      syncDraftWithDefs()
+      ElMessage.success(`已保存字段「${updated?.label || label}」`)
+    }
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '保存自定义字段失败')
+  } finally {
+    defSaving.value = false
+  }
+}
+
+const deleteDef = async (row) => {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除自定义字段「${row.label}」吗？<br/><br/>删除后列表不再显示这一列、后续导入也不再匹配它；<b>历史数据会保留</b>，可在「显示已删除字段」里恢复。`,
+      '删除字段',
+      { type: 'warning', dangerouslyUseHTMLString: true, confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch (e) {
+    return
+  }
+  try {
+    await axios.delete(`/api/marker-fields/defs/${encodeURIComponent(row.key)}`)
+    ElMessage.success('字段已删除（历史数据保留，可恢复）')
+    await loadFieldDefs()
+    syncDraftWithDefs()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '删除自定义字段失败')
+  }
+}
+
+const restoreDef = async (row) => {
+  try {
+    await axios.post(`/api/marker-fields/defs/${encodeURIComponent(row.key)}/restore`)
+    ElMessage.success(`已恢复字段「${row.label}」`)
+    await loadFieldDefs()
+    syncDraftWithDefs()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.message || '恢复自定义字段失败')
+  }
 }
 
 const saveFieldPrefs = async () => {
@@ -2251,6 +2550,8 @@ onMounted(async () => {
   console.log('🏪 DataView 已加载！', new Date().toISOString())
   // v1.13.455：字段设置与门店数据**并行**拉取（互不依赖），失败也不挡列表
   loadFieldPrefs()
+  // v1.13.536：自定义字段定义同理并行拉取（失败⇒只显示系统字段，不挡列表）
+  loadFieldDefs()
   loadAllSales()
   await markerStore.fetchMarkers()
   console.log('✅ 门店列表加载完成，准备获取购买次数', markerStore.markers.length, '条')
@@ -3018,6 +3319,30 @@ const resetRanking = () => {
 }
 .field-lock {
   margin-left: 6px;
+}
+/* v1.13.536：字段设置「自定义字段」页签与自定义列 */
+.field-tip--sub {
+  margin-top: 10px;
+  margin-bottom: 0;
+}
+.custom-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.custom-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+}
+.custom-empty {
+  color: #c0c4cc;
+}
+.def-hint {
+  margin-left: 10px;
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
 }
 
 .data-view {

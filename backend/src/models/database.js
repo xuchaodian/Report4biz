@@ -673,7 +673,7 @@ export async function initDatabase() {
 
   // ===== 「我的门店」列表字段偏好（v1.13.455）=====
   // 用户在列表里改字段**显示名 / 隐藏 / 排序**，只影响"看得见什么"：
-  //   ⛔ 不动 markers 表结构（43 列一个不增），
+  //   ⛔ 不动 markers 表结构（下一条 v1.13.536 自定义字段是唯一例外：只加 custom_fields 1 列），
   //   ⛔ 不影响导入（后端仍按固定列名 row.xxx 取值），
   //   ⛔ 不影响任何算法（体检 / 销售预测 / 开点余地 / AI 全按真实列名读）。
   //
@@ -694,6 +694,33 @@ export async function initDatabase() {
       )
     `)
   } catch (e) { /* 表已存在 */ }
+
+  // ===== 「我的门店」自定义字段定义（v1.13.536）=====
+  // 用户自建字段（如「商场名」「26.9月均营业额」）：定义按账号存本表，值按
+  //   { "cf_xxxxxxxx": 值 } 存在 markers.custom_fields（JSON 文本，见下一条 ALTER）。
+  // 🔴 边界（设计稿 v2 §3/§9）：自定义字段只做记录 / 展示 / 导入 / 导出，
+  //    ⛔ 不进体检、销售预测、开点余地、AI，⛔ 不碰联通购买/配额/复用任何环节。
+  // 🔴 删除字段 = 软删（deleted_at）：定义不删、markers 行一个不碰，误删可恢复。
+  // 🔴 markers.custom_fields 已列入 syncCore.BLACKLIST：值与定义都不跨账号同步。
+  try {
+    db.run(`
+      CREATE TABLE IF NOT EXISTS marker_field_defs (
+        user_id INTEGER NOT NULL,
+        field_key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        field_type TEXT NOT NULL DEFAULT 'text',
+        options TEXT,
+        required INTEGER DEFAULT 0,
+        note TEXT,
+        deleted_at DATETIME,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, field_key)
+      )
+    `)
+  } catch (e) { /* 表已存在 */ }
+  // 自定义字段值：markers 第 44 列（唯一新增列）；既有 43 列一个不动。
+  try { db.run(`ALTER TABLE markers ADD COLUMN custom_fields TEXT`) } catch (e) { /* 列已存在 */ }
 
   // ===== markers 建表语句漂移补齐（v1.13.121 · 批次 D）=====
   // ⚠️ 生产 markers 有 41 列，而上面的 CREATE TABLE 只列了 36 列 ——

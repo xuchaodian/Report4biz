@@ -23,7 +23,8 @@ export const RENDER = {
   NAME: 'name',             // 门店名 + 星级 + 集团下发标签（带省略号与 title）
   POPULATION: 'population', // 联通人口数据年月（带 12 个月过期提醒）
   TYPE_TAG: 'typeTag',      // 门店类型 el-tag（按类型着色）
-  AREA: 'area'              // 面积带单位 ㎡
+  AREA: 'area',             // 面积带单位 ㎡
+  CUSTOM: 'custom'          // 自定义字段（v1.13.536：值在 markers.custom_fields JSON 里，按 field_key 取）
 }
 
 /**
@@ -50,6 +51,37 @@ export const STORE_LIST_FIELDS = [
 
 /** 字段 key 集合（默认顺序；`buildPrefsPayload` 用它判断"顺序是否还是默认"） */
 export const STORE_LIST_FIELD_KEYS = STORE_LIST_FIELDS.map((f) => f.key)
+
+/**
+ * 解析某行门店的 `custom_fields`（v1.13.536）：后端存的是 JSON 文本 `{ cf_xxxxxxxx: 值 }`。
+ * 兼容三种形态：null/空串 ⇒ {}；已经是对象（本地测试/未来后端直接返回对象）⇒ 原样；坏 JSON ⇒ {}。
+ * ⛔ 绝不抛异常 —— 一个坏值不能把整张门店表打挂。
+ */
+export function parseCustomFields(row) {
+  const raw = row?.custom_fields
+  if (!raw) return {}
+  if (typeof raw === 'object') {
+    return Array.isArray(raw) ? {} : raw
+  }
+  try {
+    const obj = JSON.parse(String(raw))
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+/**
+ * 取某门店某个自定义字段的**展示文本**（v1.13.536）。
+ * 空值（null/undefined/空串）⇒ ''（由模板统一显示「-」）；数字 0 要保留成「0」⛔ 不能当空。
+ */
+export function customFieldText(row, key) {
+  const v = parseCustomFields(row)?.[key]
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : ''
+  if (typeof v === 'boolean') return v ? '是' : '否'
+  return String(v).trim() === '' ? '' : String(v)
+}
 
 /**
  * 门店编号比较器（升序；数字段按数值比较 ⇒ SH2 排在 SH10 前）。
@@ -100,7 +132,12 @@ export function sortStoresByCode(rows, order) {
 }
 
 /**
- * 把「默认清单」与「该账号的偏好」合并成完整的列定义。
+ * 把「默认清单（13 系统字段 + N 自定义字段）」与「该账号的偏好」合并成完整的列定义。
+ *
+ * @param {Array} prefs 后端 `GET /api/marker-fields/prefs` 返回的数组
+ * @param {Array} defs  后端 `GET /api/marker-fields/defs` 返回的自定义字段定义（v1.13.536）
+ *                     缺省 [] ⇒ 行为与 v1.13.455 完全一致（只有 13 个系统字段）
+ * @returns {Array} 合并后的**全部**列定义（已按 order 排序，未过滤 visible）
  *
  * ⚠️ 返回**全部**字段（含 `visible: false` 的），由调用方自己 `.filter(f => f.visible)` 渲染。
  *    为什么不在这里过滤：`buildPrefsPayload` 要用"含隐藏列"的下标去判断顺序是否还是默认，
@@ -113,28 +150,63 @@ export function sortStoresByCode(rows, order) {
  *   · `order` 只对配置过的字段生效，未配置的用默认下标补 ⇒ "只藏一列"不会打乱整张表；
  *   · `locked` 字段强制可见（见文件头说明）；
  *   · 偏好里出现默认清单没有的 key ⇒ **忽略**（前端没有它的渲染方式，渲出来是空白列）。
+ *   · 🔴 自定义字段定义带 `deleted` ⇒ 不渲染（软删后列表立即消失，历史值仍留在库里）；
+ *     已删除字段的旧偏好也一并忽略（不进返回结果、不会被 buildPrefsPayload 提交）。
+ *   · 每个合并结果带 `defaultLabel`（默认显示名）与 `defaultIndex`（默认位次，系统 0..12、自定义从 13 起）
+ *     ⇒ 新加自定义字段不会把系统字段误判成"改过顺序"（`buildPrefsPayload` 依赖这两个字段）。
  *
  * @param {Array} prefs 后端 `GET /api/marker-fields/prefs` 返回的数组
+ * @param {Array} defs 后端 `GET /api/marker-fields/defs` 返回的自定义字段定义
  * @returns {Array} 合并后的**全部**列定义（已按 order 排序，未过滤 visible）
  */
-export function mergeFieldPrefs(prefs) {
+export function mergeFieldPrefs(prefs, defs = []) {
   const byKey = new Map()
   for (const p of Array.isArray(prefs) ? prefs : []) {
     const k = String(p?.key ?? '').trim()
     if (k) byKey.set(k, p)
   }
 
-  const merged = STORE_LIST_FIELDS.map((field, index) => {
-    const pref = byKey.get(field.key)
-    const order = pref && Number.isFinite(Number(pref.order)) ? Number(pref.order) : index
-    const visible = field.locked ? true : (pref ? pref.visible !== false : true)
-    const label = pref && String(pref.label || '').trim() ? String(pref.label).trim() : field.label
-    return { ...field, label, visible, order }
+  const systemMerged = STORE_LIST_FIELDS.map((field, index) => mergeOne(field, field.label, index, byKey))
+  const defList = (Array.isArray(defs) ? defs : []).filter((d) => d && d.key && !d.deleted)
+  const customMerged = defList.map((d, i) => {
+    const key = String(d.key)
+    const defaultLabel = String(d.label || key)
+    const pref = byKey.get(key)
+    const defaultIndex = STORE_LIST_FIELDS.length + i
+    const order = pref && Number.isFinite(Number(pref.order)) ? Number(pref.order) : defaultIndex
+    const visible = pref ? pref.visible !== false : true
+    const label = pref && String(pref.label || '').trim() ? String(pref.label).trim() : defaultLabel
+    return {
+      key,
+      label,
+      defaultLabel,
+      defaultIndex,
+      visible,
+      order,
+      render: RENDER.CUSTOM,
+      defType: d.type || 'text',
+      options: Array.isArray(d.options) ? d.options : [],
+      width: 110,
+      align: d.type === 'number' ? 'right' : 'left',
+      overflow: true,
+      dash: true,
+      isCustom: true
+    }
   })
 
+  const merged = [...systemMerged, ...customMerged]
   // 稳定排序：order 相同时按默认下标保底，避免同 order 的两个字段每次渲染顺序不同
-  merged.sort((a, b) => (a.order - b.order) || (STORE_LIST_FIELD_KEYS.indexOf(a.key) - STORE_LIST_FIELD_KEYS.indexOf(b.key)))
+  merged.sort((a, b) => (a.order - b.order) || (a.defaultIndex - b.defaultIndex))
   return merged
+}
+
+/** 合并一个系统字段（表头/默认可读名与 v1.13.455 一致，仅多带 defaultLabel / defaultIndex / isCustom） */
+function mergeOne(field, defaultLabel, index, byKey) {
+  const pref = byKey.get(field.key)
+  const order = pref && Number.isFinite(Number(pref.order)) ? Number(pref.order) : index
+  const visible = field.locked ? true : (pref ? pref.visible !== false : true)
+  const label = pref && String(pref.label || '').trim() ? String(pref.label).trim() : defaultLabel
+  return { ...field, label, defaultLabel, defaultIndex: index, visible, order, isCustom: false }
 }
 
 /**
@@ -151,13 +223,16 @@ export function mergeFieldPrefs(prefs) {
  */
 export function buildPrefsPayload(fields) {
   const list = Array.isArray(fields) ? fields : []
+  // 默认序列 = 按 defaultIndex 排序（系统 13 个在前，自定义按定义顺序随后）；
+  // 只用合并结果里带 defaultIndex 的已知字段（未知 key / 幽灵项不参与，也不提交）
+  const known = list.filter((f) => f && f.key && Number.isFinite(f.defaultIndex))
+  const defaultSeq = [...known].sort((a, b) => a.defaultIndex - b.defaultIndex).map((f) => f.key)
   const out = []
-  list.forEach((f, index) => {
-    const def = STORE_LIST_FIELDS.find((d) => d.key === f.key)
-    if (!def) return                                  // 未知 key 不提交
-    const labelIsDefault = String(f.label || '') === def.label
+  known.forEach((f, index) => {
+    const defLabel = f.defaultLabel !== undefined ? f.defaultLabel : (STORE_LIST_FIELDS.find((d) => d.key === f.key)?.label ?? '')
+    const labelIsDefault = String(f.label || '') === String(defLabel)
     const visibleIsDefault = f.visible !== false
-    const orderIsDefault = STORE_LIST_FIELD_KEYS[index] === f.key
+    const orderIsDefault = defaultSeq[index] === f.key
     if (labelIsDefault && visibleIsDefault && orderIsDefault) return
     out.push({
       key: f.key,

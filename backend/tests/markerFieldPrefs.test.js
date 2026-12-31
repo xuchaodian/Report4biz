@@ -174,8 +174,8 @@ describe('C. 清洗规则', () => {
     expect(m.f4).toBe(false)
   })
 
-  it('C5 超过 60 项 ⇒ 400（防刷库）', async () => {
-    const fields = Array.from({ length: 61 }, (_, i) => ({ key: `k${i}` }))
+  it('C5 超过 200 项 ⇒ 400（防刷库；v1.13.536 起 13 系统 + 自定义字段，上限 60→200）', async () => {
+    const fields = Array.from({ length: 201 }, (_, i) => ({ key: `k${i}` }))
     const r = await PUT('/api/marker-fields/prefs', adminToken, { fields })
     expect(r.status).toBe(400)
     expect((await r.json()).message).toContain('最多')
