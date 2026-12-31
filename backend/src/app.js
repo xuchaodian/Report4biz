@@ -24,6 +24,8 @@ import candidateRoutes from './routes/candidates.js'
 // 立项报告分享链接（v1.13.392）：快照 + 免登录只读页 + 邮件发链接。
 // ⚠️ 独立前缀，避免与 /api/candidates/:id 动态段互吞（同 vip-applications 的取舍）。
 import reportShareRoutes from './routes/reportShares.js'
+// 我的叠加图（v1.13.538）：用户自上传热力图/截图 + 配准，仅本人可见
+import mapOverlayRoutes from './routes/mapOverlays.js'
 import brandIconRoutes from './routes/brand-icons.js'
 import brandCompetitorMapRoutes from './routes/brand-competitor-map.js'
 import brandStoreRoutes from './routes/brand-stores.js'
@@ -139,6 +141,8 @@ async function start() {
     app.use('/api/candidates', candidateRoutes)
     // 立项报告分享（v1.13.392）—— `GET /public/:token` 刻意免登录，见该文件头注释
     app.use('/api/report-shares', reportShareRoutes)
+    // 我的叠加图（v1.13.538）：整组登录 + 按 user_id 隔离；图片走鉴权接口，不进 /uploads/
+    app.use('/api/map-overlays', mapOverlayRoutes)
     app.use('/api/brand-icons', brandIconRoutes)
     app.use('/api/brand-competitor-map', brandCompetitorMapRoutes)
     app.use('/api/brand-stores', brandStoreRoutes)

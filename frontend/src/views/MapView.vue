@@ -1003,7 +1003,70 @@
           <img src="/影像地图.jpeg" alt="影像" />
           <span>影像</span>
         </div>
+        <!-- 我的叠加图（v1.13.538）：用户自上传热力图/截图，仅自己可见 -->
+        <div
+          class="layer-option layer-option-overlay"
+          :class="{ active: visibleOverlayCount > 0 }"
+          role="button"
+          tabindex="0"
+          title="我的叠加图（自上传热力图图层，仅自己可见）"
+          @click="openOverlayManager"
+          @keydown.enter.prevent="openOverlayManager"
+          @keydown.space.prevent="openOverlayManager"
+        >
+          <div class="layer-option-icon"><el-icon><Picture /></el-icon></div>
+          <span>叠加图</span>
+          <span v-if="visibleOverlayCount > 0" class="layer-option-badge">{{ visibleOverlayCount }}</span>
+        </div>
       </div>
+    </div>
+
+    <!-- 我的叠加图：管理弹窗 + 配准浮条（v1.13.538） -->
+    <MapOverlayDialog
+      v-model:visible="overlayDialogVisible"
+      @calibrate="startOverlayCalibrate"
+    />
+
+    <div v-if="overlayCalibrating" class="overlay-calib-bar" role="region" aria-label="叠加图配准">
+      <div class="ocb-head">
+        <span class="ocb-tag">配准中</span>
+        <span class="ocb-title" :title="overlayCalibrating.name">{{ overlayCalibrating.name }}</span>
+        <label class="ocb-opacity">
+          <span>透明度</span>
+          <el-slider
+            v-model="overlayCalibrating.opacity"
+            :min="0.1"
+            :max="1"
+            :step="0.05"
+            size="small"
+            :show-tooltip="false"
+            aria-label="叠加图透明度"
+            style="width: 110px;"
+          />
+        </label>
+        <el-button size="small" text @click="fitOverlayCalibToView">适配当前视野</el-button>
+        <el-button size="small" @click="cancelOverlayCalibrate">取消</el-button>
+        <el-button size="small" type="primary" :loading="overlaySaving" @click="saveOverlayCalibrate">保存配准</el-button>
+      </div>
+      <div class="ocb-coords">
+        <label class="ocb-field">
+          <span>北纬</span>
+          <el-input-number v-model="overlayCalibrating.north" size="small" :controls="false" :precision="6" :step="0.001" aria-label="北纬" />
+        </label>
+        <label class="ocb-field">
+          <span>南纬</span>
+          <el-input-number v-model="overlayCalibrating.south" size="small" :controls="false" :precision="6" :step="0.001" aria-label="南纬" />
+        </label>
+        <label class="ocb-field">
+          <span>西经</span>
+          <el-input-number v-model="overlayCalibrating.west" size="small" :controls="false" :precision="6" :step="0.001" aria-label="西经" />
+        </label>
+        <label class="ocb-field">
+          <span>东经</span>
+          <el-input-number v-model="overlayCalibrating.east" size="small" :controls="false" :precision="6" :step="0.001" aria-label="东经" />
+        </label>
+      </div>
+      <div class="ocb-hint">拖动图像四角手柄对齐地图地标，或直接改四至坐标（GCJ-02）；完成后点「保存配准」</div>
     </div>
 
     <!-- AI 助手 -->
@@ -1949,7 +2012,7 @@ import 'element-plus/es/components/message-box/style/css'
 import {
   Location, Connection, Coordinate, Crop, FullScreen,
   Delete, View, Grid, DataLine, DataAnalysis, Aim, Search, Flag, Shop, ArrowLeft, Collection, LocationFilled, Edit, Close, CopyDocument, Loading, MapLocation, Lock, Unlock,
-  Compass, OfficeBuilding, User
+  Compass, OfficeBuilding, User, Picture
 } from '@element-plus/icons-vue'
 import AppIcon from '@/components/AppIcon.vue'
 import L from 'leaflet'
@@ -1963,6 +2026,7 @@ import { useCompetitorStore } from '@/stores/competitor'
 import { useBrandIconStore } from '@/stores/brandIcon'
 import { useBrandStoreStore } from '@/stores/brandStore'
 import { useShoppingCenterStore } from '@/stores/shoppingCenterStore'
+import { useMapOverlayStore } from '@/stores/mapOverlay'
 // v1.13.322：地图页「收起顶部导航」状态（MainLayout 切换，本页据此重算容器尺寸）
 import { useUiStore } from '@/stores/ui'
 import { useUserStore } from '@/stores/user'
@@ -1983,6 +2047,7 @@ import MapToolbar from '@/components/map/MapToolbar.vue'
 import AddressSearchPanel from '@/components/map/AddressSearchPanel.vue'
 import StoreControlPanel from '@/components/map/StoreControlPanel.vue'
 import CityTradeAreaDialog from '@/components/map/dialogs/CityTradeAreaDialog.vue'
+import MapOverlayDialog from '@/components/map/dialogs/MapOverlayDialog.vue'
 import SceneGuide from '@/components/guide/SceneGuide.vue'
 import { trackStepDone } from '@/utils/sceneTrack.js'
 import { requireVip } from '@/utils/vipGate'
@@ -2621,6 +2686,248 @@ watch([showBusinessLayer, showCompetitorLayer, showBrandStoreLayer, showShopping
     }))
   } catch (_) { /* 配额满 / 隐私模式：静默降级，不影响使用 */ }
 })
+// ── 我的叠加图（v1.13.538）：用户自上传热力图/截图 + 配准 ──────────────────
+// 数据按 user_id 隔离（服务端保证）；图片走鉴权 blob URL（store 缓存）。
+// 入口＝右下「图层」面板第 4 格「叠加图」→ 管理弹窗（上传/显隐/透明度/删除/配准）。
+// 配准形态：地图上临时层 = 预览图（可改透明度）+ 蓝色虚线框 + 4 个可拖拽角手柄，
+//   拖动角手柄（或直接改四至数值）实时改 bounds，保存后写库并转为常规 imageOverlay。
+const overlayStore = useMapOverlayStore()
+const overlayDialogVisible = ref(false)
+const overlayCalibrating = ref(null)   // { id, name, north, south, east, west, opacity }
+const overlaySaving = ref(false)
+const overlayLayers = new Map()        // id → L.imageOverlay（已保存、显示中的）
+let overlayCalibGroup = null           // 配准中的临时图层组
+let overlayCalibImage = null
+let overlayCalibRect = null
+let overlayCalibMarkers = null
+let overlayCalibNatural = null         // { w, h } 原图像素尺寸
+
+const visibleOverlayCount = computed(() =>
+  overlayStore.overlays.filter((o) => o.visible && o.hasBounds).length
+)
+
+function hasOverlayBounds(o) {
+  return !!o && !!o.hasBounds &&
+    [o.north, o.south, o.east, o.west].every((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+}
+
+function openOverlayManager() {
+  overlayDialogVisible.value = true
+}
+
+function removeOverlayCalibLayer() {
+  if (overlayCalibGroup && map) {
+    try { map.removeLayer(overlayCalibGroup) } catch (_) { /* 忽略 */ }
+  }
+  overlayCalibGroup = null
+  overlayCalibImage = null
+  overlayCalibRect = null
+  overlayCalibMarkers = null
+}
+
+/** 同步「已保存且可见」的叠加图到地图（幂等：已有则改 bounds/opacity，不再则移除） */
+async function syncOverlayLayers() {
+  if (!map) return
+  const rows = overlayStore.overlays
+  const activeIds = new Set()
+  for (const o of rows) {
+    if (!hasOverlayBounds(o) || !o.visible) continue
+    if (overlayCalibrating.value && overlayCalibrating.value.id === o.id) continue   // 配准中由临时层接管
+    activeIds.add(o.id)
+    const bounds = [[o.south, o.west], [o.north, o.east]]
+    const layer = overlayLayers.get(o.id)
+    if (layer) {
+      try { layer.setBounds(bounds); layer.setOpacity(o.opacity) } catch (_) { /* 忽略 */ }
+      continue
+    }
+    const url = await overlayStore.ensureUrl(o.id)
+    if (!url || !map) continue
+    // await 期间状态可能已变（被删 / 关闭显示 / 进入配准）⇒ 重新核对
+    const still = overlayStore.overlays.find((x) => x.id === o.id)
+    if (!still || !still.visible || !hasOverlayBounds(still)) continue
+    if (overlayCalibrating.value && overlayCalibrating.value.id === o.id) continue
+    if (overlayLayers.has(o.id)) continue
+    const lyr = L.imageOverlay(url, bounds, {
+      opacity: still.opacity,
+      interactive: false,      // 不挡地图点击/拖拽/框选
+      className: 'map-user-overlay'
+    }).addTo(map)
+    overlayLayers.set(o.id, lyr)
+  }
+  for (const [id, lyr] of [...overlayLayers.entries()]) {
+    if (!activeIds.has(id)) {
+      try { map.removeLayer(lyr) } catch (_) { /* 忽略 */ }
+      overlayLayers.delete(id)
+    }
+  }
+}
+
+// 列表/显隐/透明度/四至/配准态任一变化 ⇒ 重算（同步函数幂等，条数一般就几张）
+watch(
+  () =>
+    overlayStore.overlays
+      .map((o) => `${o.id}:${o.visible ? 1 : 0}:${o.opacity}:${o.north}:${o.south}:${o.east}:${o.west}`)
+      .join('|') + `#${overlayCalibrating.value ? overlayCalibrating.value.id : ''}`,
+  () => { syncOverlayLayers() }
+)
+
+function loadImageNaturalSize(url) {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => resolve({ w: img.naturalWidth || 0, h: img.naturalHeight || 0 })
+    img.onerror = () => resolve({ w: 0, h: 0 })
+    img.src = url
+  })
+}
+
+/** 以当前视野中心放一张「占视野 60%」的初始图（保持原图宽高比，像素空间计算） */
+function boundsFittedToView(natural) {
+  if (!map) return null
+  const size = map.getSize()
+  const nw = natural && natural.w > 0 ? natural.w : 1
+  const nh = natural && natural.h > 0 ? natural.h : 1
+  const scale = Math.min((size.x * 0.6) / nw, (size.y * 0.6) / nh)
+  const w = Math.max(40, nw * scale)
+  const h = Math.max(40, nh * scale)
+  const cx = size.x / 2
+  const cy = size.y / 2
+  const tl = map.containerPointToLatLng([cx - w / 2, cy - h / 2])
+  const br = map.containerPointToLatLng([cx + w / 2, cy + h / 2])
+  return { north: tl.lat, west: tl.lng, south: br.lat, east: br.lng }
+}
+
+function overlayCornerIcon(name) {
+  const cursorMap = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' }
+  return L.divIcon({
+    className: 'overlay-calib-handle-wrap',
+    html: `<div class="overlay-calib-handle" style="cursor:${cursorMap[name] || 'move'};"></div>`,
+    iconSize: [18, 18],
+    iconAnchor: [9, 9]
+  })
+}
+
+function syncCalibMarkers() {
+  const c = overlayCalibrating.value
+  if (!overlayCalibMarkers || !c) return
+  const pos = { nw: [c.north, c.west], ne: [c.north, c.east], se: [c.south, c.east], sw: [c.south, c.west] }
+  for (const k of Object.keys(overlayCalibMarkers)) {
+    try { overlayCalibMarkers[k].setLatLng(pos[k]) } catch (_) { /* 忽略 */ }
+  }
+}
+
+/** 把 overlayCalibrating 的当前值落到临时图层（预览图 / 虚线框 / 角手柄） */
+function applyOverlayCalibLayers() {
+  const c = overlayCalibrating.value
+  if (!c || !map) return
+  const { north, south, east, west, opacity } = c
+  if (![north, south, east, west, opacity].every((v) => v !== null && v !== '' && Number.isFinite(Number(v)))) return
+  if (!(north > south && east > west)) return   // 输入中间态非法：保持上一次有效画面
+  const bounds = [[south, west], [north, east]]
+  if (overlayCalibImage) {
+    overlayCalibImage.setBounds(bounds)
+    overlayCalibImage.setOpacity(opacity)
+  }
+  if (overlayCalibRect) overlayCalibRect.setBounds(bounds)
+  syncCalibMarkers()
+}
+
+watch(overlayCalibrating, () => { applyOverlayCalibLayers() }, { deep: true })
+
+async function startOverlayCalibrate(overlay) {
+  if (!map || !overlay) return
+  overlayDialogVisible.value = false
+  removeOverlayCalibLayer()
+  overlayCalibrating.value = null
+  const url = await overlayStore.ensureUrl(overlay.id)
+  if (!url) { ElMessage.error('叠加图图片加载失败'); return }
+  overlayCalibNatural = await loadImageNaturalSize(url)
+  const b = hasOverlayBounds(overlay)
+    ? { north: overlay.north, south: overlay.south, east: overlay.east, west: overlay.west }
+    : boundsFittedToView(overlayCalibNatural)
+  if (!b) return
+  overlayCalibrating.value = {
+    id: overlay.id,
+    name: overlay.name,
+    north: b.north, south: b.south, east: b.east, west: b.west,
+    opacity: Number.isFinite(Number(overlay.opacity)) ? Number(overlay.opacity) : 0.85
+  }
+  // 构建临时图层（watch 会把它从常规显示层摘掉）
+  overlayCalibGroup = L.layerGroup().addTo(map)
+  overlayCalibImage = L.imageOverlay(url, [[b.south, b.west], [b.north, b.east]], {
+    opacity: overlayCalibrating.value.opacity,
+    interactive: false,
+    className: 'map-user-overlay'
+  }).addTo(overlayCalibGroup)
+  overlayCalibRect = L.rectangle([[b.south, b.west], [b.north, b.east]], {
+    color: '#2563eb', weight: 1.5, dashArray: '6 4', fill: false, interactive: false
+  }).addTo(overlayCalibGroup)
+  overlayCalibMarkers = {}
+  const corners = { nw: [b.north, b.west], ne: [b.north, b.east], se: [b.south, b.east], sw: [b.south, b.west] }
+  for (const k of Object.keys(corners)) {
+    const mk = L.marker(corners[k], { icon: overlayCornerIcon(k), draggable: true, autoPan: true, zIndexOffset: 1000 })
+    mk.on('drag', (ev) => {
+      const cur = overlayCalibrating.value
+      if (!cur) return
+      const ll = ev.target.getLatLng()
+      const minSpan = 1e-6
+      if (k.includes('n')) cur.north = Math.max(ll.lat, cur.south + minSpan)
+      else cur.south = Math.min(ll.lat, cur.north - minSpan)
+      if (k.includes('w')) cur.west = Math.min(ll.lng, cur.east - minSpan)
+      else cur.east = Math.max(ll.lng, cur.west + minSpan)
+    })
+    mk.addTo(overlayCalibGroup)
+    overlayCalibMarkers[k] = mk
+  }
+  ElMessage.info('拖动四角手柄对齐地图地标，完成后点「保存配准」')
+}
+
+function fitOverlayCalibToView() {
+  const c = overlayCalibrating.value
+  if (!c || !map) return
+  const b = boundsFittedToView(overlayCalibNatural)
+  if (!b) return
+  c.north = b.north
+  c.south = b.south
+  c.east = b.east
+  c.west = b.west
+}
+
+async function exitOverlayCalibrate() {
+  removeOverlayCalibLayer()
+  overlayCalibrating.value = null
+  overlayCalibNatural = null
+  await syncOverlayLayers()
+}
+
+function cancelOverlayCalibrate() {
+  exitOverlayCalibrate()
+}
+
+async function saveOverlayCalibrate() {
+  const c = overlayCalibrating.value
+  if (!c || overlaySaving.value) return
+  const nums = [c.north, c.south, c.east, c.west, c.opacity]
+  if (!nums.every((v) => v !== null && v !== '' && Number.isFinite(Number(v)))) {
+    ElMessage.warning('请填写完整的四至坐标与透明度')
+    return
+  }
+  if (!(Number(c.north) > Number(c.south))) { ElMessage.warning('北纬必须大于南纬'); return }
+  if (!(Number(c.east) > Number(c.west))) { ElMessage.warning('东经必须大于西经'); return }
+  if (Number(c.opacity) < 0.1 || Number(c.opacity) > 1) { ElMessage.warning('透明度需在 0.1 ~ 1 之间'); return }
+  overlaySaving.value = true
+  try {
+    const res = await overlayStore.update(c.id, {
+      north: Number(c.north), south: Number(c.south), east: Number(c.east), west: Number(c.west),
+      opacity: Number(c.opacity), visible: true
+    })
+    if (!res.success) { ElMessage.error(res.message || '保存配准失败'); return }
+    await exitOverlayCalibrate()
+    ElMessage.success('配准已保存')
+  } finally {
+    overlaySaving.value = false
+  }
+}
+
 const storeToggleExpanded = ref(false) // 显示门店面板展开/收起
 const storeToolsExpanded = ref(false) // 门店工具面板展开/收起
 const layerOpacity = ref(1)
@@ -6856,6 +7163,9 @@ const initMap = async () => {
     // 兜底防止 unhandled rejection：目前 _fetchShoppingCenters 自己吞异常并回落成空数组，
     // 但这条链是 fire-and-forget，将来那儿一改就会变成控制台红字。
   })
+
+  // 我的叠加图（v1.13.538）：本人私有图层，后台拉取后同步到地图（不阻塞首屏）
+  overlayStore.fetchOverlays().then(() => { syncOverlayLayers() })
 }
 
 // 地址搜索（使用高德地图API，支持模糊检索）
@@ -8179,6 +8489,9 @@ const setTool = (tool) => {
 // 地图点击处理（通过两次click间隔自己判断双击，绕过Leaflet的dblclick限制）
 let lastClickTime = 0
 const handleMapClick = (e) => {
+  // 叠加图配准中：忽略地图点击（避免误触其它画点工具；角手柄拖拽走 marker 自身的 drag 事件）
+  if (overlayCalibrating.value) return
+
   // 环境打分卡选点模式
   if (envScorePickMode.value) {
     envScorePoint.value = { lat: e.latlng.lat, lng: e.latlng.lng }
@@ -12482,6 +12795,14 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  // 我的叠加图（v1.13.538）：移除叠加层与配准临时层（blob URL 由 store 跨页面复用，不在此 revoke）
+  for (const lyr of overlayLayers.values()) {
+    try { if (map) map.removeLayer(lyr) } catch (_) { /* 忽略 */ }
+  }
+  overlayLayers.clear()
+  removeOverlayCalibLayer()
+  overlayCalibrating.value = null
+
   // 清理地图资源
   if (map) map.remove()
   
@@ -13589,6 +13910,130 @@ function getHeatmapCellStyle(nums, idx) {
   color: #555;
   font-size: 12px;
   line-height: 1.6;
+}
+
+
+/* ── 我的叠加图（v1.13.538）────────────────────────────────────────── */
+.layer-switcher .layer-options .layer-option-overlay {
+  background: #f3f6fb;
+
+  .layer-option-icon {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--brand-primary);
+    font-size: 22px;
+  }
+
+  .layer-option-badge {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    bottom: auto;
+    left: auto;
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--brand-primary);
+    color: #fff;
+    font-size: 10px;
+    text-align: center;
+  }
+}
+
+.overlay-calib-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1100;
+  width: min(820px, calc(100% - 24px));
+  background: #fff;
+  border: 1px solid #dbe6fb;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(15, 35, 80, 0.18);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  .ocb-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .ocb-tag {
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--brand-primary);
+    border-radius: 4px;
+    padding: 2px 8px;
+    flex-shrink: 0;
+  }
+
+  .ocb-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    max-width: 220px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-right: auto;
+  }
+
+  .ocb-opacity {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-regular);
+  }
+
+  .ocb-coords {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .ocb-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-regular);
+
+    .el-input-number {
+      width: 118px;
+    }
+  }
+
+  .ocb-hint {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.4;
+  }
+}
+
+:deep(.overlay-calib-handle) {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  border: 3px solid var(--brand-primary);
+  box-shadow: 0 1px 4px rgba(15, 35, 80, 0.35);
+  box-sizing: border-box;
+}
+
+:deep(.map-user-overlay) {
+  pointer-events: none;
 }
 
 </style>

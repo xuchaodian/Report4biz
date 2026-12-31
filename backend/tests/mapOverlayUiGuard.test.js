@@ -1,0 +1,139 @@
+/**
+ * 我的叠加图（v1.13.538）前端接线守卫
+ *
+ * 守卫点：
+ *   A 入口与交互：MapView 图层第 4 格 → 弹窗；配准浮条含四至输入 + 保存/取消；配准中屏蔽地图点击
+ *   B 渲染：L.imageOverlay 必须 interactive:false（不挡地图点击）；四角手柄 draggable；bounds GCJ-02
+ *   C 私有性：图片走鉴权 blob（store responseType:'blob'），绝不出现 /uploads/ 直链
+ *   D 删除二次确认；上传不用 el-upload（避免嵌套交互）；aria-label 齐备
+ */
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')
+
+const map = read('frontend/src/views/MapView.vue')
+const dialog = read('frontend/src/components/map/dialogs/MapOverlayDialog.vue')
+const store = read('frontend/src/stores/mapOverlay.js')
+
+describe('A. 入口与配准交互', () => {
+  it('A1 MapView 引入弹窗与 store；图层第 4 格「叠加图」打开管理弹窗', () => {
+    expect(map).toContain("import MapOverlayDialog from '@/components/map/dialogs/MapOverlayDialog.vue'")
+    expect(map).toContain("import { useMapOverlayStore } from '@/stores/mapOverlay'")
+    expect(map).toContain('layer-option-overlay')
+    expect(map).toContain('@click="openOverlayManager"')
+    expect(map).toContain('<MapOverlayDialog')
+    expect(dialog).toContain("emit('calibrate'")
+  })
+
+  it('A2 配准浮条：四至可精确输入（GCJ-02）+ 透明度 + 保存/取消/适配视野', () => {
+    expect(map).toContain('overlay-calib-bar')
+    for (const k of ['north', 'south', 'west', 'east']) {
+      expect(map).toContain(`v-model="overlayCalibrating.${k}"`)
+    }
+    expect(map).toContain('@click="saveOverlayCalibrate"')
+    expect(map).toContain('@click="cancelOverlayCalibrate"')
+    expect(map).toContain('@click="fitOverlayCalibToView"')
+    expect(map).toContain('GCJ-02')
+  })
+
+  it('A3 配准中屏蔽地图点击（避免误触画点工具）', () => {
+    const i = map.indexOf('const handleMapClick = (e) => {')
+    expect(i).toBeGreaterThan(-1)
+    const head = map.slice(i, i + 400)
+    expect(head).toContain('if (overlayCalibrating.value) return')
+  })
+
+  it('A4 保存前校验北>南 / 东>西 / 透明度范围', () => {
+    const fn = map.slice(map.indexOf('async function saveOverlayCalibrate'))
+    expect(fn).toContain('北纬必须大于南纬')
+    expect(fn).toContain('东经必须大于西经')
+    expect(fn).toContain('overlayStore.update(c.id')
+  })
+})
+
+describe('B. 地图渲染', () => {
+  it('B1 常规叠加层用 L.imageOverlay 且 interactive:false（不挡点击）', () => {
+    expect(map).toMatch(/L\.imageOverlay\(url, bounds, \{\s*opacity: still\.opacity,\s*interactive: false/)
+    expect(map).toContain('className: \'map-user-overlay\'')
+    expect(map).toContain('syncOverlayLayers')
+  })
+
+  it('B2 配准角手柄 draggable，四角名 nw/ne/se/sw 齐备', () => {
+    expect(map).toContain('draggable: true')
+    expect(map).toContain('nw: [b.north, b.west], ne: [b.north, b.east], se: [b.south, b.east], sw: [b.south, b.west]')
+    expect(map).toContain("mk.on('drag'")
+  })
+
+  it('B3 初始化地图后后台拉取本人叠加图并同步；卸载时清理图层', () => {
+    expect(map).toContain('overlayStore.fetchOverlays().then(() => { syncOverlayLayers() })')
+    expect(map).toContain('overlayLayers.clear()')
+    expect(map).toContain('removeOverlayCalibLayer()')
+  })
+})
+
+describe('C. 私有性：图片只走鉴权 blob', () => {
+  it('C1 store 用鉴权接口读图（responseType blob），不拼 /uploads/ 直链', () => {
+    expect(store).toContain("api.get('/map-overlays')")
+    expect(store).toContain('responseType: \'blob\'')
+    expect(store).toContain('/image`')
+    expect(store).toContain('URL.createObjectURL')
+    expect(store).toContain('URL.revokeObjectURL')
+    // ⛔ 不允许出现指向公开 /uploads/ 的 URL 字面量（注释里说明「为何不行」不算）
+    const stripJs = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    expect(stripJs(store)).not.toMatch(/['"`]\/uploads\//)
+    expect(stripJs(store)).not.toContain('/uploads/')
+    expect(dialog).not.toContain('/uploads/')
+    expect(map).not.toContain('/uploads/map-overlays')
+  })
+
+  it('C2 换账号时重置（按 uid 检测）并 revoke 旧 blob', () => {
+    expect(store).toContain("currentUidOr('anon')")
+    expect(store).toContain('ownerUid !== uid')
+    expect(store).toContain('reset()')
+  })
+})
+
+describe('D. 弹窗交互与无障碍', () => {
+  it('D1 删除前必须 ElMessageBox.confirm，且在 store.remove 之前', () => {
+    const i = dialog.indexOf('async function deleteOverlay')
+    const body = dialog.slice(i, dialog.indexOf('watch(() => props.visible', i))
+    const c = body.indexOf('ElMessageBox.confirm')
+    const r = body.indexOf('overlayStore.remove')
+    expect(c).toBeGreaterThan(-1)
+    expect(r).toBeGreaterThan(c)
+  })
+
+  it('D2 不用 el-upload（防嵌套交互）；文件选择为单文件 + 类型/大小前置校验', () => {
+    expect(dialog).not.toContain('<el-upload')
+    expect(dialog).toContain('type="file"')
+    expect(dialog).toContain('image/png,image/jpeg,image/webp')
+    expect(dialog).toContain('10 * 1024 * 1024')
+    expect(dialog).toContain('仅支持 PNG / JPEG / WebP 图片')
+  })
+
+  it('D3b 点「配准/重新配准」先关弹窗（遮罩会挡住地图拖拽）；透明度滑条旁显百分比', () => {
+    // 真机踩坑：弹窗的 .el-overlay 会遮住地图，角手柄 elementFromPoint 命中遮罩 ⇒ 拖不动
+    const i = map.indexOf('async function startOverlayCalibrate')
+    expect(i).toBeGreaterThan(-1)
+    const head = map.slice(i, i + 400)
+    const closeAt = head.indexOf('overlayDialogVisible.value = false')
+    expect(closeAt).toBeGreaterThan(-1)
+    expect(closeAt).toBeLessThan(head.indexOf('removeOverlayCalibLayer()'))
+    // 滑条 :show-tooltip="false" ⇒ 数值要显式显示，否则用户看不到当前透明度
+    expect(dialog).toContain('mo-opacity-val')
+    expect(dialog).toContain('Math.round((o.opacity ?? 0) * 100)')
+  })
+
+  it('D3 名称输入与开关/透明度有可访问名称', () => {
+    expect(dialog).toContain('aria-label="叠加图名称"')
+    expect(dialog).toContain(':aria-label="`显示 ${o.name}`"')
+    expect(dialog).toContain(':aria-label="`${o.name} 透明度`"')
+    expect(map).toContain('aria-label="叠加图透明度"')
+    expect(map).toContain('aria-label="北纬"')
+    expect(dialog).toContain('aria-label="选择叠加图图片"')
+  })
+})

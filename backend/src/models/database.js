@@ -1592,6 +1592,31 @@ export async function initDatabase() {
   // 弹窗按「本人 + 点位」取当前有效分享
   db.run(`CREATE INDEX IF NOT EXISTS idx_share_user_cand ON report_shares(user_id, candidate_id, updated_at DESC)`)
 
+  // ── v1.13.538：我的叠加图（用户自上传热力图/截图 + 配准；仅本人可见）──────
+  // 幂等零迁移：CREATE TABLE IF NOT EXISTS —— 生产重启即建表。
+  // 🔴 图片落盘在 backend/data/map-overlays/（不进 nginx /uploads/ 公开目录），
+  //    只能经 GET /api/map-overlays/:id/image 鉴权+归属后读取（见 routes/mapOverlays.js 头注释）。
+  // bounds 为 GCJ-02 的 north/south/east/west；四项全 NULL ＝ 未配准（前端不渲染）。
+  db.run(`
+    CREATE TABLE IF NOT EXISTS map_overlays (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      file_key TEXT NOT NULL,
+      mime TEXT NOT NULL DEFAULT 'image/png',
+      opacity REAL NOT NULL DEFAULT 0.85,
+      visible INTEGER NOT NULL DEFAULT 1,
+      north REAL,
+      south REAL,
+      east REAL,
+      west REAL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    )
+  `)
+  db.run(`CREATE INDEX IF NOT EXISTS idx_map_overlays_user ON map_overlays(user_id, id DESC)`)
+
   // ── v1.13.463：smartsteps_cache 加归属列（必须在任何读取缓存之前完成）──
   migrateSmartstepsCacheOwner()
 
