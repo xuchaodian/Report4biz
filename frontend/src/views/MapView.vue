@@ -976,7 +976,7 @@
     </div>
 
     <!-- 图层控制面板 - 右下角（v1.13.539：可折叠，默认收起；展开后显示底图与叠加图入口） -->
-    <div class="layer-switcher">
+    <div class="layer-switcher" :class="{ 'is-expanded': layerPanelExpanded }">
       <button
         type="button"
         class="layer-switcher-header"
@@ -1052,28 +1052,37 @@
             <span v-if="visibleOverlayCount > 0" class="layer-option-badge">{{ visibleOverlayCount }}</span>
           </div>
         </div>
-        <!-- v1.13.542：叠加图快捷显隐 —— 不用进管理弹窗，在图层面板点一行即可隐藏/显示 -->
+        <!-- v1.13.543：叠加图快捷显隐（B 方案）——只列「显示中」的；已隐藏折叠成一行可展开；
+             未配准的只在底部提示去弹窗配准。图片多了也不占面板。 -->
         <div
-          v-if="overlayStore.overlays.length > 0"
+          v-if="boundOverlayCount > 0 || unboundOverlayCount > 0"
           class="layer-overlay-quick"
           role="group"
           aria-label="我的叠加图显隐"
         >
+          <div v-if="boundOverlayCount > 0" class="layer-overlay-head">
+            <span class="layer-overlay-head-title">我的叠加图</span>
+            <button
+              type="button"
+              class="layer-overlay-all"
+              :disabled="overlayToggleAllBusy"
+              :aria-label="overlayAllLabel"
+              :title="overlayAllLabel"
+              @click="toggleAllOverlays"
+            >{{ overlayAllLabel }}</button>
+          </div>
           <button
-            v-for="o in overlayStore.overlays"
+            v-for="o in visibleOverlayRows"
             :key="'oq' + o.id"
             type="button"
             class="layer-overlay-row"
-            :class="{ 'is-off': !(o.hasBounds && o.visible), 'is-unbound': !o.hasBounds }"
-            :disabled="!o.hasBounds"
-            :aria-pressed="o.hasBounds ? !!o.visible : undefined"
+            aria-pressed="true"
             :aria-label="overlayQuickAria(o)"
             :title="overlayQuickTitle(o)"
             @click="toggleOverlayVisible(o)"
           >
             <span class="layer-overlay-eye" aria-hidden="true">
               <svg
-                v-if="o.hasBounds && o.visible"
                 viewBox="0 0 24 24"
                 width="14"
                 height="14"
@@ -1088,28 +1097,63 @@
                 <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
                 <circle cx="12" cy="12" r="3" />
               </svg>
-              <svg
-                v-else
-                viewBox="0 0 24 24"
-                width="14"
-                height="14"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
-                <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
-                <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
-                <path d="m2 2 20 20" />
-              </svg>
             </span>
             <span class="layer-overlay-name">{{ o.name }}</span>
             <span class="layer-overlay-state">{{ overlayQuickState(o) }}</span>
           </button>
+          <button
+            v-if="hiddenOverlayCount > 0"
+            type="button"
+            class="layer-overlay-hidden-toggle"
+            :aria-expanded="overlayHiddenExpanded"
+            aria-controls="layer-overlay-hidden-list"
+            :aria-label="overlayHiddenAria"
+            @click="overlayHiddenExpanded = !overlayHiddenExpanded"
+          >
+            <span>已隐藏 {{ hiddenOverlayCount }} 张</span>
+            <span class="layer-overlay-hidden-arrow" :class="{ expanded: overlayHiddenExpanded }" aria-hidden="true">▾</span>
+          </button>
+          <div v-show="overlayHiddenExpanded" id="layer-overlay-hidden-list" class="layer-overlay-hidden-list">
+            <button
+              v-for="o in hiddenOverlayRows"
+              :key="'oh' + o.id"
+              type="button"
+              class="layer-overlay-row is-off"
+              aria-pressed="false"
+              :aria-label="overlayQuickAria(o)"
+              :title="overlayQuickTitle(o)"
+              @click="toggleOverlayVisible(o)"
+            >
+              <span class="layer-overlay-eye" aria-hidden="true">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                  <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                  <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                  <path d="m2 2 20 20" />
+                </svg>
+              </span>
+              <span class="layer-overlay-name">{{ o.name }}</span>
+              <span class="layer-overlay-state">{{ overlayQuickState(o) }}</span>
+            </button>
+          </div>
+          <button
+            v-if="unboundOverlayCount > 0"
+            type="button"
+            class="layer-overlay-unbound"
+            :aria-label="`未配准叠加图 ${unboundOverlayCount} 张，打开叠加图管理去配准`"
+            @click="openOverlayManager"
+          >未配准 {{ unboundOverlayCount }} 张 · 去配准</button>
         </div>
       </div>
     </div>
@@ -2801,6 +2845,24 @@ let overlayCalibSeq = 0                // 配准启动序号：防并发/连点�
 const visibleOverlayCount = computed(() =>
   overlayStore.overlays.filter((o) => o.visible && o.hasBounds).length
 )
+// v1.13.543（B 方案）：快捷区只展示「显示中」的行；已隐藏的折叠成一行可展开；未配准只在底部提示
+const overlayHiddenExpanded = ref(false)
+const overlayToggleAllBusy = ref(false)
+const boundOverlays = computed(() => overlayStore.overlays.filter((o) => o.hasBounds))
+const boundOverlayCount = computed(() => boundOverlays.value.length)
+const visibleOverlayRows = computed(() => boundOverlays.value.filter((o) => o.visible))
+const hiddenOverlayRows = computed(() => boundOverlays.value.filter((o) => !o.visible))
+const hiddenOverlayCount = computed(() => hiddenOverlayRows.value.length)
+const unboundOverlayCount = computed(() => overlayStore.overlays.filter((o) => !o.hasBounds).length)
+const overlayAllLabel = computed(() => (visibleOverlayRows.value.length > 0 ? '全部隐藏' : '全部显示'))
+const overlayHiddenAria = computed(() => (
+  overlayHiddenExpanded.value
+    ? '收起已隐藏的叠加图'
+    : `展开已隐藏的叠加图 ${hiddenOverlayCount.value} 张`
+))
+watch(hiddenOverlayCount, (n) => {
+  if (n === 0) overlayHiddenExpanded.value = false
+})
 
 function hasOverlayBounds(o) {
   return !!o && !!o.hasBounds &&
@@ -2835,6 +2897,23 @@ async function toggleOverlayVisible(o) {
     if (!res || !res.success) ElMessage.error((res && res.message) || '切换显示失败')
   } finally {
     overlayToggleBusy.delete(o.id)
+  }
+}
+
+/** v1.13.543：一键全部隐藏（有显示中的时）/ 全部显示（全隐藏时）。只动已配准的叠加图 */
+async function toggleAllOverlays() {
+  if (overlayToggleAllBusy.value) return
+  const hideAll = visibleOverlayRows.value.length > 0
+  const targets = (hideAll ? visibleOverlayRows.value : hiddenOverlayRows.value).slice()
+  if (!targets.length) return
+  overlayToggleAllBusy.value = true
+  try {
+    const results = await Promise.all(targets.map((o) => overlayStore.update(o.id, { visible: !hideAll })))
+    const failed = results.filter((r) => !r || !r.success).length
+    if (failed > 0) ElMessage.error(`有 ${failed} 张叠加图${hideAll ? '隐藏' : '显示'}失败，请重试`)
+    else if (hideAll) overlayHiddenExpanded.value = false
+  } finally {
+    overlayToggleAllBusy.value = false
   }
 }
 
@@ -13227,6 +13306,12 @@ function getHeatmapCellStyle(nums, idx) {
   z-index: 1000;
   overflow: hidden;
 
+  /* v1.13.543：展开后内容变高，会向上盖到右侧的缩放按钮（+/-，right:10）与「全屏地图」悬浮按钮
+     （right:10，宽 ~92），被它们压住「全部隐藏」与状态文字 ⇒ 展开时整体左移避让 */
+  &.is-expanded {
+    right: 104px;
+  }
+
   .layer-switcher-header {
     display: flex;
     align-items: center;
@@ -13328,11 +13413,11 @@ function getHeatmapCellStyle(nums, idx) {
     }
   }
 
-  /* v1.13.542：叠加图快捷显隐（图层面板内逐条开关） */
+  /* v1.13.542：叠加图快捷显隐（图层面板内逐条开关）；v1.13.543 改 B 方案（只列显示中 + 已隐藏折叠 + 全部隐藏/显示） */
   .layer-overlay-quick {
     padding: 4px 6px 6px;
     border-top: 1px solid #f0f2f5;
-    max-height: 120px;
+    max-height: 200px;
     overflow-y: auto;
   }
 
@@ -13403,6 +13488,115 @@ function getHeatmapCellStyle(nums, idx) {
     flex-shrink: 0;
     font-size: 10px;
     color: var(--text-secondary);
+  }
+
+  /* v1.13.543：标题行 + 全部隐藏/显示 + 已隐藏折叠行 + 未配准提示行 */
+  .layer-overlay-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 2px 4px 4px;
+  }
+
+  .layer-overlay-head-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+
+  .layer-overlay-all {
+    min-height: 24px;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--brand-primary);
+    cursor: pointer;
+
+    &:hover {
+      background: #eef4ff;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+      background: transparent;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--brand-primary);
+      outline-offset: -2px;
+    }
+  }
+
+  .layer-overlay-hidden-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-height: 26px;
+    padding: 3px 4px;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--text-secondary);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: #f5f7fb;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--brand-primary);
+      outline-offset: -2px;
+    }
+  }
+
+  .layer-overlay-hidden-arrow {
+    flex-shrink: 0;
+    font-size: 10px;
+    transition: transform 0.15s;
+
+    &.expanded {
+      transform: rotate(180deg);
+    }
+  }
+
+  .layer-overlay-unbound {
+    display: block;
+    width: 100%;
+    min-height: 26px;
+    padding: 3px 4px;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--text-secondary);
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      color: var(--brand-primary);
+      background: #f5f7fb;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--brand-primary);
+      outline-offset: -2px;
+    }
   }
 }
 

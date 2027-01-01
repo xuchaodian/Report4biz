@@ -17,6 +17,8 @@ const tmpDb = path.join(os.tmpdir(), `r4b-overlay-${process.pid}-${Date.now()}.d
 const tmpDir = path.join(os.tmpdir(), `r4b-overlay-files-${process.pid}-${Date.now()}`)
 process.env.R4B_DB_PATH = tmpDb
 process.env.R4B_OVERLAY_DIR = tmpDir
+// v1.13.543：把每账号总容量上限压到 1MB，便于测试配额（生产默认 50MB，模块首次 import 时读取）
+process.env.R4B_OVERLAY_TOTAL_BYTES = String(1024 * 1024)
 
 // 最小可用 PNG 样本（只需文件头魔数正确；读图接口按字节原样回传）
 const PNG_BYTES = Buffer.concat([
@@ -131,6 +133,8 @@ describe('A. 私有资产：鉴权与账号隔离', () => {
     expect(d.data.visible).toBe(true)
     expect(d.data.north).toBe(null)
     expect(d.data.imageUrl).toBe(`/api/map-overlays/${aid}/image`)
+    // v1.13.543：返回磁盘占用字节数（供前端显示容量用量）
+    expect(d.data.size).toBe(PNG_BYTES.length)
     expect(d.data.file_key).toBeUndefined()
     expect(d.data.user_id).toBeUndefined()
     expect(filesInDir().length).toBe(1)
@@ -348,5 +352,31 @@ describe('F. 上传即配准（v1.13.540：四角坐标随上传提交）', () =
     const partial = await upload(U.token, PNG_BYTES, { filename: 'bad2.png', name: '只给北', fields: { north: 31.5 } })
     expect(partial.status).toBe(400)
     expect(filesInDir().length).toBe(before)
+  })
+})
+
+describe('G. 每账号总容量上限（v1.13.543）', () => {
+  it('G1 超过总容量上限被拒 400（不落盘、不建行）；删除旧图后可再传', async () => {
+    const U = await makeUser('quota')
+    const chunk = Buffer.alloc(600 * 1024, 7)
+    PNG_BYTES.copy(chunk, 0) // 600KB 伪造 PNG（魔数正确即可过 sniffImage）
+
+    const r1 = await upload(U.token, chunk, { filename: 'a.png', name: '大图A' })
+    expect(r1.status).toBe(201)
+    const id1 = (await r1.json()).data.id
+    expect((await list(U.token)).data[0].size).toBe(chunk.length)
+
+    const filesBefore = filesInDir().length
+    const r2 = await upload(U.token, chunk, { filename: 'b.png', name: '大图B' })
+    expect(r2.status).toBe(400)
+    const msg = (await r2.json()).message
+    expect(msg).toContain('存储空间不足')
+    expect(filesInDir().length).toBe(filesBefore)
+    expect((await list(U.token)).data.length).toBe(1)
+
+    expect((await del(U.token, id1)).status).toBe(200)
+    const r3 = await upload(U.token, chunk, { filename: 'b2.png', name: '大图B2' })
+    expect(r3.status).toBe(201)
+    expect((await list(U.token)).data[0].size).toBe(chunk.length)
   })
 })

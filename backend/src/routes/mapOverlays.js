@@ -48,6 +48,8 @@ router.use(authenticate)
 // 常量（与前端弹窗提示保持同口径）
 export const MAX_BYTES = 10 * 1024 * 1024   // 单张图片上限 10MB
 export const MAX_PER_USER = 20             // 每个账号最多保存 20 张叠加图
+// v1.13.543：每账号叠加图总占用上限（防止 20×10MB 把服务器磁盘撑爆）；可用 env 覆盖便于测试
+export const MAX_TOTAL_BYTES_PER_USER = Number(process.env.R4B_OVERLAY_TOTAL_BYTES) || 50 * 1024 * 1024
 export const NAME_MAX = 60
 export const DEFAULT_OPACITY = 0.85
 
@@ -134,6 +136,22 @@ export function parseBounds(src) {
   return { bounds: out }
 }
 
+/** 单张叠加图磁盘占用（字节）；文件缺失/非法键按 0 计（不抛） */
+function rowFileSize(row) {
+  try {
+    if (!ALLOWED_FILE_KEY.test(String(row.file_key || ''))) return 0
+    return fs.statSync(path.resolve(overlayDir(), row.file_key)).size
+  } catch (e) {
+    return 0
+  }
+}
+
+/** 某账号已用叠加图存储字节数（最多 20 行，stat 成本可忽略） */
+function userUsedBytes(db, userId) {
+  const rows = db.prepare('SELECT file_key FROM map_overlays WHERE user_id = ?').all(userId)
+  return rows.reduce((sum, r) => sum + rowFileSize(r), 0)
+}
+
 /** 对外序列化：不暴露 file_key / user_id */
 function serialize(row) {
   const hasBounds = row.north !== null && row.north !== undefined &&
@@ -151,6 +169,7 @@ function serialize(row) {
     west: hasBounds ? Number(row.west) : null,
     hasBounds,
     imageUrl: `/api/map-overlays/${row.id}/image`,
+    size: rowFileSize(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -197,6 +216,14 @@ router.post('/', uploadOneImage, (req, res) => {
     const cnt = db.prepare('SELECT COUNT(*) AS n FROM map_overlays WHERE user_id = ?').get(userId)?.n || 0
     if (cnt >= MAX_PER_USER) {
       return res.status(400).json({ success: false, message: `最多保存 ${MAX_PER_USER} 张叠加图，请先删除不用的` })
+    }
+    // 总容量上限（v1.13.543）：在写盘前判，避免留下孤儿文件
+    const usedBytes = userUsedBytes(db, userId)
+    if (usedBytes + req.file.buffer.length > MAX_TOTAL_BYTES_PER_USER) {
+      return res.status(400).json({
+        success: false,
+        message: `叠加图存储空间不足（已用 ${(usedBytes / 1024 / 1024).toFixed(1)}MB，上限 ${Math.round(MAX_TOTAL_BYTES_PER_USER / 1024 / 1024)}MB），请先删除不用的叠加图`
+      })
     }
 
     const original = fixUploadedName(req.file.originalname || '')

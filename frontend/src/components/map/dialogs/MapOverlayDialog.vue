@@ -34,7 +34,7 @@
       <div class="mo-upload-row">
         <el-button type="primary" plain @click="pickFile">选择图片</el-button>
         <span class="mo-upload-file" :title="picked ? picked.name : ''">
-          {{ picked ? `${picked.name}（${sizeText(picked.size)}）` : '支持 PNG / JPEG / WebP，单张 ≤ 10MB' }}
+          {{ picked ? `${picked.name}（${sizeText(picked.size)}）` : '支持 PNG / JPEG / WebP，单张 ≤ 10MB；大图上传时自动压缩' }}
         </span>
       </div>
       <div v-if="picked" class="mo-upload-row">
@@ -72,6 +72,7 @@
         </div>
         <div v-else-if="coordsParsed.error" class="mo-coords-err">{{ coordsParsed.error }}</div>
       </div>
+      <div v-if="optimizedNote" class="mo-opt-note">{{ optimizedNote }}</div>
       <input
         ref="fileInputRef"
         type="file"
@@ -142,7 +143,14 @@
       </template>
     </div>
 
-    <!-- 我的叠加图列表 -->
+    <!-- 我的叠加图列表：容量用量（v1.13.543，与后端上限同口径：20 张 / 50MB） -->
+    <div
+      class="mo-usage"
+      :class="{ 'is-near': overlayUsagePercent >= 80 }"
+      aria-label="叠加图存储用量"
+    >
+      已用 {{ overlayStore.overlays.length }}/{{ MAX_PER_USER }} 张 · {{ sizeText(overlayUsageBytes) }} / {{ MAX_TOTAL_MB }} MB
+    </div>
     <div class="mo-list">
       <div v-if="overlayStore.loading && overlayStore.overlays.length === 0" class="mo-empty">加载中…</div>
       <div v-else-if="overlayStore.overlays.length === 0" class="mo-empty">
@@ -226,6 +234,8 @@ import { Picture, Loading, CircleCheck, WarningFilled } from '@element-plus/icon
 import AppIcon from '@/components/AppIcon.vue'
 import { useMapOverlayStore } from '@/stores/mapOverlay'
 import { parseCornerCoords } from '@/utils/overlayBounds.js'
+// v1.13.543：上传前压缩（大图 → WebP ≤4096px），控制服务器容量并加快地图叠加/缩略图加载
+import { optimizeImageForUpload } from '@/utils/imageOptimize.js'
 // v1.13.541：自动识别会把图片外发火山方舟 —— 知情提示 + 开关统一走 utils/aiEgress（唯一实现）
 import { useAiEgressAllowed, ensureOverlayEgressConsent } from '@/utils/aiEgress'
 
@@ -250,19 +260,36 @@ const locateResult = ref(null)
 const applyingLocate = ref(false)
 const opacityTimers = new Map()
 const togglingIds = new Set()
+// v1.13.543：上传后提示图片被自动压缩的结果（如 原 4.2MB → 0.6MB）
+const optimizedNote = ref('')
 
 const MAX_BYTES = 10 * 1024 * 1024
 const ACCEPT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+// ⚠️ 与后端 routes/mapOverlays.js 的 MAX_PER_USER / MAX_TOTAL_BYTES_PER_USER 保持同口径
+const MAX_PER_USER = 20
+const MAX_TOTAL_MB = 50
 
 const fmt = (v) => (v === null || v === undefined || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(6))
-const sizeText = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+const sizeText = (n) => {
+  const v = Number(n) || 0
+  if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`
+  if (v <= 0) return '0 KB'
+  return `${Math.max(1, Math.round(v / 1024))} KB`
+}
 
 const coordsParsed = computed(() => parseCornerCoords(coordsText.value))
+const overlayUsageBytes = computed(() =>
+  overlayStore.overlays.reduce((s, o) => s + (Number(o.size) || 0), 0)
+)
+const overlayUsagePercent = computed(() =>
+  Math.min(100, (overlayUsageBytes.value / (MAX_TOTAL_MB * 1024 * 1024)) * 100)
+)
 
 function clearPicked() {
   picked.value = null
   newName.value = ''
   coordsText.value = ''
+  optimizedNote.value = ''
   if (fileInputRef.value) fileInputRef.value.value = ''
 }
 
@@ -373,24 +400,36 @@ async function submitUpload(autoLocate = false) {
   if (autoLocate && !bounds && !(await ensureLocateEgressConsent())) return
   uploading.value = true
   try {
-    const res = await overlayStore.upload(picked.value, newName.value, bounds)
+    // v1.13.543：上传前压缩（大图 → WebP ≤4096px）；失败/不支持则原样上传，不阻断
+    let fileToUpload = picked.value
+    let optNote = ''
+    try {
+      const opt = await optimizeImageForUpload(picked.value)
+      if (opt && opt.optimized) {
+        fileToUpload = opt.file
+        optNote = `图片已自动优化：${sizeText(opt.originalBytes)} → ${sizeText(opt.bytes)}（${opt.width}×${opt.height}${opt.mime === 'image/webp' ? '，WebP' : ''}）`
+      }
+    } catch (_) { /* 优化失败 ⇒ 用原文件 */ }
+    const res = await overlayStore.upload(fileToUpload, newName.value, bounds)
     if (!res.success) {
       ElMessage.error(res.message || '上传失败')
       return
     }
     const row = res.data
     clearPicked()
+    if (optNote) optimizedNote.value = optNote
     await overlayStore.ensureUrl(row.id)
+    const optTip = optNote ? `（${optNote}）` : ''
     if (bounds) {
       emit('update:visible', false)
-      ElMessage.success('已按四角坐标完成配准并显示')
+      ElMessage.success(`已按四角坐标完成配准并显示${optTip}`)
       emit('locate', row)
     } else if (autoLocate) {
       // 留在弹窗内跑自动识别（结果 / 失败都显示在结果面板，用户确认后再落库）
       await runAutoLocate(row, false)
     } else {
       emit('update:visible', false)
-      ElMessage.success('上传成功，请在地图上拖动四角手柄配准')
+      ElMessage.success(`上传成功，请在地图上拖动四角手柄配准${optTip}`)
       emit('calibrate', row)
     }
   } finally {
@@ -586,6 +625,23 @@ onBeforeUnmount(() => {
 }
 .mo-upload-row + .mo-upload-row {
   margin-top: 10px;
+}
+.mo-opt-note {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #1a7f37;
+  line-height: 1.5;
+}
+.mo-usage {
+  margin: 0 0 6px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.mo-usage.is-near {
+  color: #b45309;
+  font-weight: 600;
 }
 .mo-upload-file {
   flex: 1;

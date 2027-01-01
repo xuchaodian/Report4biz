@@ -67,8 +67,7 @@ describe('A. 入口与配准交互', () => {
     expect(seg).not.toContain('<Picture')
   })
 
-  it('A6 图层面板内叠加图快捷显隐（v1.13.542）：逐条列出、点一行即 update visible；未配准禁用', () => {
-    // 业主反馈：配准后图层一直显示、找不到隐藏入口 —— 图层面板里直接给逐条开关
+  it('A6 图层面板内叠加图快捷显隐（v1.13.542）：逐条列出、点一行即 update visible', () => {
     expect(map).toContain('layer-overlay-quick')
     expect(map).toContain('@click="toggleOverlayVisible(o)"')
     const i = map.indexOf('async function toggleOverlayVisible')
@@ -76,17 +75,46 @@ describe('A. 入口与配准交互', () => {
     const seg = map.slice(i, i + 520)
     expect(seg).toContain('o.hasBounds')
     expect(seg).toContain('overlayStore.update(o.id, { visible: !o.visible })')
-    expect(map).toContain(':disabled="!o.hasBounds"')
-    expect(map).toContain(':aria-pressed="o.hasBounds ? !!o.visible : undefined"')
     expect(map).toContain('overlayQuickState(o)')
     expect(map).toContain('overlayQuickAria(o)')
     expect(map).toContain("return o.visible ? '显示中' : '已隐藏'")
     const qi = map.indexOf('class="layer-overlay-quick"')
     expect(qi).toBeGreaterThan(-1)
-    const qseg = map.slice(qi, qi + 2800)
+    const qseg = map.slice(qi, qi + 5200)
     expect(qseg).toContain('aria-hidden="true"')
     expect(qseg).toContain('stroke="currentColor"')
     expect(qseg).toContain('focusable="false"')
+  })
+
+  it('A7 快捷显隐 B 方案（v1.13.543）：只列显示中 + 已隐藏折叠 + 未配准提示 + 全部隐藏/显示', () => {
+    // 仅渲染「已配准且显示中」的行；已隐藏折叠成一行；未配准不占快捷开关
+    expect(map).toContain('v-for="o in visibleOverlayRows"')
+    expect(map).toContain('v-for="o in hiddenOverlayRows"')
+    expect(map).toContain('v-if="hiddenOverlayCount > 0"')
+    expect(map).toContain('已隐藏 {{ hiddenOverlayCount }} 张')
+    expect(map).toContain(':aria-expanded="overlayHiddenExpanded"')
+    expect(map).toContain('aria-controls="layer-overlay-hidden-list"')
+    expect(map).toContain('id="layer-overlay-hidden-list"')
+    expect(map).toContain('v-if="unboundOverlayCount > 0"')
+    expect(map).toContain('未配准 {{ unboundOverlayCount }} 张 · 去配准')
+    // 列表只遍历 visibleOverlayRows / hiddenOverlayRows，不再遍历整表
+    expect(map).not.toContain('v-for="o in overlayStore.overlays"')
+    // 全部隐藏 / 全部显示
+    expect(map).toContain('@click="toggleAllOverlays"')
+    expect(map).toContain('{{ overlayAllLabel }}')
+    expect(map).toContain("o.visible ? '显示中' : '已隐藏'")
+    const comp = map.slice(map.indexOf('const overlayHiddenExpanded = ref(false)'))
+    expect(comp).toContain("visibleOverlayRows.value.length > 0 ? '全部隐藏' : '全部显示'")
+    expect(comp).toContain('o.hasBounds')
+    const fn = map.slice(map.indexOf('async function toggleAllOverlays'))
+    const seg = fn.slice(0, 900)
+    expect(seg).toContain('overlayToggleAllBusy')
+    expect(seg).toContain('Promise.all')
+    expect(seg).toContain('overlayStore.update(o.id, { visible: !hideAll })')
+    expect(seg).toContain('overlayHiddenExpanded.value = false')
+    // 已隐藏清零时自动收起
+    expect(comp).toContain('watch(hiddenOverlayCount')
+    expect(comp).toContain('if (n === 0) overlayHiddenExpanded.value = false')
   })
 })
 
@@ -261,6 +289,31 @@ describe('D. 弹窗交互与无障碍', () => {
     expect(map).toContain('aria-label="叠加图透明度"')
     expect(map).toContain('aria-label="北纬"')
     expect(dialog).toContain('aria-label="选择叠加图图片"')
+  })
+
+  it('D7 上传前图片优化 + 容量用量（v1.13.543）', () => {
+    expect(dialog).toContain("from '@/utils/imageOptimize.js'")
+    expect(dialog).toContain('optimizeImageForUpload(picked.value)')
+    // 先优化、再上传
+    const i = dialog.indexOf('async function submitUpload')
+    const seg = dialog.slice(i, dialog.indexOf('async function toggleVisible', i))
+    expect(seg.indexOf('optimizeImageForUpload(')).toBeGreaterThan(-1)
+    expect(seg.indexOf('overlayStore.upload(fileToUpload')).toBeGreaterThan(seg.indexOf('optimizeImageForUpload('))
+    expect(seg).toContain('opt.optimized')
+    expect(seg).toContain('optimizedNote')
+    // 失败退回原文件（不阻断上传）
+    expect(seg).toContain('catch (_)')
+    // 容量上限展示：与后端 MAX_PER_USER / MAX_TOTAL_BYTES_PER_USER 同口径
+    expect(dialog).toContain('mo-usage')
+    expect(dialog).toContain('const MAX_PER_USER = 20')
+    expect(dialog).toContain('const MAX_TOTAL_MB = 50')
+    expect(dialog).toContain('overlayUsageBytes')
+    expect(dialog).toContain('Number(o.size)')
+    const route = read('backend/src/routes/mapOverlays.js')
+    expect(route).toContain('export const MAX_TOTAL_BYTES_PER_USER')
+    expect(route).toContain('50 * 1024 * 1024')
+    expect(route).toContain('size: rowFileSize(row)')
+    expect(route).toContain("SELECT file_key FROM map_overlays WHERE user_id = ?")
   })
 
   it('D6 弹窗「显示」开关：未配准恒显示为关；点击防重入（v1.13.542）', () => {
