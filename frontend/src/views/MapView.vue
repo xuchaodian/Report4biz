@@ -975,97 +975,81 @@
       </span>
     </div>
 
-    <!-- 图层控制面板 - 右下角（v1.13.539：可折叠，默认收起；展开后显示底图与平台热力入口） -->
-    <div class="layer-switcher" :class="{ 'is-expanded': layerPanelExpanded }">
-      <button
-        type="button"
-        class="layer-switcher-header"
-        :aria-expanded="layerPanelExpanded"
-        aria-controls="layer-options-body"
-        :title="layerPanelExpanded ? '收起图层选项' : '展开图层选项'"
-        @click="layerPanelExpanded = !layerPanelExpanded"
-      >
-        <span class="layer-switcher-title">图层</span>
-        <span
-          v-if="!layerPanelExpanded && activeHeatmap"
-          class="layer-switcher-count"
-          aria-hidden="true"
-        >热</span>
-        <span class="layer-switcher-arrow" :class="{ expanded: layerPanelExpanded }" aria-hidden="true">▼</span>
-      </button>
-      <div v-show="layerPanelExpanded" id="layer-options-body" class="layer-options-body">
-        <div class="layer-options">
-          <div
-            class="layer-option"
-            :class="{ active: baseMapType === 'vec' }"
-            @click="baseMapType = 'vec'"
-          >
-            <img src="/高德地图.jpeg" alt="高德" style="filter:grayscale(1);" />
-            <span>黑白</span>
-          </div>
-          <div
-            class="layer-option"
-            :class="{ active: baseMapType === 'tencent' }"
-            @click="baseMapType = 'tencent'"
-          >
-            <img src="/腾讯地图.jpeg" alt="腾讯" />
-            <span>标准</span>
-          </div>
-          <div
-            class="layer-option"
-            :class="{ active: baseMapType === 'img' }"
-            @click="baseMapType = 'img'"
-          >
-            <img src="/影像地图.jpeg" alt="影像" />
-            <span>影像</span>
-          </div>
-        </div>
-        <!-- v1.13.544：平台热力图层（集团共享，只读）——按城市单选一个显示 + 透明度；
-             无上传/配准/删除（上传由 admin 用脚本离线完成）。非可见账号 layers 为空 ⇒ 整块不渲染 -->
+    <!-- 图层控制面板 - 右下角（v1.13.545：去掉叠加图后恢复 v1.13.538 的常显样式；
+         平台热力图层块仅在后端返回图层时追加在底图下方） -->
+    <div class="layer-switcher" :class="{ 'has-heatmap': heatmapStore.layers.length > 0 }">
+      <div class="layer-switcher-title">图层</div>
+      <div class="layer-options">
         <div
-          v-if="heatmapStore.layers.length > 0"
-          class="layer-heatmap"
-          role="group"
-          aria-label="平台热力图层"
+          class="layer-option"
+          :class="{ active: baseMapType === 'vec' }"
+          @click="baseMapType = 'vec'"
         >
-          <div class="layer-heatmap-head">
-            <span class="layer-heatmap-title">平台热力</span>
-            <button
-              v-if="activeHeatmap"
-              type="button"
-              class="layer-heatmap-clear"
-              aria-label="关闭平台热力图层"
-              @click="activeHeatmapId = null"
-            >关闭</button>
-          </div>
+          <img src="/高德地图.jpeg" alt="高德" style="filter:grayscale(1);" />
+          <span>黑白</span>
+        </div>
+        <div
+          class="layer-option"
+          :class="{ active: baseMapType === 'tencent' }"
+          @click="baseMapType = 'tencent'"
+        >
+          <img src="/腾讯地图.jpeg" alt="腾讯" />
+          <span>标准</span>
+        </div>
+        <div
+          class="layer-option"
+          :class="{ active: baseMapType === 'img' }"
+          @click="baseMapType = 'img'"
+        >
+          <img src="/影像地图.jpeg" alt="影像" />
+          <span>影像</span>
+        </div>
+      </div>
+      <!-- v1.13.544：平台热力图层（集团共享，只读）——按城市单选一个显示 + 透明度；
+           无上传/配准/删除（上传由 admin 用脚本离线完成）。非可见账号 layers 为空 ⇒ 整块不渲染 -->
+      <div
+        v-if="heatmapStore.layers.length > 0"
+        class="layer-heatmap"
+        role="group"
+        aria-label="平台热力图层"
+      >
+        <div class="layer-heatmap-head">
+          <span class="layer-heatmap-title">平台热力</span>
           <button
-            v-for="h in heatmapStore.layers"
-            :key="'hm' + h.id"
+            v-if="activeHeatmap"
             type="button"
-            class="layer-heatmap-row"
-            :class="{ 'is-on': activeHeatmapId === h.id }"
-            :aria-pressed="activeHeatmapId === h.id"
-            :aria-label="heatmapRowAria(h)"
-            :title="heatmapRowTitle(h)"
-            @click="togglePlatformHeatmap(h.id)"
-          >
-            <span class="layer-heatmap-name">{{ h.cityName }}</span>
-            <span class="layer-heatmap-period">{{ h.period || '' }}</span>
-          </button>
-          <div v-if="activeHeatmap" class="layer-heatmap-opacity">
-            <span class="lho-label">透明度</span>
-            <el-slider
-              v-model="heatmapOpacity"
-              :min="0.1"
-              :max="1"
-              :step="0.05"
-              size="small"
-              :show-tooltip="false"
-              aria-label="平台热力图层透明度"
-              class="lho-slider"
-            />
-            <span class="layer-heatmap-pct">{{ heatmapOpacityPct }}%</span>
-          </div>
+            class="layer-heatmap-clear"
+            aria-label="关闭平台热力图层"
+            @click="activeHeatmapId = null"
+          >关闭</button>
+        </div>
+        <button
+          v-for="h in heatmapStore.layers"
+          :key="'hm' + h.id"
+          type="button"
+          class="layer-heatmap-row"
+          :class="{ 'is-on': activeHeatmapId === h.id }"
+          :aria-pressed="activeHeatmapId === h.id"
+          :aria-label="heatmapRowAria(h)"
+          :title="heatmapRowTitle(h)"
+          @click="togglePlatformHeatmap(h.id)"
+        >
+          <span class="layer-heatmap-name">{{ h.cityName }}</span>
+          <span class="layer-heatmap-period">{{ h.period || '' }}</span>
+        </button>
+        <div v-if="activeHeatmap" class="layer-heatmap-opacity">
+          <span class="lho-label">透明度</span>
+          <el-slider
+            v-model="heatmapOpacity"
+            :min="0.1"
+            :max="1"
+            :step="0.05"
+            size="small"
+            :show-tooltip="false"
+            aria-label="平台热力图层透明度"
+            class="lho-slider"
+          />
+          <span class="layer-heatmap-pct">{{ heatmapOpacityPct }}%</span>
         </div>
       </div>
     </div>
@@ -2690,7 +2674,6 @@ watch([showBusinessLayer, showCompetitorLayer, showBrandStoreLayer, showShopping
 // 数据来自 /api/heatmaps（仅泉膳中国 owner+成员可见，admin 可预览；非可见账号返回空数组）。
 // 交互仅「按城市单选一个 + 透明度」，无上传/配准/删除（上传由 admin 用 backend/scripts/import-heatmap.mjs 离线完成）。
 // 图片走鉴权 blob URL（store 缓存）；imageOverlay 必须 interactive:false，不挡地图点击/拖拽/框选。
-const layerPanelExpanded = ref(false) // 右下「图层」面板：默认折叠，点标题展开（v1.13.539）
 const heatmapStore = useHeatmapLayerStore()
 const activeHeatmapId = ref(null)
 const heatmapOpacity = ref(0.85)       // 默认与后端 DEFAULT_OPACITY 一致
@@ -12900,75 +12883,28 @@ function getHeatmapCellStyle(nums, idx) {
   bottom: 10px;
   right: 10px;
   background: white;
-  border-radius: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
   z-index: 1000;
   overflow: hidden;
 
-  /* v1.13.543：展开后内容变高，会向上盖到右侧的缩放按钮（+/-，right:10）与「全屏地图」悬浮按钮
-     （right:10，宽 ~92），被它们压住「全部隐藏」与状态文字 ⇒ 展开时整体左移避让 */
-  &.is-expanded {
+  /* v1.13.545：带平台热力块时面板变高，会向上盖到右侧缩放按钮（bottom:110）与「全屏地图」
+     悬浮按钮（right:10，宽 ~92）⇒ 整体左移避让（沿用 v1.13.543 的 104px）。
+     无热力块的账号面板 180px 宽、矮，保持 right:10 原位。 */
+  &.has-heatmap {
     right: 104px;
   }
 
-  .layer-switcher-header {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    min-height: 30px;
-    padding: 6px 10px;
-    margin: 0;
-    border: 0;
-    background: transparent;
-    font-family: inherit;
-    line-height: 1.2;
-    text-align: left;
-    cursor: pointer;
-    user-select: none;
-
-    &:hover {
-      background: #f5f7fb;
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--brand-primary);
-      outline-offset: -2px;
-    }
-  }
-
   .layer-switcher-title {
+    padding: 6px 10px;
     font-size: 12px;
-    color: var(--text-regular);
-  }
-
-  .layer-switcher-count {
-    min-width: 16px;
-    height: 16px;
-    line-height: 16px;
-    padding: 0 4px;
-    border-radius: 8px;
-    background: var(--brand-primary);
-    color: #fff;
-    font-size: 10px;
-    text-align: center;
-  }
-
-  .layer-switcher-arrow {
-    font-size: 10px;
-    color: var(--text-secondary);
-    transition: transform 0.2s;
-    transform: rotate(-90deg);
-  }
-
-  .layer-switcher-arrow.expanded {
-    transform: rotate(0deg);
+    color: #666;
+    border-bottom: 1px solid #eee;
   }
 
   .layer-options {
     display: flex;
     padding: 6px;
-    border-top: 1px solid #eee;
 
     .layer-option {
       width: 52px;
@@ -13014,6 +12950,8 @@ function getHeatmapCellStyle(nums, idx) {
 
   /* v1.13.544：平台热力图层（集团共享，只读）——按城市单选 + 透明度 */
   .layer-heatmap {
+    width: 180px;               /* 与底图三格面板同宽（3×52 + 2×6 + 2×6） */
+    box-sizing: border-box;
     padding: 4px 6px 6px;
     border-top: 1px solid #f0f2f5;
     max-height: 200px;

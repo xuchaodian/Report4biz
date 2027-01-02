@@ -98,6 +98,17 @@ describe('B. 用户端只读（MapView + store）', () => {
     expect(MAPVIEW).toMatch(/watch\(\s*\[activeHeatmapId, heatmapOpacity/)
   })
 
+  it('B7 图层面板恢复 v1.13.538 常显样式（无折叠头/徽标/箭头），带热力块时左移避让缩放按钮', () => {
+    expect(MAPVIEW).not.toContain('layerPanelExpanded')
+    expect(MAPVIEW).not.toContain('layer-switcher-header')
+    expect(MAPVIEW).not.toContain('layer-switcher-count')
+    expect(MAPVIEW).not.toContain('layer-switcher-arrow')
+    expect(MAPVIEW).not.toContain('is-expanded')
+    expect(MAPVIEW).toContain('<div class="layer-switcher-title">图层</div>')
+    expect(MAPVIEW).toContain("'has-heatmap': heatmapStore.layers.length > 0")
+    expect(MAPVIEW).toMatch(/&\.has-heatmap\s*\{\s*right:\s*104px;/)
+  })
+
   it('B6 store 只调只读接口：/heatmaps 列表 + /heatmaps/:id/image，图片走鉴权 blob 缓存', () => {
     expect(STORE).toContain("api.get('/heatmaps')")
     expect(STORE).toContain('`/heatmaps/${id}/image`')
