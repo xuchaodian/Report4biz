@@ -2,7 +2,7 @@
  * 平台热力图层（v1.13.544）后端接口测试
  *
  * 覆盖：
- *   A 鉴权与可见范围：未登录 401；非 Zensho 用户列表为空/读图 404；Zensho 成员/owner 可见；admin 可预览（含下架）；admin 接口仅 admin
+ *   A 鉴权与可见范围：未登录 401；非 Zensho 用户列表为空/读图 404；Zensho 成员/owner 与 admin 地图端同口径（仅上架、无 admin 字段）；admin 接口仅 admin
  *   B 导入校验：合法 WebP/PNG 入库落盘；伪造/非图/坏 meta/坏四至全部 400 且不落盘（无孤儿文件）
  *   C 覆盖式导入：同一城市重导 ⇒ 覆盖旧行（行数不变）、删旧文件、更新期数且重新上架
  *   D 上下架 / 删除：PATCH visible 生效；DELETE 删行删文件；重复删除 404
@@ -179,6 +179,11 @@ describe('A. 鉴权与可见范围', () => {
     expect(out.success).toBe(true)
     expect(out.layers).toEqual([])
 
+    // v1.13.546：admin 在用户端与 Zensho 完全同口径（仅上架、不泄露 admin 字段）
+    const am = await (await list(adminToken)).json()
+    expect(am.success).toBe(true)
+    expect(am.layers).toEqual(m.layers)
+
     const a = await (await adminList(adminToken)).json()
     expect(a.layers.length).toBe(1)
     expect(a.layers[0].visible).toBe(true)
@@ -275,12 +280,14 @@ describe('C. 覆盖式导入（一城一行，只留最新一期）', () => {
 })
 
 describe('D. 上架/下架 与 删除', () => {
-  it('D1 下架：成员列表看不到、读图 404；admin 仍可见可读；非法 patch 400/404', async () => {
+  it('D1 下架：成员与 admin 用户端都看不到、读图均 404；管理页仍可见；非法 patch 400/404', async () => {
     expect((await patchLayer(adminToken, firstId, { visible: false })).status).toBe(200)
     const m = await (await list(zMember.token)).json()
     expect(m.layers.some((x) => x.id === firstId)).toBe(false)
     expect((await getImage(zMember.token, firstId)).status).toBe(404)
-    expect((await getImage(adminToken, firstId)).status).toBe(200)
+    expect((await getImage(adminToken, firstId)).status).toBe(404)
+    const am = await (await list(adminToken)).json()
+    expect(am.layers).toEqual(m.layers)
 
     const a = await (await adminList(adminToken)).json()
     expect(a.layers.find((x) => x.id === firstId).visible).toBe(false)
@@ -336,5 +343,11 @@ describe('E. 源码红线（守卫）', () => {
   it('E4 database.js 建 heatmap_layers 表与城市唯一索引', () => {
     expect(dbSrc).toMatch(/CREATE TABLE IF NOT EXISTS heatmap_layers/)
     expect(dbSrc).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS idx_heatmap_layers_city ON heatmap_layers\(city_name\)/)
+  })
+
+  it('E5 用户端 admin 与 Zensho 同口径（仅 visible=1、无 admin 例外字段）', () => {
+    expect(route).toMatch(/SELECT \* FROM heatmap_layers WHERE visible = 1 ORDER BY city_name/)
+    expect(route).not.toMatch(/req\.user\.role !== 'admin'/)
+    expect(route).not.toMatch(/serialize\(r, \{ admin \}\)/)
   })
 })

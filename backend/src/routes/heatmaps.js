@@ -191,30 +191,28 @@ function unlinkLayerFile(fileKey) {
   try { fs.unlinkSync(path.join(heatmapDir(), String(fileKey))) } catch (_) { /* 忽略 */ }
 }
 
-// ── 用户端列表：仅 Zensho（+admin）可见；其余返回空数组（不泄露存在性）────────
+// ── 用户端列表：仅 Zensho（+admin）可见；admin 与 Zensho 同口径（仅上架、无 admin 字段）──
+// 管理端要看全量（含下架）走 /admin/list（requireAdmin），⛔ 不要在此给 admin 开例外
 router.get('/', (req, res) => {
   try {
     const db = getDb()
     if (!isHeatmapViewer(db, req.user)) return res.json({ success: true, layers: [] })
-    const admin = req.user.role === 'admin'
-    const rows = admin
-      ? db.prepare('SELECT * FROM heatmap_layers ORDER BY city_name').all()
-      : db.prepare('SELECT * FROM heatmap_layers WHERE visible = 1 ORDER BY city_name').all()
-    res.json({ success: true, layers: rows.map((r) => serialize(r, { admin })) })
+    const rows = db.prepare('SELECT * FROM heatmap_layers WHERE visible = 1 ORDER BY city_name').all()
+    res.json({ success: true, layers: rows.map((r) => serialize(r)) })
   } catch (e) {
     console.error('[heatmaps] 列表失败:', e.message)
     res.status(500).json({ success: false, message: '获取热力图层失败' })
   }
 })
 
-// ── 读图：登录 + 可见者 + 上架（admin 可预览下架的）────────────────────────
+// ── 读图：登录 + 可见者 + 上架（admin 与 Zensho 同口径；下架一律 404）────────
 router.get('/:id/image', (req, res) => {
   try {
     const db = getDb()
     if (!isHeatmapViewer(db, req.user)) return res.status(404).json({ success: false, message: '热力图层不存在' })
     const row = getLayerRow(req.params.id)
     if (!row) return res.status(404).json({ success: false, message: '热力图层不存在' })
-    if (!row.visible && req.user.role !== 'admin') {
+    if (!row.visible) {
       return res.status(404).json({ success: false, message: '热力图层不存在' })
     }
     if (!ALLOWED_FILE_KEY.test(String(row.file_key || ''))) {
