@@ -44,6 +44,7 @@ export default {
     storeCheckup: '店舗ヘルスチェック',
     brands: 'アイコン設定',
     auditLog: '操作監査',
+    heatmaps: 'ヒートマップレイヤー',
     cityData: '都市データ',
     dataSync: 'データ同期',
     notFound: 'ページが見つかりません'

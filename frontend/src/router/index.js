@@ -132,6 +132,13 @@ const routes = [
         meta: { requiresAdmin: true, titleKey: 'pageTitle.auditLog' }
       },
       {
+        // 平台热力图层管理（v1.13.544）—— 仅 admin；后端 /api/heatmaps/admin/* 也是 requireAdmin
+        path: 'heatmaps',
+        name: 'Heatmaps',
+        component: () => import('@/views/HeatmapAdminView.vue'),
+        meta: { requiresAdmin: true, titleKey: 'pageTitle.heatmaps' }
+      },
+      {
         path: 'resale',
         name: 'Resale',
         component: () => import('@/views/ResaleView.vue'),

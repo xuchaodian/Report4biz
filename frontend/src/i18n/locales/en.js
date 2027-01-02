@@ -44,6 +44,7 @@ export default {
     storeCheckup: 'Store Checkup',
     brands: 'Icons',
     auditLog: 'Audit Log',
+    heatmaps: 'Heatmap Layers',
     cityData: 'City Data',
     dataSync: 'Data Sync',
     notFound: 'Page Not Found'

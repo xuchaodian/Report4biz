@@ -175,7 +175,7 @@ beforeAll(async () => {
   ids.admin = mkUser('aq_admin', 'admin')
   ids.free = mkUser('aq_free', 'user')
   ids.free2 = mkUser('aq_free2', 'user')
-  ids.vip = mkUser('aq_vip', 'vip', '2027-01-01')
+  ids.vip = mkUser('aq_vip', 'vip', '2099-12-31')
   ids.vipNoExpiry = mkUser('aq_vip_ne', 'vip', null)
   ids.vipExpired = mkUser('aq_vip_exp', 'vip', '2020-01-01')
   ids.trial = mkUser('aq_trial', 'trial')
@@ -224,7 +224,7 @@ describe('A 额度分层（L1）', () => {
   })
 
   it('A2 vip（未过期）→ 1000 次/月', () => {
-    expect(aiCallLimitFor({ id: ids.vip, role: 'vip', vip_until: '2027-01-01' })).toBe(AI_ROLE_CALL_LIMIT.vip)
+    expect(aiCallLimitFor({ id: ids.vip, role: 'vip', vip_until: '2099-12-31' })).toBe(AI_ROLE_CALL_LIMIT.vip)
   })
 
   it('A3 ⭐ vip 已过期 ⇒ 降级为普通用户额度（100 次/月）', () => {
@@ -750,6 +750,6 @@ describe('K 未认证与边界', () => {
   it('K3 loadAiUser 能取到闸门所需字段', () => {
     const u = loadAiUser(db, ids.vip)
     expect(u.role).toBe('vip')
-    expect(u.vip_until).toBe('2027-01-01')
+    expect(u.vip_until).toBe('2099-12-31')
   })
 })

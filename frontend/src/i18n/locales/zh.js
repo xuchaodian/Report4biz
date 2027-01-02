@@ -51,6 +51,7 @@ export default {
     storeCheckup: '门店体检',
     brands: '设置图标',
     auditLog: '操作审计',
+    heatmaps: '热力图层',
     cityData: '城市数据',
     dataSync: '数据同步',
     notFound: '页面不存在'

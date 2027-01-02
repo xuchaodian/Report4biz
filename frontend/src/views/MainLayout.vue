@@ -149,6 +149,10 @@
               <el-dropdown-item v-if="userStore.isAdmin" command="audit" class="dd-admin-item">
                 <el-icon><Reading /></el-icon>操作审计
               </el-dropdown-item>
+              <!-- v1.13.544：平台热力图层管理（集团共享，用户端只读） -->
+              <el-dropdown-item v-if="userStore.isAdmin" command="heatmaps" class="dd-admin-item">
+                <el-icon><MapLocation /></el-icon>热力图层
+              </el-dropdown-item>
               <el-dropdown-item command="profile" :divided="userStore.isAdmin">
                 <el-icon><User /></el-icon>个人中心
               </el-dropdown-item>
@@ -654,6 +658,8 @@ const handleCommand = async (command) => {
     router.push('/resale')
   } else if (command === 'audit') {
     router.push('/audit-log')
+  } else if (command === 'heatmaps') {
+    router.push('/heatmaps')
   } else if (command === 'profile') {
     router.push('/account')
   } else if (command === 'brands') {

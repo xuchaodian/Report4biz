@@ -1617,6 +1617,39 @@ export async function initDatabase() {
   `)
   db.run(`CREATE INDEX IF NOT EXISTS idx_map_overlays_user ON map_overlays(user_id, id DESC)`)
 
+  // ── v1.13.544：平台热力图层（替代「我的叠加图」用户自上传）──────────────────
+  // 一份平台托管资产：admin 用导入脚本上传整城拼好的图（每城一行，重导覆盖＝只留最新一期），
+  // 仅 Zensho 集团（泉膳中国 owner+成员）可读，admin 可预览；旧 map_overlays 表保留但不再写入。
+  // 🔴 文件落 backend/data/heatmaps/（不进 nginx /uploads/ 公开目录），读图必走鉴权接口。
+  // bounds 为 GCJ-02 的 north/south/east/west（系统底图是高德 GCJ-02）。
+  db.run(`
+    CREATE TABLE IF NOT EXISTS heatmap_layers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      city_name TEXT NOT NULL,
+      province TEXT NOT NULL DEFAULT '',
+      period TEXT NOT NULL DEFAULT '',
+      file_key TEXT NOT NULL,
+      mime TEXT NOT NULL DEFAULT 'image/webp',
+      width INTEGER NOT NULL DEFAULT 0,
+      height INTEGER NOT NULL DEFAULT 0,
+      bytes INTEGER NOT NULL DEFAULT 0,
+      cols INTEGER NOT NULL DEFAULT 1,
+      rows INTEGER NOT NULL DEFAULT 1,
+      tile_count INTEGER NOT NULL DEFAULT 1,
+      north REAL NOT NULL,
+      south REAL NOT NULL,
+      east REAL NOT NULL,
+      west REAL NOT NULL,
+      opacity REAL NOT NULL DEFAULT 0.85,
+      visible INTEGER NOT NULL DEFAULT 1,
+      meta_json TEXT NOT NULL DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `)
+  // 一城一行：重新导入即覆盖（只留最新一期）
+  db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_heatmap_layers_city ON heatmap_layers(city_name)`)
+
   // ── v1.13.463：smartsteps_cache 加归属列（必须在任何读取缓存之前完成）──
   migrateSmartstepsCacheOwner()
 
